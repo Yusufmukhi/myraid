@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { addr, CellStyle, ErrVal, Overrides, parseAddr, Workbook } from '../../lib/engine'
 import { fmtCell } from '../../lib/format'
 import { EXTRA_EDITABLE } from '../../lib/inputs'
-import { filterCutToCutOverrides } from '../../lib/model'
+import { filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../lib/model'
 import { exportWorkbookToXLSX } from '../../lib/excelExport'
 import { api, Org, Session } from '../../lib/api'
 import { Icon, NumField, useUI } from '../ui'
@@ -222,10 +222,14 @@ export function CalculationDetails({
         if (!active) return
         const act = new Workbook(res.actual_workbook, res.named_constants)
         const c2c = new Workbook(res.c2c_workbook, res.named_constants)
+        const tplDefs = wb.getTemplateDefaults()
+        const mergedActualFormulas = { ...wb.getFormulaOverrides(), ...effectiveSysFormulaOverrides }
+        act.setTemplateDefaults(tplDefs)
         act.setOverrides(effectiveSysOverrides)
-        act.setFormulaOverrides(effectiveSysFormulaOverrides)
+        act.setFormulaOverrides(mergedActualFormulas)
+        c2c.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs))
         c2c.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides), ...effectiveSysC2COverrides })
-        c2c.setFormulaOverrides({ ...effectiveSysFormulaOverrides, ...effectiveSysC2CFormulaOverrides })
+        c2c.setFormulaOverrides({ ...mergedActualFormulas, ...effectiveSysC2CFormulaOverrides })
         setServerWb({ actual: act, c2c })
         if (res.metadata) setServerMeta(res.metadata)
       })
@@ -242,20 +246,25 @@ export function CalculationDetails({
     }
   }, [isAdminOrOwner, session?.token, org?.id])
 
-  // Synchronize overrides into active server workbooks
+  // Synchronize overrides & template defaults across all 15 sheets into active server workbooks
   useEffect(() => {
+    const tplDefs = wb.getTemplateDefaults()
+    const mergedActualFormulas = { ...wb.getFormulaOverrides(), ...effectiveSysFormulaOverrides }
     if (serverWb) {
+      serverWb.actual.setTemplateDefaults(tplDefs)
       serverWb.actual.setOverrides(effectiveSysOverrides)
-      serverWb.actual.setFormulaOverrides(effectiveSysFormulaOverrides)
+      serverWb.actual.setFormulaOverrides(mergedActualFormulas)
+      serverWb.c2c.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs))
       serverWb.c2c.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides), ...effectiveSysC2COverrides })
-      serverWb.c2c.setFormulaOverrides({ ...effectiveSysFormulaOverrides, ...effectiveSysC2CFormulaOverrides })
+      serverWb.c2c.setFormulaOverrides({ ...mergedActualFormulas, ...effectiveSysC2CFormulaOverrides })
       setRenderVer((v) => v + 1)
     } else {
       wb.setOverrides(effectiveSysOverrides)
-      wb.setFormulaOverrides(effectiveSysFormulaOverrides)
+      wb.setFormulaOverrides(mergedActualFormulas)
       if (c2cWb) {
+        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs))
         c2cWb.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides), ...effectiveSysC2COverrides })
-        c2cWb.setFormulaOverrides({ ...effectiveSysFormulaOverrides, ...effectiveSysC2CFormulaOverrides })
+        c2cWb.setFormulaOverrides({ ...mergedActualFormulas, ...effectiveSysC2CFormulaOverrides })
       }
       setRenderVer((v) => v + 1)
     }

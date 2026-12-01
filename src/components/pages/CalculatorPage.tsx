@@ -6,7 +6,7 @@ import { Overrides, Workbook } from '../../lib/engine'
 
 import { count, inr, inr2, kg } from '../../lib/format'
 
-import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, summarize, Summary, filterCutToCutOverrides } from '../../lib/model'
+import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, summarize, Summary, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../lib/model'
 
 import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX, MultiSystemExcelEntry } from '../../lib/excelExport'
 import { cleanCopiedNumber, cleanCopiedText } from '../../lib/cleanText'
@@ -1658,7 +1658,7 @@ export function CalculatorPage({
 
         wb.setFormulaOverrides(mergedFormulas)
 
-        c2cWb?.setTemplateDefaults(filterCutToCutOverrides(defs))
+        c2cWb?.setTemplateDefaults(filterCutToCutTemplateDefaults(defs))
 
         c2cWb?.setFormulaOverrides({ ...mergedFormulas, ...(project.summary?.c2c_formula_overrides || {}) })
 
@@ -2684,13 +2684,44 @@ export function CalculatorPage({
 
 
 
+      const oldDef = project.template_snapshot?.definition
+      const oldDefs = oldDef ? extractTemplateDefaults(oldDef) : {}
+      const oldTplFormulas = oldDef ? extractTemplateFormulaOverrides(oldDef) : {}
+
       const newDef = targetTpl.definition ?? {}
 
       const newDefs = extractTemplateDefaults(newDef)
 
       const newTplFormulas = extractTemplateFormulaOverrides(newDef)
 
-      const mergedFormulas = { ...newTplFormulas, ...formulaOverrides }
+      const stripOldTemplateKeys = (src: Overrides): Overrides => {
+        const cleaned = { ...src }
+        for (const [k, oldV] of Object.entries(oldDefs)) {
+          if (cleaned[k] !== undefined && cleaned[k] === oldV) {
+            delete cleaned[k]
+          }
+        }
+        return cleaned
+      }
+
+      const migratedOverrides = stripOldTemplateKeys(overrides)
+      const migratedFormulas: Record<string, string> = {}
+      for (const [k, f] of Object.entries(formulaOverrides)) {
+        if (oldTplFormulas[k] !== undefined && oldTplFormulas[k] === f) continue
+        migratedFormulas[k] = f
+      }
+      const mergedFormulas = { ...newTplFormulas, ...migratedFormulas }
+
+      const migratedSystems = systems.map((sys, idx) => {
+        const sysOv = idx === activeSystemIdx ? migratedOverrides : stripOldTemplateKeys(sys.overrides || {})
+        const sysFoRaw = idx === activeSystemIdx ? migratedFormulas : (sys.formulaOverrides || {})
+        const sysFo: Record<string, string> = {}
+        for (const [k, f] of Object.entries(sysFoRaw)) {
+          if (oldTplFormulas[k] !== undefined && oldTplFormulas[k] === f) continue
+          sysFo[k] = f as string
+        }
+        return { ...sys, overrides: sysOv, formulaOverrides: sysFo }
+      })
 
       const activeSysC2C = systems[activeSystemIdx]?.c2c_overrides || {}
       const activeSysC2CFormulas = systems[activeSystemIdx]?.c2c_formula_overrides || {}
@@ -2700,8 +2731,9 @@ export function CalculatorPage({
       wb.setTemplateDefaults(newDefs)
 
       wb.setFormulaOverrides(mergedFormulas)
+      wb.setOverrides(migratedOverrides)
 
-      c2cWb?.setTemplateDefaults(filterCutToCutOverrides(newDefs))
+      c2cWb?.setTemplateDefaults(filterCutToCutTemplateDefaults(newDefs))
 
       c2cWb?.setFormulaOverrides({ ...mergedFormulas, ...mergedC2CFO })
 
@@ -2719,7 +2751,9 @@ export function CalculatorPage({
 
           project_id: project.id,
 
-          inputs: overrides,
+          target_template_id: targetTpl.id,
+
+          inputs: migratedOverrides,
 
           active_system_idx: activeSystemIdx,
 
@@ -2735,7 +2769,7 @@ export function CalculatorPage({
 
           extra_amount: extraAmount,
 
-          systems: systems.length > 0 ? systems : undefined,
+          systems: migratedSystems.length > 0 ? migratedSystems : undefined,
 
           c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
 
@@ -2769,7 +2803,15 @@ export function CalculatorPage({
 
       }
 
+      if (migratedSystems.length > 0) {
+        newSummary.systems = migratedSystems
+      }
 
+      setOverrides(migratedOverrides)
+      setFormulaOverrides(migratedFormulas)
+      if (migratedSystems.length > 0) {
+        setSystems(migratedSystems)
+      }
 
       await api.projectRecalculateTemplate(
 
@@ -2779,9 +2821,9 @@ export function CalculatorPage({
 
         targetTpl.id,
 
-        overrides,
+        migratedOverrides,
 
-        formulaOverrides,
+        migratedFormulas,
 
         newTotal,
 
@@ -3137,6 +3179,18 @@ export function CalculatorPage({
 
       const wbToExport = targetWb || activeWb
       if (wbToExport) {
+        const tplDefs = project.template_snapshot?.definition
+          ? extractTemplateDefaults(project.template_snapshot.definition)
+          : wb.getTemplateDefaults()
+        const tplFormulas = project.template_snapshot?.definition
+          ? extractTemplateFormulaOverrides(project.template_snapshot.definition)
+          : {}
+        if (Object.keys(tplDefs).length > 0) {
+          wbToExport.setTemplateDefaults(tplDefs)
+        }
+        const mergedActiveFormulas = { ...tplFormulas, ...formulaOverrides }
+        wbToExport.setFormulaOverrides(mergedActiveFormulas)
+
         const qtnNoStr = project.summary?.client_info?.qtn_no || ''
         const clientNameStr = project.summary?.client_info?.client_name || ''
         const qtnTitle = (qtnNoStr || name || project.name || 'Quotation').replace(/[/\\?%*:|"<>]/g, '_')
@@ -3182,7 +3236,7 @@ export function CalculatorPage({
               bay: compiled?.bay || sys.bay || 3,
               setsQty: sysQty,
               overrides: sysOv,
-              formulaOverrides: isCurrent ? formulaOverrides : (sys.formulaOverrides || {}),
+              formulaOverrides: { ...tplFormulas, ...(isCurrent ? formulaOverrides : (sys.formulaOverrides || {})) },
               profitPct: effProfitPct,
               discountPct: effDiscountPct,
               includeInstallation: sysIncInst,
@@ -3241,7 +3295,7 @@ export function CalculatorPage({
           actCleaned['__include_installation'] = includeInstallation ? 1 : 0
 
           wbToExport.setOverrides(actCleaned)
-          wbToExport.setFormulaOverrides(formulaOverrides)
+          wbToExport.setFormulaOverrides(mergedActiveFormulas)
 
           const activeSysName = (systems[activeSystemIdx]?.name || 'System').replace(/\s+/g, '_')
           const fileName = `${qtnTitle}_${activeSysName}_Quotation_Actual.xlsx`
@@ -3303,6 +3357,16 @@ export function CalculatorPage({
 
       const wbToExport = targetWb || activeWb
       if (wbToExport) {
+        const tplDefs = project.template_snapshot?.definition
+          ? extractTemplateDefaults(project.template_snapshot.definition)
+          : wb.getTemplateDefaults()
+        const tplFormulas = project.template_snapshot?.definition
+          ? extractTemplateFormulaOverrides(project.template_snapshot.definition)
+          : {}
+        if (Object.keys(tplDefs).length > 0) {
+          wbToExport.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs))
+        }
+
         const qtnNoStr = project.summary?.client_info?.qtn_no || ''
         const clientNameStr = project.summary?.client_info?.client_name || ''
         const qtnTitle = (qtnNoStr || name || project.name || 'Quotation').replace(/[/\\?%*:|"<>]/g, '_')
@@ -3348,7 +3412,7 @@ export function CalculatorPage({
             c2cOv['__extra_amount'] = sysExtra
             c2cOv['__include_installation'] = sysIncInst ? 1 : 0
 
-            const c2cFO = isCurrent ? { ...formulaOverrides, ...sysCustomC2CFO } : { ...(sys.formulaOverrides || {}), ...sysCustomC2CFO }
+            const c2cFO = { ...tplFormulas, ...(isCurrent ? formulaOverrides : (sys.formulaOverrides || {})), ...sysCustomC2CFO }
             wbToExport.setFormulaOverrides(c2cFO)
             wbToExport.setOverrides(c2cOv)
             const c2cSum = summarize(wbToExport, effProfitPct, effDiscountPct, sysIncInst, sysExtra)
@@ -3443,7 +3507,7 @@ export function CalculatorPage({
           const prevOv = wbToExport.getOverrides()
           const prevFO = wbToExport.getFormulaOverrides()
           wbToExport.setOverrides(c2cInputs)
-          wbToExport.setFormulaOverrides({ ...formulaOverrides, ...mergedC2CFO })
+          wbToExport.setFormulaOverrides({ ...tplFormulas, ...formulaOverrides, ...mergedC2CFO })
 
           const activeSysName = (systems[activeSystemIdx]?.name || 'System').replace(/\s+/g, '_')
           const fileName = `${qtnTitle}_${activeSysName}_Cut_to_Cut_Analysis.xlsx`

@@ -398,3 +398,26 @@ export function filterCutToCutOverrides(overrides: Record<string, any>): Record<
   return c2cOv
 }
 
+/**
+ * Filter template defaults for Cut-to-Cut workbook: propagates ALL engineering/formula/dimension edits
+ * across every sheet (DFMU, SFMU, SFFU, DFFU, DFMU-D, hardware, kg, etc.) while keeping C2C steel/trolley/stiffener locked.
+ */
+export function filterCutToCutTemplateDefaults(defaults: Record<string, any>): Record<string, any> {
+  const blocked = new Set([
+    'Total cal!H3', 'Total cal!M3', 'Total cal!J3', 'Total cal!C26', '__profit_pct',
+    'Total cal!D4', 'Total cal!D8', 'Total cal!D12', 'Total cal!D16', 'Total cal!D20',
+    'Total cal!N4', 'Total cal!N8', 'Total cal!N12', 'Total cal!N16', 'Total cal!N20',
+  ])
+  const out: Record<string, any> = {}
+  for (const [k, v] of Object.entries(defaults || {})) {
+    const norm = k.replace(/'/g, '').replace(/\s+/g, ' ').trim()
+    if (!blocked.has(norm)) {
+      out[k] = v
+    }
+  }
+  out['Total cal!H3'] = 79
+  out['Total cal!M3'] = 69
+  out['Total cal!J3'] = 0
+  return out
+}
+

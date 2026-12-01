@@ -17,7 +17,7 @@ import c2cData from '../lib/clientWorkbook_c2c.json'
 import { api, Member, Org, Project, Session, Template } from '../lib/api'
 import { DEFAULT_NAMED_CONSTANTS, Overrides, SheetData, Workbook } from '../lib/engine'
 import { inr, timeAgo } from '../lib/format'
-import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, summarize, filterCutToCutOverrides } from '../lib/model'
+import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
 import { buildOfficialQtnNo, formatInitialProjectName, formatPdfDate, getFiscalYear, parseRevision } from '../lib/revision'
 import { detectMultiSystemChanges } from '../lib/auditDiff'
 import { cleanCopiedText, fuzzyTextMatch } from '../lib/cleanText'
@@ -671,7 +671,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         baseWb.setTemplateDefaults(defs)
         baseWb.setFormulaOverrides(mergedFormulas)
         baseWb.setOverrides(currentProject.inputs || {})
-        c2cWb.setTemplateDefaults(filterCutToCutOverrides(defs))
+        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(defs))
         c2cWb.setFormulaOverrides({ ...mergedFormulas, ...(currentProject.summary?.c2c_formula_overrides || {}) })
         c2cWb.setOverrides({ ...filterCutToCutOverrides(currentProject.inputs || {}), ...(currentProject.summary?.c2c_overrides || {}) })
       }

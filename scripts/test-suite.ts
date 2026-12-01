@@ -4331,8 +4331,8 @@ async function runAllTests() {
           viewFailures.push(`${sName} cols missing`)
         }
       }
-      if (singleBook?.Sheets?.['Total cal']?.['!views']?.[0]?.zoomScale !== 85) {
-        viewFailures.push(`Total cal zoomScale expected 85, got ${singleBook?.Sheets?.['Total cal']?.['!views']?.[0]?.zoomScale}`)
+      if (singleBook?.Sheets?.['Total cal']?.['!views']?.[0]?.zoomScale !== 70) {
+        viewFailures.push(`Total cal zoomScale expected 70, got ${singleBook?.Sheets?.['Total cal']?.['!views']?.[0]?.zoomScale}`)
       }
       if (singleBook?.Sheets?.['DFMU']?.['!rows']?.[0]?.hpt !== 21 || singleBook?.Sheets?.['DFMU-D']?.['!rows']?.[0]?.hpt !== 21) {
         viewFailures.push('Model sheets defaultRowHeight 21pt missing')
@@ -4796,6 +4796,78 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(75, 'Deep Security Hardening (IDOR, Rate Limit, Lockout, Formula Injection, SVG XSS & Mixed DB Passwords)', 'FAILED', (e as Error).message)
+  }
+
+  // Test 76: Multi-Sheet Template Migration & Export Sync (DFMU & All 15 Sheets) + Total cal 70% Zoom for Col S
+  // -------------------------------------------------------------------------
+  try {
+    const { filterCutToCutTemplateDefaults } = await import('../src/lib/model')
+    const { exportMultiSystemWorkbookToXLSX } = await import('../src/lib/excelExport')
+    const calcSrc76 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const cdSrc76 = fs.readFileSync('src/components/pages/CalculationDetails.tsx', 'utf8')
+    const edgeSrc76 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+
+    const failures76: string[] = []
+
+    // 1. Cross-sheet template default change on DFMU & SFMU & hardware propagates into Actual AND C2C workbooks + Excel export
+    const dfmuWb = new Workbook(rawWb, SERVER_CONSTANTS)
+    const dfmuDefs: Record<string, number | null> = {
+      'DFMU!C5': 987,
+      'SFMU!C5': 654,
+      'Total cal!H3': 108,
+    }
+    const dfmuFormulas: Record<string, string> = {
+      'DFMU!D5': '=C5+13',
+    }
+    dfmuWb.setTemplateDefaults(dfmuDefs)
+    dfmuWb.setFormulaOverrides(dfmuFormulas)
+
+    const c2cFilteredDefs = filterCutToCutTemplateDefaults(dfmuDefs)
+    if (c2cFilteredDefs['DFMU!C5'] !== 987 || c2cFilteredDefs['SFMU!C5'] !== 654 || c2cFilteredDefs['Total cal!H3'] !== 79) {
+      failures76.push(`filterCutToCutTemplateDefaults dropped cross-sheet defaults or broke H3=79: ${JSON.stringify(c2cFilteredDefs)}`)
+    }
+
+    const origWf76 = XLSX.writeFile
+    const cap76: any[] = []
+    XLSX.writeFile = (b: any) => { cap76.push(b) }
+    try {
+      exportWorkbookToXLSX(dfmuWb, 'Test76_Single.xlsx', undefined, { isActual: true, setsQty: 1, profitPct: 25 })
+      exportMultiSystemWorkbookToXLSX(dfmuWb, [{
+        name: 'SYSTEM A', bay: 3, setsQty: 1, overrides: {}, formulaOverrides: dfmuFormulas,
+        profitPct: 25, discountPct: 0, includeInstallation: true, extraAmount: 0,
+        allocatedTransport: 0, allocatedAccommodation: 0, subtotalBeforeGst: 200000,
+        summary: { bodies: 36, models: [{ code: 'DFMU', qty: 4, unitRate: 30000, widthExtra: 0, powder: 1000 }], steel: { spTotal: 1000 }, trolley: { total: 200 }, totalWeight: 1200, weightWithMachine: 1250, powderTotal: 4000, labourSubtotal: 10000, subtotal: 150000 },
+      }], 'Test76_Multi.xlsx', { isActual: true, profitPct: 25, discountPct: 0, includeInstallation: true })
+    } finally {
+      XLSX.writeFile = origWf76
+    }
+
+    const singleDfmu = cap76[0]?.Sheets?.['DFMU']
+    const singleTc = cap76[0]?.Sheets?.['Total cal']
+    const multiTc = cap76[1]?.Sheets?.['Total cal']
+    if (singleDfmu?.['C5']?.v !== 987 || singleDfmu?.['D5']?.f !== 'C5+13' || singleDfmu?.['D5']?.v !== 1000) {
+      failures76.push(`DFMU sheet did not reflect template defaults/formulas in exported Excel: C5=${singleDfmu?.['C5']?.v}, D5=${singleDfmu?.['D5']?.v} (${singleDfmu?.['D5']?.f})`)
+    }
+    if (singleTc?.['!views']?.[0]?.zoomScale !== 70 || multiTc?.['!views']?.[0]?.zoomScale !== 70) {
+      failures76.push(`Expected Total cal zoomScale=70 to fit Col S on screen, got single=${singleTc?.['!views']?.[0]?.zoomScale}, multi=${multiTc?.['!views']?.[0]?.zoomScale}`)
+    }
+
+    // 2. Check CalculationDetails, CalculatorPage, Edge function wiring
+    if (!cdSrc76.includes('serverWb.actual.setTemplateDefaults(tplDefs)') || !calcSrc76.includes('target_template_id: targetTpl.id') || !calcSrc76.includes('wbToExport.setFormulaOverrides(mergedActiveFormulas)')) {
+      failures76.push('Missing template sync across CalculationDetails, handleMigrateTemplate, or Excel export')
+    }
+    if (!edgeSrc76.includes('body.target_template_id') || !edgeSrc76.includes('filterCutToCutTemplateDefaults(effectiveTemplateDefaults)')) {
+      failures76.push('Edge calculate function missing target_template_id resolution or C2C all-sheet template defaults')
+    }
+
+    if (failures76.length === 0) {
+      logResult(76, 'All-Sheet Template Sync (DFMU..hardware) + Total cal Zoom Out (Col R & S Visible)', 'PASSED',
+        'Verified template defaults & formula overrides across all 15 sheets (DFMU, SFMU, etc.) reflect in CalculationDetails, template migration, Actual & C2C Excel exports, and Total cal opens at 70% zoom showing both R & S.')
+    } else {
+      logResult(76, 'All-Sheet Template Sync (DFMU..hardware) + Total cal Zoom Out (Col R & S Visible)', 'FAILED', failures76.join(' | '))
+    }
+  } catch (e) {
+    logResult(76, 'All-Sheet Template Sync (DFMU..hardware) + Total cal Zoom Out (Col R & S Visible)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

@@ -842,9 +842,10 @@ function buildStyledWorksheet(
     ws['!margins'] = meta?.margins || { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 }
   }
 
+  const viewZoomScale = isTotalCal ? 70 : meta?.zoomScale
   ws['!views'] = [{
     showGridLines: true,
-    ...(meta?.zoomScale ? { zoomScale: meta.zoomScale } : {}),
+    ...(viewZoomScale ? { zoomScale: viewZoomScale } : {}),
   }]
   if (meta?.defaultRowHeight) {
     ws['!sheetFormat'] = { defaultRowHeight: meta.defaultRowHeight }
@@ -1471,7 +1472,7 @@ export function exportMultiSystemWorkbookToXLSX(
     { wch: 18 }, { wch: 15 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
     { wch: 14 }, { wch: 15 }, { wch: 15 }, { wch: 14 },
   ]
-  masterWs['!views'] = [{ showGridLines: true }]
+  masterWs['!views'] = [{ showGridLines: true, zoomScale: 70 }]
   masterWs['!pageSetup'] = { paperSize: 9, orientation: 'landscape', fitToWidth: 1, fitToHeight: 0 }
   masterWs['!margins'] = { left: 0.3, right: 0.3, top: 0.35, bottom: 0.35, header: 0.2, footer: 0.2 }
   masterWs['!printArea'] = `$A$1:$AC$${masterRows.length}`
