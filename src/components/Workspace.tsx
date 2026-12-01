@@ -28,12 +28,19 @@ import {
   mergeClientSharedWith,
   SavedClient,
 } from '../lib/clientDirectory'
+import {
+  getRecentProjectsForUser,
+  getReminderCreator,
+  isReminderOwnedByUser,
+  recordUserRecentProject,
+} from '../lib/userRecent'
 import { Navigation, NavTab } from './Navigation'
 import { ActivityPage } from './pages/ActivityPage'
 import { ApprovalsPage } from './pages/ApprovalsPage'
 import { CalculationDetails } from './pages/CalculationDetails'
 import { CalculatorPage } from './pages/CalculatorPage'
 import { Dashboard } from './pages/Dashboard'
+import { CalendarPage } from './pages/CalendarPage'
 import { MembersPage } from './pages/MembersPage'
 import { OrganisationSettings } from './pages/OrganisationSettings'
 import { ProjectsPage } from './pages/ProjectsPage'
@@ -132,20 +139,31 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const [projects, setProjects] = useState<Project[]>([])
   const [dueReminders, setDueReminders] = useState<Project[]>([])
   const [showDueReminderModal, setShowDueReminderModal] = useState(false)
+  const [reminderModalTab, setReminderModalTab] = useState<'mine' | 'team'>('mine')
   const hasCheckedDueRemindersRef = useRef(false)
 
+  // All org reminders visible in Team Reminders / Calendar
   const activeRemindersList = useMemo(() => {
     return projects.filter((p) => p.summary?.reminder && !p.summary.reminder.dismissed)
   }, [projects])
 
+  // Only reminders set by the signed-in user (popups & personal bell count)
+  const myActiveRemindersList = useMemo(() => {
+    return activeRemindersList.filter((p) => isReminderOwnedByUser(p, session.username, session.user_id))
+  }, [activeRemindersList, session.username, session.user_id])
+
+  const teamOtherRemindersList = useMemo(() => {
+    return activeRemindersList.filter((p) => !isReminderOwnedByUser(p, session.username, session.user_id))
+  }, [activeRemindersList, session.username, session.user_id])
+
   const dueRemindersCount = useMemo(() => {
     const endOfToday = new Date()
     endOfToday.setHours(23, 59, 59, 999)
-    return activeRemindersList.filter((p) => {
+    return myActiveRemindersList.filter((p) => {
       const remTime = new Date(p.summary.reminder.date).getTime()
       return !isNaN(remTime) && remTime <= endOfToday.getTime()
     }).length
-  }, [activeRemindersList])
+  }, [myActiveRemindersList])
   const [currentProject, setCurrentProject] = useState<Project | null>(null)
   const [loading, setLoading] = useState(true)
   const [navOpen, setNavOpen] = useState(false)
@@ -278,19 +296,20 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       const list = Array.isArray(res) ? res : []
       setProjects(list)
 
-      // Alert pop-up on software launch for due reminders
+      // Alert pop-up on software launch ONLY for due reminders owned by this user
       if (!hasCheckedDueRemindersRef.current) {
         hasCheckedDueRemindersRef.current = true
         const endOfToday = new Date()
         endOfToday.setHours(23, 59, 59, 999)
         const due = list.filter((p) => {
+          if (!isReminderOwnedByUser(p, session.username, session.user_id)) return false
           const rem = p.summary?.reminder
-          if (!rem || rem.dismissed) return false
           const remTime = new Date(rem.date).getTime()
           return !isNaN(remTime) && remTime <= endOfToday.getTime()
         })
         if (due.length > 0) {
           setDueReminders(due)
+          setReminderModalTab('mine')
           setShowDueReminderModal(true)
         }
       }
@@ -310,7 +329,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             })
           : list
         if (userProjects.length > 0) {
-          const active = userProjects.find((p) => !p.is_archived) || userProjects[0]
+          const orderedRecent = getRecentProjectsForUser(userProjects, org.id, session.username, session.user_id)
+          const active = orderedRecent.find((p) => !p.is_archived) || orderedRecent[0]
           setCurrentProject(active)
         }
       }
@@ -342,6 +362,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         sessionStorage.removeItem('apollo_just_created_proj_id')
       } catch {}
       const p = await api.projectGet(session.token, projectId)
+      recordUserRecentProject(org.id, session.user_id || session.username, p.id)
       setCurrentProject(p)
       setTab('calculator')
       setNavOpen(false)
@@ -357,11 +378,14 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         toast('Please enter a valid date and time', 'err')
         return
       }
+      const creator = getReminderCreator(p)
       const updatedReminder = {
         ...(p.summary?.reminder || { note: 'Follow up' }),
         date: dateObj.toISOString(),
         note: customNote !== undefined ? customNote.trim() : (p.summary?.reminder?.note || 'Follow up with client'),
         dismissed: false,
+        created_by: creator.username || session.username,
+        created_by_id: creator.userId || session.user_id,
       }
       const updatedSummary = {
         ...p.summary,
@@ -410,9 +434,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   const handleDismissReminder = async (p: Project) => {
     try {
+      const creator = getReminderCreator(p)
       const updatedReminder = {
         ...(p.summary?.reminder || { note: 'Follow up', date: new Date().toISOString() }),
         dismissed: true,
+        created_by: creator.username || session.username,
+        created_by_id: creator.userId || session.user_id,
       }
       const updatedSummary = {
         ...p.summary,
@@ -455,47 +482,35 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         'Total cal!G20': 0,
       }
       const cleanedSearchTerm = cleanCopiedText(clientSearchTermForNewProj)
-      const targetClientId = selectedClientForNewProj || (cleanedSearchTerm ? savedClients.find((c) => fuzzyTextMatch(c.name, cleanedSearchTerm))?.id : '')
-      if (targetClientId) {
-        const cl = savedClients.find((c) => c.id === targetClientId)
-        if (cl) {
-          const clientMargin = cl.profit_margin_pct !== undefined ? cl.profit_margin_pct : 25
-          const inheritedSharedWith = mergeClientSharedWith(cl.shared_with)
-          initialSummary = {
-            client_id: cl.id,
-            profit_pct: clientMargin,
-            include_full_proposal: cl.include_full_proposal !== undefined ? Boolean(cl.include_full_proposal) : false,
-            ...(inheritedSharedWith.length > 0 ? { shared_with: inheritedSharedWith } : {}),
-            client_info: {
-              buyer_name: cl.name,
-              buyer_address: cl.address,
-              buyer_gst: cl.gst || '',
-              buyer_email: cl.email || '',
-              kind_att: cl.kind_att || '',
-              buyer_contact: cl.contact || '',
-              contacts: cl.contacts || [],
-              extra_fields: cl.extra_fields || [],
-            },
-          }
-          initialOverrides['__profit_pct'] = clientMargin
-        }
-      } else if (cleanedSearchTerm) {
-        const matched = savedClients.find((c) => fuzzyTextMatch(c.name, cleanedSearchTerm))
-        const clientMargin = matched && matched.profit_margin_pct !== undefined ? matched.profit_margin_pct : 25
-        const inheritedSharedWith = matched ? mergeClientSharedWith(matched.shared_with) : []
+      const cl =
+        (selectedClientForNewProj ? savedClients.find((c) => c.id === selectedClientForNewProj) : undefined) ||
+        (cleanedSearchTerm ? savedClients.find((c) => fuzzyTextMatch(c.name, cleanedSearchTerm)) : undefined)
+      if (cl) {
+        const clientMargin = cl.profit_margin_pct !== undefined ? cl.profit_margin_pct : 25
+        const inheritedSharedWith = mergeClientSharedWith(cl.shared_with)
         initialSummary = {
-          ...(matched ? {
-            client_id: matched.id,
-            profit_pct: clientMargin,
-            include_full_proposal: matched.include_full_proposal !== undefined ? Boolean(matched.include_full_proposal) : false,
-            ...(inheritedSharedWith.length > 0 ? { shared_with: inheritedSharedWith } : {}),
-          } : {}),
+          client_id: cl.id,
+          profit_pct: clientMargin,
+          include_full_proposal: cl.include_full_proposal !== undefined ? Boolean(cl.include_full_proposal) : false,
+          quotation_mode: cl.default_quotation_mode === 'unit_wise' ? 'unit_wise' : 'set_wise',
+          ...(inheritedSharedWith.length > 0 ? { shared_with: inheritedSharedWith } : {}),
           client_info: {
-            buyer_name: matched ? matched.name : cleanedSearchTerm,
+            buyer_name: cl.name,
+            buyer_address: cl.address,
+            buyer_gst: cl.gst || '',
+            buyer_email: cl.email || '',
+            kind_att: cl.kind_att || '',
+            buyer_contact: cl.contact || '',
+            contacts: cl.contacts || [],
+            extra_fields: cl.extra_fields || [],
           },
         }
-        if (matched && matched.profit_margin_pct !== undefined) {
-          initialOverrides['__profit_pct'] = clientMargin
+        initialOverrides['__profit_pct'] = clientMargin
+      } else if (cleanedSearchTerm) {
+        initialSummary = {
+          client_info: {
+            buyer_name: cleanedSearchTerm,
+          },
         }
       }
       if (!initialSummary.systems) {
@@ -530,6 +545,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         initialSummary,
       )
       toast(`Created quotation “${res.name}”`)
+      recordUserRecentProject(org.id, session.user_id || session.username, res.id)
       setJustCreatedProjectId(res.id)
       try {
         sessionStorage.setItem('apollo_just_created_proj_id', res.id)
@@ -1254,6 +1270,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           <span className="topbar-tab-title">
             {tab === 'dashboard' && 'Dashboard Overview'}
             {tab === 'projects' && 'Projects & Quotations'}
+            {tab === 'calendar' && 'Calendar & Follow-Up Schedule'}
             {tab === 'clients' && 'Client Directory'}
             {tab === 'client_relations' && 'Client & Staff Relations'}
             {tab === 'business' && 'Business Profile & PDF Branding'}
@@ -1295,17 +1312,36 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         <button
           className="btn ghost sm"
           onClick={() => {
-            setDueReminders(activeRemindersList.length > 0 ? activeRemindersList : [])
+            if (myActiveRemindersList.length === 0 && isAdminOrOwner && teamOtherRemindersList.length > 0) {
+              setReminderModalTab('team')
+            } else {
+              setReminderModalTab('mine')
+            }
+            setDueReminders(myActiveRemindersList)
             setShowDueReminderModal(true)
           }}
-          title={activeRemindersList.length > 0 ? `${activeRemindersList.length} quotation follow-up reminder(s)` : 'No active quotation reminders'}
-          style={{ position: 'relative', gap: 6, height: 32, padding: '0 10px', marginRight: 6, background: activeRemindersList.length > 0 ? '#fef3c7' : undefined, borderColor: activeRemindersList.length > 0 ? '#fcd34d' : undefined }}
+          title={
+            myActiveRemindersList.length > 0
+              ? `${myActiveRemindersList.length} personal follow-up reminder(s)`
+              : isAdminOrOwner && teamOtherRemindersList.length > 0
+                ? `${teamOtherRemindersList.length} team reminder(s) visible`
+                : 'No active quotation reminders'
+          }
+          style={{
+            position: 'relative',
+            gap: 6,
+            height: 32,
+            padding: '0 10px',
+            marginRight: 6,
+            background: myActiveRemindersList.length > 0 ? '#fef3c7' : undefined,
+            borderColor: myActiveRemindersList.length > 0 ? '#fcd34d' : undefined,
+          }}
         >
           <span style={{ fontSize: 13 }}>🔔</span>
-          <span style={{ fontSize: 12, fontWeight: 700, color: activeRemindersList.length > 0 ? '#92400e' : '#475569' }}>
+          <span style={{ fontSize: 12, fontWeight: 700, color: myActiveRemindersList.length > 0 ? '#92400e' : '#475569' }}>
             Reminders
           </span>
-          {activeRemindersList.length > 0 && (
+          {myActiveRemindersList.length > 0 ? (
             <span
               className="chip sm"
               style={{
@@ -1318,9 +1354,25 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 lineHeight: 1.2,
               }}
             >
-              {activeRemindersList.length}
+              {myActiveRemindersList.length}
             </span>
-          )}
+          ) : isAdminOrOwner && teamOtherRemindersList.length > 0 ? (
+            <span
+              className="chip sm"
+              style={{
+                background: '#e2e8f0',
+                color: '#334155',
+                fontSize: 10,
+                fontWeight: 700,
+                padding: '1px 6px',
+                borderRadius: 10,
+                lineHeight: 1.2,
+              }}
+              title="Team reminders set by other team members"
+            >
+              {teamOtherRemindersList.length} team
+            </span>
+          ) : null}
         </button>
 
         {/* User Profile Quick Access */}
@@ -1461,6 +1513,16 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               onProjectsChanged={() => loadProjects()}
               initialScope={tab === 'shared_projects' ? 'shared' : 'all'}
               onSessionChange={onSessionChange}
+            />
+          )}
+
+          {tab === 'calendar' && (
+            <CalendarPage
+              session={session}
+              org={org}
+              projects={projects}
+              onOpenProject={handleOpenProject}
+              onRefreshProjects={() => loadProjects()}
             />
           )}
 
@@ -2008,29 +2070,70 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         </div>
       )}
       {/* Quotation Reminders & Alarms Modal */}
-      {showDueReminderModal && (
+      {showDueReminderModal && (() => {
+        const showingTeamTab = isAdminOrOwner && reminderModalTab === 'team'
+        const modalReminders = showingTeamTab ? teamOtherRemindersList : dueReminders
+        return (
         <div className="overlay" onMouseDown={() => setShowDueReminderModal(false)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
-            <div className="dialog-header">
-              <div className="avatar md" style={{ background: '#fef3c7', color: '#b45309', fontWeight: 800 }}>🔔</div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: 16 }}>Quotation Follow-up Reminders &amp; Alarms</h3>
-                <p className="tiny muted" style={{ margin: 0 }}>
-                  {dueReminders.length > 0
-                    ? `You have ${dueReminders.length} active follow-up reminder(s)`
-                    : 'No active quotation reminders scheduled'}
-                </p>
-              </div>
-            </div>
-            <div className="dialog-body" style={{ maxHeight: '380px', overflowY: 'auto', padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {dueReminders.length === 0 ? (
-                <div style={{ padding: '30px 20px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
-                  No active follow-up reminders. Set a reminder from any quotation using the 🔔 Reminder button!
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 580 }}>
+            <div className="dialog-header" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div className="avatar md" style={{ background: '#fef3c7', color: '#b45309', fontWeight: 800 }}>🔔</div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 16 }}>Quotation Follow-up Reminders &amp; Alarms</h3>
+                  <p className="tiny muted" style={{ margin: 0 }}>
+                    {showingTeamTab
+                      ? `${teamOtherRemindersList.length} active reminder(s) set by other team members (no popup on your screen)`
+                      : dueReminders.length > 0
+                        ? `You have ${dueReminders.length} personal follow-up reminder(s)`
+                        : 'No active personal quotation reminders'}
+                  </p>
                 </div>
-              ) : dueReminders.map((p) => {
+              </div>
+              <button
+                type="button"
+                className="btn ghost sm"
+                style={{ fontSize: 11.5, borderRadius: 8 }}
+                onClick={() => {
+                  setShowDueReminderModal(false)
+                  setTab('calendar')
+                }}
+              >
+                Open Calendar
+              </button>
+            </div>
+            {isAdminOrOwner && (
+              <div style={{ display: 'flex', gap: 6, padding: '8px 18px', background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                <button
+                  type="button"
+                  className={`status-tab ${reminderModalTab === 'mine' ? 'active' : ''}`}
+                  onClick={() => setReminderModalTab('mine')}
+                  style={{ borderRadius: 8, padding: '4px 10px', fontSize: 12 }}
+                >
+                  My Reminders ({dueReminders.length})
+                </button>
+                <button
+                  type="button"
+                  className={`status-tab ${reminderModalTab === 'team' ? 'active' : ''}`}
+                  onClick={() => setReminderModalTab('team')}
+                  style={{ borderRadius: 8, padding: '4px 10px', fontSize: 12 }}
+                >
+                  Team Reminders ({teamOtherRemindersList.length})
+                </button>
+              </div>
+            )}
+            <div className="dialog-body" style={{ maxHeight: '380px', overflowY: 'auto', padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {modalReminders.length === 0 ? (
+                <div style={{ padding: '30px 20px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
+                  {showingTeamTab
+                    ? 'No active reminders created by other team members.'
+                    : 'No active personal reminders. Set a reminder from any quotation using the 🔔 Reminder button!'}
+                </div>
+              ) : modalReminders.map((p) => {
                   const clientName = p.summary?.client_info?.buyer_name || ''
                   const qtnNo = p.summary?.client_info?.qtn_no || ''
                   const rem = p.summary?.reminder
+                  const creator = getReminderCreator(p)
                   const isOverdue = rem && new Date(rem.date).getTime() < Date.now()
 
                   return (
@@ -2039,7 +2142,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                       style={{
                         background: '#f8fafc',
                         border: '1px solid #e2e8f0',
-                        borderRadius: 8,
+                        borderRadius: 10,
                         padding: '10px 14px',
                         display: 'flex',
                         flexDirection: 'column',
@@ -2050,6 +2153,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                         <div>
                           <strong style={{ fontSize: '13px', color: '#0f172a' }}>{p.name}</strong>
                           {qtnNo && <span className="tiny font-mono text-muted" style={{ marginLeft: 6, fontSize: '10.5px' }}>({qtnNo})</span>}
+                          {creator.username && (
+                            <span
+                              className="chip sm"
+                              style={{
+                                marginLeft: 6,
+                                background: '#eef2ff',
+                                color: '#3730a3',
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                borderRadius: 6,
+                              }}
+                            >
+                              @{creator.username}
+                            </span>
+                          )}
                           {clientName && (
                             <div style={{ fontSize: '11.5px', color: '#475569', marginTop: 1 }}>
                               🏢 {clientName}
@@ -2264,7 +2382,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             </div>
           </div>
         </div>
-      )}
+        )
+      })()}
 
           {showWorkspaceUnsavedModal && (
         <div className="overlay" onMouseDown={() => setShowWorkspaceUnsavedModal(false)}>

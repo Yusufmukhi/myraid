@@ -98,6 +98,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     contacts: ClientContactPerson[]
     extra_fields: QuotationExtraField[]
     include_full_proposal: boolean
+    default_quotation_mode: 'set_wise' | 'unit_wise'
     profit_margin_pct: number
     shared_with: string[]
   }>({
@@ -110,6 +111,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     contacts: [],
     extra_fields: [],
     include_full_proposal: false,
+    default_quotation_mode: 'set_wise',
     profit_margin_pct: 25,
     shared_with: [],
   })
@@ -211,6 +213,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
         }
       }),
       include_full_proposal: client.include_full_proposal === true,
+      default_quotation_mode: client.default_quotation_mode === 'unit_wise' ? 'unit_wise' : 'set_wise',
       profit_margin_pct: client.profit_margin_pct !== undefined ? client.profit_margin_pct : 25,
       shared_with: Array.isArray(client.shared_with) ? client.shared_with : [],
     })
@@ -229,6 +232,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
       contacts: [],
       extra_fields: [],
       include_full_proposal: false,
+      default_quotation_mode: 'set_wise',
       profit_margin_pct: 25,
       shared_with: [],
     })
@@ -333,6 +337,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
           visible_values: [ef.visible !== false],
         })),
       include_full_proposal: Boolean(formData.include_full_proposal),
+      default_quotation_mode: formData.default_quotation_mode === 'unit_wise' ? ('unit_wise' as const) : ('set_wise' as const),
       profit_margin_pct: isOwnerOrAdmin
         ? formData.profit_margin_pct !== undefined
           ? formData.profit_margin_pct
@@ -698,6 +703,21 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
                         }}
                       >
                         Tech Pages: {techEnabled ? 'Yes' : 'No'}
+                      </span>
+                      <span
+                        title="Default PDF Commercial Format"
+                        style={{
+                          fontSize: '10px',
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: '999px',
+                          background: '#f8fafc',
+                          color: '#334155',
+                          border: '1px solid #e2e8f0',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        PDF: {client.default_quotation_mode === 'unit_wise' ? 'Individual' : 'System-Wise'}
                       </span>
                       {isOwnerOrAdmin && (
                         <span
@@ -1108,6 +1128,66 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
                   }}
                 >
                   Yes
+                </button>
+              </div>
+            </div>
+
+            {/* Default PDF Commercial Format: System / Set-Wise vs Individual / Unit-Wise */}
+            <div
+              style={{
+                background: '#f8fafc',
+                border: '1px solid #cbd5e1',
+                borderRadius: '8px',
+                padding: '10px 12px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f172a' }}>
+                  Default PDF Quotation Format
+                </div>
+                <div style={{ fontSize: '11px', color: '#64748b', marginTop: '1px' }}>
+                  Automatically sets System / Set-Wise or Individual / Unit-Wise when creating quotations for this client.
+                </div>
+              </div>
+              <div style={{ display: 'inline-flex', background: '#e2e8f0', padding: '3px', borderRadius: '7px', gap: '3px' }}>
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, default_quotation_mode: 'set_wise' })}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: '5px',
+                    border: 'none',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: formData.default_quotation_mode === 'set_wise' ? '#ffffff' : 'transparent',
+                    color: formData.default_quotation_mode === 'set_wise' ? '#0f172a' : '#475569',
+                    boxShadow: formData.default_quotation_mode === 'set_wise' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                  }}
+                >
+                  System-Wise
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, default_quotation_mode: 'unit_wise' })}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: '5px',
+                    border: 'none',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: formData.default_quotation_mode === 'unit_wise' ? '#1d4ed8' : 'transparent',
+                    color: formData.default_quotation_mode === 'unit_wise' ? '#ffffff' : '#475569',
+                    boxShadow: formData.default_quotation_mode === 'unit_wise' ? '0 1px 2px rgba(29,78,216,0.25)' : 'none',
+                  }}
+                >
+                  Individual (Unit-Wise)
                 </button>
               </div>
             </div>

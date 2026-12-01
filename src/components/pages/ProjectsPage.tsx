@@ -3,6 +3,7 @@ import { api, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib
 import { deleteProject } from '../../lib/permissions'
 import { inr, timeAgo } from '../../lib/format'
 import { getSavedClients, isQuotationSharedWithUser } from '../../lib/clientDirectory'
+import { getReminderCreator, matchesDateRange } from '../../lib/userRecent'
 import {
   buildOfficialQtnNo,
   formatPdfDate,
@@ -48,6 +49,8 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'shared' | 'reminders'>(initialScope || 'all')
   const [showArchived, setShowArchived] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
   const [selectionMode, setSelectionMode] = useState(false)
   const currentFy = useMemo(() => getFiscalYear(), [])
   const [selectedFys, setSelectedFys] = useState<string[]>(() => [getFiscalYear()])
@@ -258,6 +261,9 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
 
         // Financial Year filter (default: current FY only; user can select 'ALL' or multiple FYs)
         if (!matchesFiscalYearFilter(p, selectedFys)) return false
+
+        // Custom date range filter (From / To)
+        if ((dateFrom || dateTo) && !matchesDateRange(p.updated_at || p.created_at, dateFrom, dateTo)) return false
 
         // Scope filter
         if (scopeFilter === 'mine' && !isMine) return false
@@ -501,7 +507,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
         else cmp = new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime()
         return sortAsc ? cmp : -cmp
       })
-  }, [projects, isAdminOrOwner, session.username, session.user_id, scopeFilter, selectedFys, search, searchType, statusFilter, showArchived, sortBy, sortAsc, savedClients, viewMode])
+  }, [projects, isAdminOrOwner, session.username, session.user_id, scopeFilter, selectedFys, dateFrom, dateTo, search, searchType, statusFilter, showArchived, sortBy, sortAsc, savedClients, viewMode])
 
   // Group filtered projects into Project Folders
   const projectFolders = useMemo(() => {
@@ -865,6 +871,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     (scopeFilter !== 'all' ? 1 : 0) +
     (statusFilter !== 'all' ? 1 : 0) +
     (showArchived ? 1 : 0) +
+    (dateFrom || dateTo ? 1 : 0) +
     (sortBy !== 'updated_at' || sortAsc ? 1 : 0)
 
   // Render individual quotation revision file row
@@ -915,15 +922,18 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
               ) : null}
               {isSelected && <span className="chip ok">Current</span>}
               {p.is_archived && <span className="chip muted-chip">Archived</span>}
-              {p.summary?.reminder && !p.summary.reminder.dismissed && (
-                <span
-                  className="chip warning sm"
-                  style={{ fontSize: '10px', padding: '1px 5px', gap: '3px', fontWeight: 600 }}
-                  title={`Alarm Reminder: ${p.summary.reminder.note || 'Follow up'} (Due: ${new Date(p.summary.reminder.date).toLocaleDateString()} at ${new Date(p.summary.reminder.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`}
-                >
-                  🔔 {new Date(p.summary.reminder.date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })}, {new Date(p.summary.reminder.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              )}
+              {p.summary?.reminder && !p.summary.reminder.dismissed && (() => {
+                const remCreator = getReminderCreator(p).username
+                return (
+                  <span
+                    className="chip warning sm"
+                    style={{ fontSize: '10px', padding: '1px 5px', gap: '3px', fontWeight: 600 }}
+                    title={`Alarm Reminder${remCreator ? ` by @${remCreator}` : ''}: ${p.summary.reminder.note || 'Follow up'} (Due: ${new Date(p.summary.reminder.date).toLocaleDateString()} at ${new Date(p.summary.reminder.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`}
+                  >
+                    🔔 {new Date(p.summary.reminder.date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })}, {new Date(p.summary.reminder.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}{remCreator ? ` · @${remCreator}` : ''}
+                  </span>
+                )
+              })()}
               {(() => {
                 const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
                 const isSharedToMe =
@@ -1412,6 +1422,29 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
               </div>
             </div>
 
+            <div className="minimal-filter-group">
+              <span className="minimal-filter-label">Date Range</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="date"
+                  className="select-input compact"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  aria-label="Filter projects from date"
+                  title="From date"
+                />
+                <span className="tiny muted">to</span>
+                <input
+                  type="date"
+                  className="select-input compact"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  aria-label="Filter projects to date"
+                  title="To date"
+                />
+              </div>
+            </div>
+
             <div className="minimal-filter-group" style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               <label className="checkbox-label" style={{ fontSize: '12px' }}>
                 <input
@@ -1451,6 +1484,8 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
                     setScopeFilter('all')
                     setStatusFilter('all')
                     setShowArchived(false)
+                    setDateFrom('')
+                    setDateTo('')
                     setSortBy('updated_at')
                     setSortAsc(false)
                   }}

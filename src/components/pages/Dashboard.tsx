@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api, DashboardStats, Org, Project, Session } from '../../lib/api'
 import { inr, timeAgo } from '../../lib/format'
 import { parseRevision } from '../../lib/revision'
+import { getRecentProjectsForUser, getUserRecentProjectIds } from '../../lib/userRecent'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -23,6 +24,7 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
   type TimeRange = 'overall' | 'year' | 'month'
   const [timeRange, setTimeRange] = useState<TimeRange>('overall')
   const [analyticsFilterOpen, setAnalyticsFilterOpen] = useState(false)
+  const [recentScope, setRecentScope] = useState<'mine' | 'team'>('mine')
   const [showCode, setShowCode] = useState(false)
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
   const [selectedMonth, setSelectedMonth] = useState<string>(() => new Date().toISOString().slice(0, 7))
@@ -224,6 +226,20 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
     }
   }, [filteredDashboardProjects])
 
+  const myRecentProjects = useMemo(() => {
+    const orderedAll = getRecentProjectsForUser(myProjects, org.id, session.username, session.user_id)
+    if (!isAdminOrOwner) return orderedAll.slice(0, 5)
+    const openedIds = new Set(getUserRecentProjectIds(org.id, session.user_id || session.username))
+    const uLower = (session.username || '').toLowerCase()
+    const ownWorked = orderedAll.filter((p) =>
+      openedIds.has(p.id) ||
+      (p.updated_by || '').toLowerCase() === uLower ||
+      (p.created_by || '').toLowerCase() === uLower ||
+      p.created_by === session.user_id,
+    )
+    return (ownWorked.length > 0 ? ownWorked : orderedAll).slice(0, 5)
+  }, [myProjects, org.id, session.username, session.user_id, isAdminOrOwner])
+
   if (loading && !stats) {
     return (
       <div className="page-loading">
@@ -241,10 +257,10 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
     recent_activity: [],
   }
 
-  // Display projects: for staff, show accessible projects (created + shared); for admin, show recent org projects
+  // Display projects: prioritize the current user's own last opened/edited work by default
   const displayedProjects = !isAdminOrOwner
-    ? myProjects.slice(0, 5)
-    : s.recent_projects
+    ? myRecentProjects
+    : (recentScope === 'mine' ? myRecentProjects : s.recent_projects)
 
   const rangeLabel = timeRange === 'overall' ? 'All Time' : timeRange === 'year' ? `Year ${selectedYear}` : selectedMonth
 
@@ -296,6 +312,9 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
                 </button>
               </>
             )}
+            <button className="btn ghost sm minimal-pill-btn" onClick={() => onNavigate('calendar')}>
+              {Icon.clock} Calendar
+            </button>
             <button className="btn ghost sm minimal-pill-btn" onClick={() => onNavigate('projects')}>
               {Icon.folder} {isAdminOrOwner ? 'Projects' : 'My Projects'}
             </button>
@@ -638,7 +657,29 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
         {/* Recent Projects */}
         <div className="card dash-card" style={!isAdminOrOwner ? { gridColumn: '1 / -1' } : undefined}>
           <div className="card-head">
-            <h3>{isAdminOrOwner ? 'Recent Quotations' : 'My Recent Quotations'}</h3>
+            <div className="row gap" style={{ alignItems: 'center', gap: 10 }}>
+              <h3>{isAdminOrOwner ? 'Recent Quotations' : 'My Recent Quotations'}</h3>
+              {isAdminOrOwner && (
+                <div className="status-tabs" style={{ padding: 2 }}>
+                  <button
+                    type="button"
+                    className={`status-tab ${recentScope === 'mine' ? 'active' : ''}`}
+                    onClick={() => setRecentScope('mine')}
+                    style={{ fontSize: 11, padding: '3px 8px' }}
+                  >
+                    My Recent
+                  </button>
+                  <button
+                    type="button"
+                    className={`status-tab ${recentScope === 'team' ? 'active' : ''}`}
+                    onClick={() => setRecentScope('team')}
+                    style={{ fontSize: 11, padding: '3px 8px' }}
+                  >
+                    Team
+                  </button>
+                </div>
+              )}
+            </div>
             <button className="btn ghost sm" onClick={() => onNavigate('projects')}>
               View All
             </button>

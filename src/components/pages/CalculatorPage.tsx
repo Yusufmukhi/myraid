@@ -612,7 +612,7 @@ export function CalculatorPage({
 
   const [projectDescription, setProjectDescription] = useState<string>(project.summary?.description || (project as any).description || '')
   const [projectNotes, setProjectNotes] = useState<string>(project.summary?.notes || '')
-  const [reminder, setReminder] = useState<{ date: string; note: string; dismissed?: boolean } | null>(project.summary?.reminder || null)
+  const [reminder, setReminder] = useState<{ date: string; note: string; dismissed?: boolean; created_by?: string; created_by_id?: string } | null>(project.summary?.reminder || null)
   const [showReminderModal, setShowReminderModal] = useState(false)
   const [reminderDateTimeInput, setReminderDateTimeInput] = useState<string>(() => {
     if (project.summary?.reminder?.date) {
@@ -635,6 +635,8 @@ export function CalculatorPage({
       date: new Date(dateTimeStr).toISOString(),
       note: noteStr.trim() || 'Follow up on quotation',
       dismissed: false,
+      created_by: session.username,
+      created_by_id: session.user_id,
     }
     setReminder(rem)
     setShowReminderModal(false)
@@ -2851,7 +2853,7 @@ export function CalculatorPage({
         ...(mergedShared ? { shared_with: mergedShared } : {}),
         ...(isStaffRateLocked ? {} : { quotation_items: items }),
         body_items: bodyItems,
-        quotation_mode: cleanExtraSettings.quotation_mode || savedBaseSummary.quotation_mode || quotationMode,
+        quotation_mode: cleanExtraSettings.quotation_mode || savedBaseSummary.quotation_mode || linkedClient?.default_quotation_mode || quotationMode,
         extra_amount: isAdminOrOwner && cleanExtraSettings.extra_amount !== undefined ? cleanExtraSettings.extra_amount : (savedBaseSummary.extra_amount ?? extraAmount),
         ...(!isStaffRateLocked && sets ? { quotation_sets: sets } : {}),
         ...(savedBaseSummary.systems ? { systems: savedBaseSummary.systems } : {}),
@@ -4309,6 +4311,11 @@ export function CalculatorPage({
             <div>
               <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>
                 Follow-Up Reminder: <strong>{new Date(reminder.date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })} at {new Date(reminder.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</strong>
+                {reminder.created_by && (
+                  <span style={{ marginLeft: 8, fontSize: '11px', fontWeight: 600, color: '#475569' }}>
+                    · Set by @{reminder.created_by}
+                  </span>
+                )}
               </div>
               <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
                 {reminder.note || 'Follow up with client on quotation'}

@@ -3,6 +3,7 @@ import { ActivityItem, api, Member, Org, Session } from '../../lib/api'
 import { inr, timeAgo } from '../../lib/format'
 import { cleanDiffText } from '../../lib/revision'
 import { fetchClientIp, formatAuditDevice, formatAuditNetwork, getCachedClientIp } from '../../lib/clientInfo'
+import { matchesDateRange } from '../../lib/userRecent'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -32,6 +33,8 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
   const [filterAction, setFilterAction] = useState<string>('all')
   const [selectedStaff, setSelectedStaff] = useState<string>('all')
   const [dateRange, setDateRange] = useState<'all' | 'today' | '7days' | '30days' | '90days'>('all')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
   const [search, setSearch] = useState('')
   const [projectMap, setProjectMap] = useState<Map<string, any>>(new Map())
   const [projectRevisionsMap, setProjectRevisionsMap] = useState<Map<string, any[]>>(new Map())
@@ -217,7 +220,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
     const ninetyDaysAgo = now - 90 * 24 * 60 * 60 * 1000
 
     return (logs || []).filter((item) => {
-      // Date range filter
+      // Date range filter (quick preset + custom From/To)
       if (dateRange !== 'all') {
         const itemTime = new Date(item.created_at).getTime()
         if (dateRange === 'today' && itemTime < startOfToday) return false
@@ -225,6 +228,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
         if (dateRange === '30days' && itemTime < thirtyDaysAgo) return false
         if (dateRange === '90days' && itemTime < ninetyDaysAgo) return false
       }
+      if ((dateFrom || dateTo) && !matchesDateRange(item.created_at, dateFrom, dateTo)) return false
 
       if (filterAction === 'security_alerts') {
         if (!checkSecurityIncident(item, ownerUsername).isIncident) return false
@@ -252,12 +256,12 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       }
       return true
     })
-  }, [logs, dateRange, filterAction, selectedStaff, search, ownerUsername, adminAndOwnerUsernames])
+  }, [logs, dateRange, dateFrom, dateTo, filterAction, selectedStaff, search, ownerUsername, adminAndOwnerUsernames])
 
   // Reset to page 1 whenever filters, date range, or search change
   useEffect(() => {
     setCurrentPage(1)
-  }, [filterAction, selectedStaff, search, dateRange])
+  }, [filterAction, selectedStaff, search, dateRange, dateFrom, dateTo])
 
   const totalPages = Math.max(1, Math.ceil(filteredLogs.length / PAGE_SIZE))
   const activePage = Math.min(currentPage, totalPages)
@@ -317,6 +321,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
 
   const activityFilterCount =
     (dateRange !== 'all' ? 1 : 0) +
+    (dateFrom || dateTo ? 1 : 0) +
     (selectedStaff !== 'all' ? 1 : 0) +
     (filterAction !== 'all' ? 1 : 0)
 
@@ -481,13 +486,32 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
           <div className="minimal-filters-box">
             <div className="minimal-filter-group">
               <span className="minimal-filter-label">Date Range</span>
-              <select className="select-input compact" value={dateRange} onChange={(e) => setDateRange(e.target.value as any)}>
-                <option value="all">All Time</option>
-                <option value="today">Today</option>
-                <option value="7days">Last 7 Days</option>
-                <option value="30days">Last 30 Days</option>
-                <option value="90days">Last 90 Days</option>
-              </select>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <select className="select-input compact" value={dateRange} onChange={(e) => setDateRange(e.target.value as any)}>
+                  <option value="all">All Time</option>
+                  <option value="today">Today</option>
+                  <option value="7days">Last 7 Days</option>
+                  <option value="30days">Last 30 Days</option>
+                  <option value="90days">Last 90 Days</option>
+                </select>
+                <input
+                  type="date"
+                  className="select-input compact"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  aria-label="Filter activity from date"
+                  title="From date"
+                />
+                <span className="tiny muted">to</span>
+                <input
+                  type="date"
+                  className="select-input compact"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  aria-label="Filter activity to date"
+                  title="To date"
+                />
+              </div>
             </div>
 
             <div className="minimal-filter-group">
@@ -530,6 +554,8 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                 style={{ marginLeft: 'auto' }}
                 onClick={() => {
                   setDateRange('all')
+                  setDateFrom('')
+                  setDateTo('')
                   setSelectedStaff('all')
                   setFilterAction('all')
                 }}

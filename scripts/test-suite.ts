@@ -4541,6 +4541,106 @@ async function runAllTests() {
     logResult(72, 'Staff KPI Layout, Direct PDF Open, Password Reset Session Safety & Minimal UI', 'FAILED', (e as Error).message)
   }
 
+  // Test 73: Client PDF Format Default, Date Range Filters, Real Calendar, Per-User Recent & Reminder Ownership
+  // -------------------------------------------------------------------------
+  try {
+    const schemaSrc73 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc73 = fs.readFileSync('supabase/patch_client_pdf_format_and_reminders.sql', 'utf8')
+    const clientDirSrc73 = fs.readFileSync('src/lib/clientDirectory.ts', 'utf8')
+    const clientsPageSrc73 = fs.readFileSync('src/components/pages/ClientsPage.tsx', 'utf8')
+    const wsSrc73 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const oqdSrc73 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const calcSrc73 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const dashSrc73 = fs.readFileSync('src/components/pages/Dashboard.tsx', 'utf8')
+    const projSrc73 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const actSrc73 = fs.readFileSync('src/components/pages/ActivityPage.tsx', 'utf8')
+    const navSrc73 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
+    const calSrc73 = fs.readFileSync('src/components/pages/CalendarPage.tsx', 'utf8')
+    const cssSrc73 = fs.readFileSync('src/styles.css', 'utf8')
+
+    const {
+      recordUserRecentProject,
+      getRecentProjectsForUser,
+      isReminderOwnedByUser,
+      matchesDateRange,
+    } = await import('../src/lib/userRecent')
+
+    const failures73: string[] = []
+
+    // 1. Runtime test: Per-user recent ordering (Admin1 on ProjectA, Admin2 on ProjectB)
+    const sampleProjects: any[] = [
+      { id: 'proj_a', name: 'ProjectA', created_by: 'admin1', updated_by: 'admin1', updated_at: '2026-11-30T10:00:00Z' },
+      { id: 'proj_b', name: 'ProjectB', created_by: 'admin2', updated_by: 'admin2', updated_at: '2026-12-01T12:00:00Z' },
+    ]
+    recordUserRecentProject('org_test', 'uid_admin1', 'proj_a')
+    recordUserRecentProject('org_test', 'uid_admin2', 'proj_b')
+    const admin1Ordered = getRecentProjectsForUser(sampleProjects, 'org_test', 'admin1', 'uid_admin1')
+    const admin2Ordered = getRecentProjectsForUser(sampleProjects, 'org_test', 'admin2', 'uid_admin2')
+    if (admin1Ordered[0]?.id !== 'proj_a') {
+      failures73.push(`Expected Admin1 recent[0] to be proj_a, got ${admin1Ordered[0]?.id}`)
+    }
+    if (admin2Ordered[0]?.id !== 'proj_b') {
+      failures73.push(`Expected Admin2 recent[0] to be proj_b, got ${admin2Ordered[0]?.id}`)
+    }
+
+    // 2. Runtime test: Per-user reminder popup ownership (Staff & Admin1 vs Admin2)
+    const staffRemProj: any = {
+      id: 'p_staff',
+      created_by: 'staff_b',
+      summary: { reminder: { date: '2026-12-01T09:00:00Z', note: 'Call client', dismissed: false, created_by: 'staff_b' } },
+    }
+    const admin1RemProj: any = {
+      id: 'p_adm1',
+      created_by: 'admin1',
+      summary: { reminder: { date: '2026-12-01T09:00:00Z', note: 'Follow up PO', dismissed: false, created_by: 'admin1', created_by_id: 'uid_admin1' } },
+    }
+    if (!isReminderOwnedByUser(staffRemProj, 'staff_b') || isReminderOwnedByUser(staffRemProj, 'admin1') || isReminderOwnedByUser(staffRemProj, 'admin2')) {
+      failures73.push('Staff reminder ownership check leaked to admin1/admin2 or missed staff_b')
+    }
+    if (!isReminderOwnedByUser(admin1RemProj, 'admin1', 'uid_admin1') || isReminderOwnedByUser(admin1RemProj, 'admin2', 'uid_admin2')) {
+      failures73.push('Admin1 reminder ownership check leaked to admin2 or missed admin1')
+    }
+
+    // 3. Runtime test: Date range filter bounds
+    if (!matchesDateRange('2026-11-15T10:30:00Z', '2026-11-15', '2026-11-20')) {
+      failures73.push('matchesDateRange failed inclusive lower bound')
+    }
+    if (matchesDateRange('2026-11-14T10:30:00Z', '2026-11-15', '2026-11-20')) {
+      failures73.push('matchesDateRange failed excluding before-from timestamp')
+    }
+
+    // 4. Client PDF format default wiring
+    if (!schemaSrc73.includes('default_quotation_mode text not null default') || !patchSrc73.includes('default_quotation_mode')) {
+      failures73.push('SQL schema/patch missing default_quotation_mode column')
+    }
+    if (!clientDirSrc73.includes('default_quotation_mode') || !clientsPageSrc73.includes('default_quotation_mode') || !oqdSrc73.includes('default_quotation_mode') || !calcSrc73.includes('default_quotation_mode')) {
+      failures73.push('Frontend missing default_quotation_mode propagation across ClientsPage / OfficialQuotationDocument / CalculatorPage')
+    }
+
+    // 5. Projects & Activity date range UI, Calendar route/CSS, Workspace popup isolation
+    if (!projSrc73.includes('matchesDateRange') || !projSrc73.includes('dateFrom') || !actSrc73.includes('matchesDateRange') || !actSrc73.includes('dateFrom')) {
+      failures73.push('ProjectsPage or ActivityPage missing custom From/To date range filtering')
+    }
+    if (!navSrc73.includes("'calendar'") || !wsSrc73.includes('<CalendarPage') || !calSrc73.includes('cal-days-grid') || !cssSrc73.includes('.cal-days-grid')) {
+      failures73.push('Interactive Calendar tab/component/styles not fully wired')
+    }
+    if (!wsSrc73.includes('isReminderOwnedByUser(p, session.username, session.user_id)') || !wsSrc73.includes('Team Reminders')) {
+      failures73.push('Workspace missing per-user popup isolation or Team Reminders visibility tab')
+    }
+    if (!dashSrc73.includes('getRecentProjectsForUser')) {
+      failures73.push('Dashboard missing per-user recent ordering')
+    }
+
+    if (failures73.length === 0) {
+      logResult(73, 'Client PDF Default Format, Date Range Filters, Calendar View, Per-User Recent & Reminder Isolation', 'PASSED',
+        'Verified default_quotation_mode propagation, From/To date filtering on Projects & Activity, interactive Calendar view, per-user recent lists (Admin1 vs Admin2), and per-user reminder popup isolation with Admin team visibility.')
+    } else {
+      logResult(73, 'Client PDF Default Format, Date Range Filters, Calendar View, Per-User Recent & Reminder Isolation', 'FAILED', failures73.join(' | '))
+    }
+  } catch (e) {
+    logResult(73, 'Client PDF Default Format, Date Range Filters, Calendar View, Per-User Recent & Reminder Isolation', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

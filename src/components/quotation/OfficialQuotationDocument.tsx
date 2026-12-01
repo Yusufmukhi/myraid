@@ -1619,6 +1619,9 @@ export function OfficialQuotationDocument({
     }
 
     setIncludeFullProposal(cl.include_full_proposal !== undefined ? Boolean(cl.include_full_proposal) : false)
+    if (cl.default_quotation_mode === 'unit_wise' || cl.default_quotation_mode === 'set_wise') {
+      setQuotationMode((prev) => (userIsAdmin && prev === 'unit_breakdown' ? prev : cl.default_quotation_mode!))
+    }
 
     toast(`Loaded details for ${cl.name}`)
   }, [savedClients, toast])
@@ -1805,6 +1808,7 @@ export function OfficialQuotationDocument({
           // Custom rows added in a quotation belong strictly to that quotation & its revisions
           extra_fields: existingClient?.extra_fields || [],
           include_full_proposal: includeFullProposal,
+          default_quotation_mode: existingClient?.default_quotation_mode,
         },
         effectiveOrgId,
         username || 'staff',
@@ -1842,6 +1846,7 @@ export function OfficialQuotationDocument({
           // Preserve global directory extra_fields; quotation custom rows remain isolated per quotation
           extra_fields: existingDirClient?.extra_fields || [],
           include_full_proposal: includeFullProposal,
+          default_quotation_mode: existingDirClient?.default_quotation_mode,
         },
         effectiveOrgId,
         username || 'staff',
@@ -2160,7 +2165,17 @@ export function OfficialQuotationDocument({
     if (project.summary?.quotation_mode === 'unit_breakdown' && userIsAdmin) return 'unit_breakdown'
     const saved = initialQuotationMode || project.summary?.quotation_mode
     if (!userIsAdmin && saved === 'unit_breakdown') return 'set_wise'
-    return saved || 'set_wise'
+    if (saved) return saved
+    try {
+      const clientsList = getSavedClients(effectiveOrgId)
+      const cId = project.summary?.client_info?.client_id || project.summary?.client_id
+      const cName = (project.summary?.client_info?.buyer_name || '').trim().toLowerCase()
+      const matched = clientsList.find((c) => (cId && c.id === cId) || (cName && c.name.trim().toLowerCase() === cName))
+      if (matched?.default_quotation_mode === 'unit_wise' || matched?.default_quotation_mode === 'set_wise') {
+        return matched.default_quotation_mode
+      }
+    } catch {}
+    return 'set_wise'
   })
 
   // Enforce staff never viewing unit breakdown or profit margins in their PDF

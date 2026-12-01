@@ -1,7 +1,7 @@
 import { Org } from '../lib/api'
 import { Icon } from './ui'
 
-export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics'
+export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics'
 
 interface Props {
   currentTab: NavTab
@@ -72,6 +72,15 @@ export function Navigation({
             )}
           </button>
         )}
+
+        <button
+          className={`nav-item ${currentTab === 'calendar' ? 'active' : ''}`}
+          onClick={() => onSelectTab('calendar')}
+          title="View interactive calendar with follow-up reminders, quotations, and activity events"
+        >
+          <span className="nav-icon">{Icon.clock}</span>
+          <span className="nav-text">Calendar</span>
+        </button>
 
         <button
           className={`nav-item ${currentTab === 'clients' ? 'active' : ''}`}
