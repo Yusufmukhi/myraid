@@ -65,57 +65,59 @@ export function BusinessProfilePage({ session, org }: Props) {
     setHasChanges(true)
   }
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    field: 'logo_url' | 'watermark_url',
+    label: string,
+    setPreview: (v: string) => void,
+  ) => {
     const file = e.target.files?.[0]
     if (!file) return
 
-    if (!file.type.startsWith('image/')) {
-      toast('Please upload an image file (PNG, JPG, or SVG)', 'err')
+    const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/svg+xml'])
+    if (!allowedTypes.has(file.type)) {
+      toast('Please upload a PNG, JPG, WebP, or safe SVG image file', 'err')
       return
     }
 
     if (file.size > 2 * 1024 * 1024) {
-      toast('Logo file size must be under 2MB', 'err')
+      toast(`${label} file size must be under 2MB`, 'err')
       return
     }
 
-    const reader = new FileReader()
-    reader.onload = (event) => {
-      const result = event.target?.result as string
-      if (result) {
-        setLogoPreview(result)
-        handleChange('logo_url', result)
-        toast('Custom logo uploaded successfully', 'ok')
+    const readAsDataUrl = () => {
+      const reader = new FileReader()
+      reader.onload = (event) => {
+        const result = event.target?.result as string
+        if (result) {
+          setPreview(result)
+          handleChange(field, result)
+          toast(`Custom ${label.toLowerCase()} uploaded successfully`, 'ok')
+        }
       }
+      reader.readAsDataURL(file)
     }
-    reader.readAsDataURL(file)
+
+    if (file.type === 'image/svg+xml') {
+      file.text().then((svgText) => {
+        const dangerousSvg = /<(script|foreignObject|iframe|object|embed)\b|\bon[a-z]+\s*=|javascript\s*:/i
+        if (dangerousSvg.test(svgText)) {
+          toast('Rejected SVG containing unsafe active scripts or event handlers. Please upload a PNG or clean SVG.', 'err')
+          return
+        }
+        readAsDataUrl()
+      }).catch(() => toast('Failed to read SVG file', 'err'))
+      return
+    }
+
+    readAsDataUrl()
   }
 
-  const handleWatermarkUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleImageUpload(e, 'logo_url', 'Logo', setLogoPreview)
 
-    if (!file.type.startsWith('image/')) {
-      toast('Please upload an image file (PNG, JPG, or SVG)', 'err')
-      return
-    }
-
-    if (file.size > 2 * 1024 * 1024) {
-      toast('Watermark file size must be under 2MB', 'err')
-      return
-    }
-
-    const reader = new FileReader()
-    reader.onload = (event) => {
-      const result = event.target?.result as string
-      if (result) {
-        setWatermarkPreview(result)
-        handleChange('watermark_url', result)
-        toast('Custom watermark uploaded successfully', 'ok')
-      }
-    }
-    reader.readAsDataURL(file)
-  }
+  const handleWatermarkUpload = (e: React.ChangeEvent<HTMLInputElement>) =>
+    handleImageUpload(e, 'watermark_url', 'Watermark', setWatermarkPreview)
 
   const handleResetLogo = () => {
     setLogoPreview(MYRIAD_LOGO_DATA_URL)

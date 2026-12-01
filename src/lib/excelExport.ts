@@ -128,6 +128,12 @@ export function rewriteFormulaForSubset(
   return hasExternalDisallowedRef ? null : rewritten
 }
 
+function sanitizeExcelText(val: string | number | boolean | null | undefined): string {
+  if (val === null || val === undefined) return ''
+  const s = String(val)
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
+}
+
 function makeUniqueTabName(prefix: string, suffix: string, usedNames: Set<string>): string {
   const cleanPrefix = (prefix || 'Sys').replace(/[\\/?*[\]:]/g, '_').trim()
   const sep = suffix ? ' - ' : ''
@@ -243,7 +249,8 @@ function buildStyledWorksheet(
   if (sfmuQ > 0) unitModelParts.push(`${Math.round(sfmuQ / perSetDiv)} SFMU`)
   if (dffuQ > 0) unitModelParts.push(`${Math.round(dffuQ / perSetDiv)} DFFU`)
   if (dfmudQ > 0) unitModelParts.push(`${Math.round(dfmudQ / perSetDiv)} DFMU-D`)
-  const systemModelSummary = options?.modelSummaryStr || (unitModelParts.length > 0 ? unitModelParts.join(' + ') : '1 SYSTEM')
+  const rawSummary = options?.modelSummaryStr || (unitModelParts.length > 0 ? unitModelParts.join(' + ') : '1 SYSTEM')
+  const systemModelSummary = sanitizeExcelText(rawSummary)
 
   // Compute exact financial metrics for Total cal cached values
   const effectiveProfitPct = (options?.profitPct !== undefined && !isNaN(options.profitPct))
@@ -1051,9 +1058,9 @@ export function exportMultiSystemWorkbookToXLSX(
     null, null, null, null, null, null, null, null, null, null, null, null, null, null,
   ])
   masterRows.push([
-    `Quotation: ${globalOptions.qtnNo || globalOptions.title || 'Project'}`,
+    sanitizeExcelText(`Quotation: ${globalOptions.qtnNo || globalOptions.title || 'Project'}`),
     null,
-    `Client: ${globalOptions.clientName || '-'}`,
+    sanitizeExcelText(`Client: ${globalOptions.clientName || '-'}`),
     null, null,
     `Systems: ${systemsData.length}`,
     null,
@@ -1145,7 +1152,7 @@ export function exportMultiSystemWorkbookToXLSX(
     const rIdx = masterRows.length
     masterRows.push([
       idx + 1,
-      sys.name,
+      sanitizeExcelText(sys.name),
       sys.bay,
       setsQty,
       activeModelsStr,

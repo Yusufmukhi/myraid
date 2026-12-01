@@ -932,6 +932,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           session.token,
           {
             org_id: org.id,
+            project_id: proj.id,
+            client_id: summary.client_id || summary.client_info?.client_id || undefined,
             inputs: cleanOverrides(baseWb, proj.inputs || {}),
             formula_overrides: proj.formula_overrides,
             profit_pct: profitSetting,

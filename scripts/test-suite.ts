@@ -4742,6 +4742,62 @@ async function runAllTests() {
     logResult(74, 'Excel Print Areas (Total cal R:S, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'FAILED', (e as Error).message)
   }
 
+  // Test 75: Deep Security Hardening (IDOR Check, Distributed Rate Limit, Account Lockout, Formula Injection, SVG XSS & Mixed Password DB Policy)
+  // -------------------------------------------------------------------------
+  try {
+    const edgeSrc75 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    const schemaSrc75 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc75 = fs.readFileSync('supabase/patch_security_4_deep_hardening.sql', 'utf8')
+    const excelSrc75 = fs.readFileSync('src/lib/excelExport.ts', 'utf8')
+    const bpSrc75 = fs.readFileSync('src/components/pages/BusinessProfilePage.tsx', 'utf8')
+    const wsSrc75 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+
+    const secFailures75: string[] = []
+
+    // 1. Edge Function project-level IDOR check, client_id margin fallback, and Postgres check_rate_limit
+    if (!edgeSrc75.includes("error: 'Access denied to this quotation.'") || !edgeSrc75.includes("supabase.rpc('check_rate_limit'")) {
+      secFailures75.push('Edge calculate function missing project ACL check or distributed check_rate_limit RPC')
+    }
+    if (!edgeSrc75.includes('body.client_id') || !wsSrc75.includes('project_id: proj.id')) {
+      secFailures75.push('Edge calculate or Workspace missing project_id / client_id propagation')
+    }
+
+    // 2. Excel CSV/Formula injection escaping
+    if (!excelSrc75.includes('function sanitizeExcelText') || !excelSrc75.includes('sanitizeExcelText(sys.name)')) {
+      secFailures75.push('excelExport.ts missing sanitizeExcelText protection on user-supplied cells')
+    }
+
+    // 3. SVG Upload XSS check
+    if (!bpSrc75.includes('dangerousSvg') || !bpSrc75.includes('foreignObject')) {
+      secFailures75.push('BusinessProfilePage missing unsafe SVG script/event handler filter')
+    }
+
+    // 4. SQL Account Lockout + No Random IP Fallback + 12h session + Mixed Password + Duplicate Sanitization
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc75], ['patch_security_4_deep_hardening.sql', patchSrc75]] as const) {
+      if (sqlTxt.includes("client_ip := 'conn_'") || !sqlTxt.includes("client_ip := 'unknown'")) {
+        secFailures75.push(`${label} still has random conn_ IP bypass fallback`)
+      }
+      if (!sqlTxt.includes("now() + interval '12 hours'") || !sqlTxt.includes('u.locked_until > now()')) {
+        secFailures75.push(`${label} missing 12h session expiry or locked_until account lockout`)
+      }
+      if (!sqlTxt.includes('v_dup_formulas') || !sqlTxt.includes('_staff_sanitize_summary_write(v_dup_summary')) {
+        secFailures75.push(`${label} missing staff project_duplicate confidential data stripping`)
+      }
+    }
+    if (!patchSrc75.includes("pwd !~ '[A-Z]'") || !patchSrc75.includes('org_admin_change_member_password')) {
+      secFailures75.push('patch_security_4_deep_hardening.sql missing mixed password policy in profile/admin reset RPCs')
+    }
+
+    if (secFailures75.length === 0) {
+      logResult(75, 'Deep Security Hardening (IDOR, Rate Limit, Lockout, Formula Injection, SVG XSS & Mixed DB Passwords)', 'PASSED',
+        'Verified Edge project ACL + client_id margin resolution + Postgres check_rate_limit, account-level lockout without random IP fallback, 12h session alignment, mixed password DB policy, non-admin project_duplicate sanitization, Excel formula injection escaping, and SVG script sanitization.')
+    } else {
+      logResult(75, 'Deep Security Hardening (IDOR, Rate Limit, Lockout, Formula Injection, SVG XSS & Mixed DB Passwords)', 'FAILED', secFailures75.join(' | '))
+    }
+  } catch (e) {
+    logResult(75, 'Deep Security Hardening (IDOR, Rate Limit, Lockout, Formula Injection, SVG XSS & Mixed DB Passwords)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
