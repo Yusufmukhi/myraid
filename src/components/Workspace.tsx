@@ -917,15 +917,20 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           ? Number(proj.inputs['__discount_pct'])
           : 0
 
+      const isAdminRole = org.role === 'owner' || org.role === 'admin'
       const cleanSystems = Array.isArray(summary.systems) && summary.systems.length > 0
         ? summary.systems.map((sys: any, idx: number) => ({
             name: String(sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`),
             quantity: Math.max(1, Number(sys.quantity) || 1),
             unit: String(sys.unit || 'SET'),
             overrides: (sys.overrides && Object.keys(sys.overrides).length > 0) ? sys.overrides : (idx === 0 ? (proj.inputs || {}) : {}),
-            formulaOverrides: (sys.formulaOverrides && Object.keys(sys.formulaOverrides).length > 0) ? sys.formulaOverrides : (idx === 0 ? (proj.formula_overrides || {}) : {}),
-            c2c_overrides: sys.c2c_overrides || (idx === 0 ? summary.c2c_overrides : undefined),
-            c2c_formula_overrides: sys.c2c_formula_overrides || (idx === 0 ? summary.c2c_formula_overrides : undefined),
+            ...(isAdminRole
+              ? {
+                  formulaOverrides: (sys.formulaOverrides && Object.keys(sys.formulaOverrides).length > 0) ? sys.formulaOverrides : (idx === 0 ? (proj.formula_overrides || {}) : {}),
+                  c2c_overrides: sys.c2c_overrides || (idx === 0 ? summary.c2c_overrides : undefined),
+                  c2c_formula_overrides: sys.c2c_formula_overrides || (idx === 0 ? summary.c2c_formula_overrides : undefined),
+                }
+              : {}),
           }))
         : undefined
 
@@ -938,14 +943,18 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             project_id: proj.id,
             client_id: summary.client_id || summary.client_info?.client_id || undefined,
             inputs: cleanOverrides(baseWb, proj.inputs || {}),
-            formula_overrides: proj.formula_overrides,
             profit_pct: profitSetting,
             discount_pct: discountSetting,
             include_installation: incSetting,
             extra_amount: extraSetting,
             systems: cleanSystems,
-            c2c_overrides: summary.c2c_overrides || undefined,
-            c2c_formula_overrides: summary.c2c_formula_overrides || undefined,
+            ...(isAdminRole
+              ? {
+                  formula_overrides: proj.formula_overrides,
+                  c2c_overrides: summary.c2c_overrides || undefined,
+                  c2c_formula_overrides: summary.c2c_formula_overrides || undefined,
+                }
+              : {}),
           },
           org.id,
         )
@@ -981,9 +990,9 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           systems: summary.systems || undefined,
           calculated_on_server: true,
         }
-        const serverTotal = (cleanSystems && cleanSystems.length > 1)
-          ? (calcRes.summary.sales || (calcRes.computed_total ? Math.round(calcRes.computed_total * 1.18) : 0))
-          : (calcRes.computed_total ?? calcRes.summary.sales)
+        const serverTotal = calcRes.computed_total !== undefined
+          ? Math.round(Number(calcRes.computed_total) * 1.18)
+          : Math.round(Number(calcRes.summary.sales || 0))
 
         const sheetDiffs = lastSavedProjectSnapshotRef.current
           ? detectMultiSystemChanges(

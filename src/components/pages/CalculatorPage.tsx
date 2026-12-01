@@ -1801,12 +1801,32 @@ export function CalculatorPage({
       isMultiSystemOrSets,
     )
 
+    const effectiveDiscountPct = discountPct !== undefined && !isNaN(discountPct) ? discountPct : (raw.discountPct || 0)
+
+    // For staff (!isAdminOrOwner), costBase and profitPct are intentionally stripped on server/DB summaries.
+    // Never recompute sales from local masked clientWorkbook or default 25% profit when server-verified sales already exist.
+    const isStrippedServerSummary = !isAdminOrOwner && (raw as any).costBase === undefined && raw.sales !== undefined
+    if (isStrippedServerSummary) {
+      const effBeforeGst = Number(raw.beforeGst ?? 0)
+      const effGst = Number(raw.gst ?? (effBeforeGst * 0.18))
+      const effSales = Math.round(Number(raw.sales ?? (effBeforeGst + effGst)))
+      return {
+        ...raw,
+        transport: raw.transport ?? sysTrans,
+        accommodation: raw.accommodation ?? sysAcc,
+        discountPct: raw.discountPct ?? effectiveDiscountPct,
+        discountAmount: raw.discountAmount ?? 0,
+        beforeGst: effBeforeGst,
+        gst: effGst,
+        sales: effSales,
+      }
+    }
+
     // Re-apply profit margin on Direct Cost Base (costBase = Ex-Works + Transport + Accommodation + Installation + Extra)
     const currentSysExtra = extraAmount !== undefined && !isNaN(extraAmount) ? extraAmount : Number(raw.extraAmount ?? (raw as any).extra_amount ?? 0)
     const effectiveInstallation = includeInstallation ? (raw.installation || 0) : 0
     const effectiveCostBase = (raw.subtotal || 0) + effectiveInstallation + sysTrans + sysAcc + currentSysExtra * (raw.models?.reduce((a: number, m: any) => a + m.qty, 0) || 1)
     const effectiveProfitPct = profitPct !== undefined && !isNaN(profitPct) ? profitPct : (raw.profitPct || 25)
-    const effectiveDiscountPct = discountPct !== undefined && !isNaN(discountPct) ? discountPct : (raw.discountPct || 0)
 
     const profitAmount = effectiveCostBase * (effectiveProfitPct / 100)
     const subtotalWithProfit = effectiveCostBase + profitAmount
@@ -1909,6 +1929,9 @@ export function CalculatorPage({
       try {
         if (active) setServerCalculating(true)
         const effectiveSystems = getEffectiveSystems(overrides, formulaOverrides)
+        const staffSafeSystems = isAdminOrOwner
+          ? effectiveSystems
+          : effectiveSystems.map(({ formulaOverrides: _fo, c2c_overrides: _c2c, c2c_formula_overrides: _c2cfo, ...rest }) => rest)
         const activeSysC2C = systems[activeSystemIdx]?.c2c_overrides || {}
         const activeSysC2CFormulas = systems[activeSystemIdx]?.c2c_formula_overrides || {}
         const mergedC2COv = { ...(project.summary?.c2c_overrides || {}), ...activeSysC2C }
@@ -1917,16 +1940,21 @@ export function CalculatorPage({
         const result = await api.calculateServer(session.token, {
           org_id: org.id,
           project_id: project.id,
+          client_id: project.summary?.client_id || project.summary?.client_info?.client_id || undefined,
           inputs: overrides,
-          systems: effectiveSystems,
+          systems: staffSafeSystems,
           active_system_idx: activeSystemIdx,
           include_installation: includeInstallation,
           extra_amount: extraAmount,
           profit_pct: profitPct,
           discount_pct: discountPct,
-          formula_overrides: formulaOverrides,
-          c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
-          c2c_formula_overrides: Object.keys(mergedC2CFO).length > 0 ? mergedC2CFO : undefined,
+          ...(isAdminOrOwner
+            ? {
+                formula_overrides: formulaOverrides,
+                c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
+                c2c_formula_overrides: Object.keys(mergedC2CFO).length > 0 ? mergedC2CFO : undefined,
+              }
+            : {}),
         }, abortController.signal)
 
         if (active && (result?.summary || result)) {
@@ -2059,9 +2087,29 @@ export function CalculatorPage({
       let sysSummary: Summary
       let sysBreakdown: UnitWiseBreakdownResult | null = null
 
+      const srvSys = Array.isArray(serverQuote?.systems) ? serverQuote.systems[idx] : null
       if (isCurrent) {
         sysSummary = summary
         sysBreakdown = calcBreakdown
+      } else if (srvSys?.summary || (!isAdminOrOwner && sys.summary && Number(sys.summary.beforeGst || sys.summary.sales || 0) > 0)) {
+        // Use authoritative server-calculated (or saved) summary for non-active systems instead of local masked clientWorkbook
+        const baseSum = srvSys?.summary || sys.summary
+        sysSummary = {
+          ...baseSum,
+          transport: baseSum.transport ?? sysTransport,
+          accommodation: baseSum.accommodation ?? sysAccommodation,
+        }
+        sysBreakdown = (!isAdminOrOwner && sys.breakdown?.rows?.length)
+          ? sys.breakdown
+          : computeUnitWiseBreakdown(
+              sysSummary,
+              wb,
+              sysIncInst,
+              profitPct,
+              discountPct,
+              sysBodies || undefined,
+              sysExtra,
+            )
       } else {
         wb.setFormulaOverrides(sysFO)
         wb.setOverrides(sysOv)
@@ -2084,8 +2132,8 @@ export function CalculatorPage({
         wb.setOverrides(overrides)
       }
 
-      const rate = Math.round(sysBreakdown?.finalBeforeGst || sysSummary?.beforeGst || 0)
-      const amount = Math.round(rate * sysQty)
+      const rate = Math.round(srvSys?.rate ?? sysBreakdown?.finalBeforeGst ?? sysSummary?.beforeGst ?? 0)
+      const amount = Math.round(srvSys?.amount ?? (rate * sysQty))
       const preDiscRate = Math.round(sysBreakdown?.totalPriceWithProfit || sysSummary?.subtotalWithProfit || (rate / Math.max(0.01, 1 - (discountPct / 100))))
       const preDiscAmount = Math.round(preDiscRate * sysQty)
       const activeRows = sysBreakdown?.rows && sysBreakdown.rows.length > 0 ? sysBreakdown.rows : []
@@ -2292,71 +2340,50 @@ export function CalculatorPage({
         includeInstallation: sys.includeInstallation ?? includeInstallation,
         extraAmount: sys.extraAmount ?? (idx === activeSystemIdx ? extraAmount : 0),
         overrides: idx === activeSystemIdx ? currentClean : (sys.overrides || {}),
-        formulaOverrides: idx === activeSystemIdx ? formulaOverrides : (sys.formulaOverrides || {}),
-        c2c_overrides: idx === activeSystemIdx ? mergedC2COv : (sys.c2c_overrides || {}),
-        c2c_formula_overrides: idx === activeSystemIdx ? mergedC2CFO : (sys.c2c_formula_overrides || {}),
+        ...(isAdminOrOwner
+          ? {
+              formulaOverrides: idx === activeSystemIdx ? formulaOverrides : (sys.formulaOverrides || {}),
+              c2c_overrides: idx === activeSystemIdx ? mergedC2COv : (sys.c2c_overrides || {}),
+              c2c_formula_overrides: idx === activeSystemIdx ? mergedC2CFO : (sys.c2c_formula_overrides || {}),
+            }
+          : {}),
       }))
 
-
-
       // Get template defaults & formula overrides if available
-
       const tplDefaults = project.template_snapshot?.definition
-
         ? extractTemplateDefaults(project.template_snapshot)
-
         : {}
-
       const tplFormulas = project.template_snapshot?.definition
-
         ? extractTemplateFormulaOverrides(project.template_snapshot)
-
         : {}
-
-      const effectiveAdminFormulas = isAdminOrOwner ? { ...tplFormulas, ...formulaOverrides } : formulaOverrides
-
-
+      const effectiveAdminFormulas = isAdminOrOwner ? { ...tplFormulas, ...formulaOverrides } : {}
 
       let serverSummary = summary
-
       let serverTotal = allSystemsTotals.sales || (summary.sales * activeSysQty)
-
       let serverCleanedOverrides = cleaned
-
       let serverSystems: any[] = []
-
       let serverTotalBodies = totalCombinedBodies
 
-
-
       try {
-
         const serverResult = await api.serverCalculate(session.token, {
-
           org_id: org.id,
           project_id: project.id,
-
+          client_id: project.summary?.client_id || project.summary?.client_info?.client_id || undefined,
           inputs: currentClean,
           active_system_idx: activeSystemIdx,
-
-          formula_overrides: effectiveAdminFormulas,
-
-          template_defaults: tplDefaults,
-
           profit_pct: profitPct,
-
           discount_pct: discountPct,
-
           include_installation: includeInstallation,
-
           extra_amount: extraAmount,
-
           systems: systemsPayload.length > 0 ? systemsPayload : undefined,
-
-          c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
-
-          c2c_formula_overrides: Object.keys(mergedC2CFO).length > 0 ? mergedC2CFO : undefined,
-
+          ...(isAdminOrOwner
+            ? {
+                formula_overrides: effectiveAdminFormulas,
+                template_defaults: tplDefaults,
+                c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
+                c2c_formula_overrides: Object.keys(mergedC2CFO).length > 0 ? mergedC2CFO : undefined,
+              }
+            : {}),
         }, org.id)
 
 
@@ -2397,19 +2424,27 @@ export function CalculatorPage({
                 gst: g,
                 sales: s,
               }
-          serverTotal = useServerNumbersDirectly
-            ? Math.round(Number(serverResult.computed_total !== undefined ? serverResult.computed_total * 1.18 : s))
-            : (allSystemsTotals.sales || (serverResult.computed_total !== undefined ? Math.round(serverResult.computed_total * 1.18) : (s * activeSysQty)))
+          serverTotal = serverResult.computed_total !== undefined
+            ? Math.round(Number(serverResult.computed_total) * 1.18)
+            : (useServerNumbersDirectly ? s : (allSystemsTotals.sales || (s * activeSysQty)))
           serverCleanedOverrides = serverResult.cleaned_overrides ?? cleaned
           serverSystems = serverResult.systems || []
           serverTotalBodies = serverResult.total_combined_bodies || totalCombinedBodies
+        } else if (!isAdminOrOwner) {
+          toast('Server calculation unavailable — quotation was not saved to protect pricing.', 'err')
+          return
         }
 
       } catch (calcErr) {
 
-        // If server calculation fails, fall back to local calculation
+        if (!isAdminOrOwner) {
+          console.error('Server calculation failed for staff save:', calcErr)
+          toast(`Server verification failed (${(calcErr as Error)?.message || 'unavailable'}) — not saved to protect pricing.`, 'err')
+          return
+        }
 
-        console.warn('Server calculation unavailable, using local values:', calcErr)
+        // Only Admins/Owners with full decrypted engineering workbook can fall back locally
+        console.warn('Server calculation unavailable, using admin local values:', calcErr)
 
       }
 
@@ -2452,33 +2487,28 @@ export function CalculatorPage({
 
 
 
-      // ── Step 3: Update systems state ──
+      // ── Step 3: Update systems state (sync all systems from authoritative server result) ──
 
-      const updatedSystems = systems.map((sys, idx) =>
-
-        idx === activeSystemIdx
-
+      const updatedSystems = systems.map((sys, idx) => {
+        const srvSysSum = serverSystems?.[idx]?.summary
+        if (idx === activeSystemIdx) {
+          return {
+            ...sys,
+            overrides: serverCleanedOverrides,
+            formulaOverrides: isAdminOrOwner ? formulaOverrides : sys.formulaOverrides,
+            includeInstallation,
+            extraAmount,
+            summary: serverSummary,
+            breakdown: calcBreakdown,
+          }
+        }
+        return srvSysSum
           ? {
-
               ...sys,
-
-              overrides: serverCleanedOverrides,
-
-              formulaOverrides,
-
-              includeInstallation,
-
-              extraAmount,
-
-              summary: serverSummary,
-
-              breakdown: calcBreakdown,
-
+              summary: srvSysSum,
             }
-
           : sys
-
-      )
+      })
 
       const effectiveSystems = quotationMode === 'unit_wise'
 
@@ -2490,13 +2520,13 @@ export function CalculatorPage({
 
               name: 'SYSTEM A',
 
-              quantity: 1,
+              quantity: Math.max(1, Number(systems[0]?.quantity) || 1),
 
               unit: 'SET',
 
               overrides: serverCleanedOverrides,
 
-              formulaOverrides,
+              formulaOverrides: isAdminOrOwner ? formulaOverrides : systems[0]?.formulaOverrides,
 
               includeInstallation,
 
