@@ -4318,7 +4318,7 @@ async function runAllTests() {
       // 1. Check all 15 sheets present with exact merges, cols, rows, zoom, and initial cell positions
       const expectedMerges: Record<string, number> = {
         'Total cal': 18, 'DFMU': 4, 'SFMU': 4, 'SFFU': 4, 'DFFU': 4, 'DFMU-D': 4,
-        'SHEARING SIZE': 3, 'HARDWARE LIST': 20, 'hardware': 21,
+        'SHEARING SIZE': 5, 'HARDWARE LIST': 21, 'HARDWARE IN FACTORY': 1, 'hardware': 21,
       }
       for (const sName of testC2cWb.names) {
         const ws = singleBook?.Sheets?.[sName]
@@ -4639,6 +4639,107 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(73, 'Client PDF Default Format, Date Range Filters, Calendar View, Per-User Recent & Reminder Isolation', 'FAILED', (e as Error).message)
+  }
+
+  // Test 74: Excel Print Areas (Total cal R:S, Shearing A:H on A4, Hardware A:I), Merged B6/B62, & Today's Date in H2
+  // -------------------------------------------------------------------------
+  try {
+    const { exportMultiSystemWorkbookToXLSX } = await import('../src/lib/excelExport')
+    const fullWb74 = new Workbook(rawWb, SERVER_CONSTANTS)
+    fullWb74.setOverrides({ 'Total cal!A3': 6, 'Total cal!G4': 5, 'Total cal!G8': 1, 'Total cal!G12': 1 })
+
+    const origWriteFile74 = XLSX.writeFile
+    const cap74: any[] = []
+    XLSX.writeFile = (book: any) => { cap74.push(book) }
+
+    const failures74: string[] = []
+    try {
+      exportWorkbookToXLSX(fullWb74, 'Test74_Single.xlsx', undefined, {
+        setsQty: 2,
+        isActual: true,
+        profitPct: 25,
+        discountPct: 0,
+        includeInstallation: true,
+      })
+
+      exportMultiSystemWorkbookToXLSX(
+        fullWb74,
+        [{
+          name: 'SYSTEM A',
+          bay: 3,
+          setsQty: 2,
+          overrides: { 'Total cal!A3': 6, 'Total cal!G4': 5, 'Total cal!G8': 1, 'Total cal!G12': 1 },
+          formulaOverrides: {},
+          profitPct: 25,
+          discountPct: 0,
+          includeInstallation: true,
+          extraAmount: 0,
+          allocatedTransport: 0,
+          allocatedAccommodation: 0,
+          subtotalBeforeGst: 400000,
+          summary: { bodies: 36, models: [{ code: 'DFMU', qty: 5, unitRate: 30000, widthExtra: 0, powder: 1000 }, { code: 'SFMU', qty: 1, unitRate: 25000, widthExtra: 0, powder: 800 }, { code: 'SFFU', qty: 1, unitRate: 15000, widthExtra: 0, powder: 600 }], steel: { spTotal: 1000 }, trolley: { total: 200 }, totalWeight: 1200, weightWithMachine: 1250, powderTotal: 6400, labourSubtotal: 15000, subtotal: 170000 },
+        }],
+        'Test74_Multi.xlsx',
+        { isActual: true, profitPct: 25, discountPct: 0, includeInstallation: true },
+      )
+
+      const now = new Date()
+      const expectedToday = `${String(now.getDate()).padStart(2, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${now.getFullYear()}`
+
+      const single = cap74[0]
+      const tc = single?.Sheets?.['Total cal']
+      const sh = single?.Sheets?.['SHEARING SIZE']
+      const hw = single?.Sheets?.['HARDWARE LIST']
+
+      if (tc?.['!printArea'] !== '$A$1:$S$54' || tc?.['!pageSetup']?.fitToWidth !== 1 || tc?.['!pageSetup']?.orientation !== 'landscape') {
+        failures74.push(`Total cal printArea/fit invalid: ${JSON.stringify({ pa: tc?.['!printArea'], ps: tc?.['!pageSetup'] })}`)
+      }
+      if (!tc?.['R5']?.v || tc?.['S5']?.f !== 'N27') {
+        failures74.push(`Total cal R5/S5 missing: R5=${tc?.['R5']?.v}, S5=${tc?.['S5']?.f}`)
+      }
+
+      if (sh?.['!printArea'] !== '$A$1:$H$80' || sh?.['!pageSetup']?.paperSize !== 9 || sh?.['!pageSetup']?.fitToWidth !== 1) {
+        failures74.push(`SHEARING SIZE A4/H printArea invalid: ${JSON.stringify({ pa: sh?.['!printArea'], ps: sh?.['!pageSetup'] })}`)
+      }
+      if (sh?.['H2']?.v !== expectedToday || sh?.['H57']?.v !== expectedToday || sh?.['H57']?.f !== 'H2') {
+        failures74.push(`SHEARING SIZE H2/H57 expected ${expectedToday}, got H2=${sh?.['H2']?.v}, H57=${sh?.['H57']?.v} (${sh?.['H57']?.f})`)
+      }
+      const hasMerge = (ws: any, sr: number, sc: number, er: number, ec: number) =>
+        (ws?.['!merges'] || []).some((m: any) => m.s.r === sr && m.s.c === sc && m.e.r === er && m.e.c === ec)
+      if (!hasMerge(sh, 5, 1, 5, 3) || !hasMerge(sh, 61, 1, 61, 3)) {
+        failures74.push('SHEARING SIZE missing B6:D6 or B62:D62 merges')
+      }
+      if (!String(sh?.['B6']?.v || '').includes('DFMU') || !String(sh?.['B6']?.v || '').includes('SFFU') || sh?.['B62']?.v !== sh?.['B6']?.v || sh?.['B62']?.f !== 'B6') {
+        failures74.push(`SHEARING SIZE B6/B62 invalid: B6=${sh?.['B6']?.v}, B62=${sh?.['B62']?.v} (${sh?.['B62']?.f})`)
+      }
+
+      if (hw?.['!printArea'] !== '$A$1:$I$34' || hw?.['!pageSetup']?.paperSize !== 9 || hw?.['!pageSetup']?.fitToWidth !== 1) {
+        failures74.push(`HARDWARE LIST I printArea invalid: ${JSON.stringify({ pa: hw?.['!printArea'], ps: hw?.['!pageSetup'] })}`)
+      }
+      if (!hasMerge(hw, 5, 1, 5, 3) || hw?.['B6']?.v !== sh?.['B6']?.v || hw?.['H2']?.v !== expectedToday) {
+        failures74.push(`HARDWARE LIST B6/H2 invalid: B6=${hw?.['B6']?.v}, H2=${hw?.['H2']?.v}`)
+      }
+
+      const multi = cap74[1]
+      const mShName = multi?.SheetNames?.find((n: string) => n.includes('SHEARING SIZE'))
+      const mHwName = multi?.SheetNames?.find((n: string) => n.includes('HARDWARE LIST'))
+      const mSh = multi?.Sheets?.[mShName]
+      const mHw = multi?.Sheets?.[mHwName]
+      if (!mSh || !mHw || mSh['H2']?.v !== expectedToday || mHw['H2']?.v !== expectedToday || mHw['B6']?.v !== mSh['B6']?.v) {
+        failures74.push(`Multi-system SHEARING/HARDWARE H2 or B6 sync failed`)
+      }
+
+      if (failures74.length === 0) {
+        logResult(74, 'Excel Print Areas (Total cal R:S, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'PASSED',
+          `Verified Total cal $A$1:$S$54 (R & S visible), SHEARING SIZE $A$1:$H$80 A4 portrait fitToWidth=1, HARDWARE LIST $A$1:$I$34, B6:D6 & B62:D62 merges with "${sh['B6'].v}", and H2=${expectedToday}.`)
+      } else {
+        logResult(74, 'Excel Print Areas (Total cal R:S, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'FAILED', failures74.join(' | '))
+      }
+    } finally {
+      XLSX.writeFile = origWriteFile74
+    }
+  } catch (e) {
+    logResult(74, 'Excel Print Areas (Total cal R:S, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

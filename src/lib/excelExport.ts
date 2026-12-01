@@ -268,7 +268,20 @@ function buildStyledWorksheet(
   const grandTotalSales = afterDiscount + gstAmount
 
   const normSheet = sheetName.toLowerCase().replace(/[^a-z0-9]/g, '')
-  const isShearing = normSheet.includes('shearing')
+  const isTotalCal = sheetName === 'Total cal' || normSheet === 'totalcal'
+  const isShearing = normSheet === 'shearingsize' || normSheet.includes('shearing')
+  const isHardwareList = normSheet === 'hardwarelist'
+  const isHardwareFactory = normSheet === 'hardwareinfactory'
+
+  const nowDate = new Date()
+  const todayDateStr = `${String(nowDate.getDate()).padStart(2, '0')}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${nowDate.getFullYear()}`
+  const setsUnitLabel = setsQty > 1 ? 'SETS' : 'SET'
+  const shearingSheetKey = Array.from(wb.sheets.keys()).find((k) =>
+    k.toLowerCase().replace(/[^a-z0-9]/g, '').includes('shearing'),
+  )
+  const shearingRefPrefix = shearingSheetKey
+    ? (shearingSheetKey.includes(' ') ? `'${shearingSheetKey}'` : shearingSheetKey)
+    : ''
 
   const rows = sheetData.rows
   const cols = sheetData.cols
@@ -373,12 +386,15 @@ function buildStyledWorksheet(
         continue
       }
 
-      // Shearing size sheet customizations
+      // Shearing size sheet customizations (today's date in H2/H57, B6:D6 & B62:D62 system summary)
       if (isShearing) {
-        if (r === 5) {
-          if (c === 1) { rowArr.push(systemModelSummary); continue }
-          if (c === 4) { rowArr.push(setsQty); continue }
-          if (c === 5) { rowArr.push(setsQty > 1 ? 'SETS' : 'SET'); continue }
+        if (r === 1 && c === 7) { rowArr.push(todayDateStr); continue } // H2
+        if (r === 56 && c === 7) { rowArr.push(todayDateStr); continue } // H57 (=H2)
+        if (r === 5 || r === 61) {
+          if (c === 1) { rowArr.push(systemModelSummary); continue } // B6 / B62
+          if (c === 2 || c === 3) { rowArr.push(null); continue } // C6:D6 / C62:D62 merged into B6 / B62
+          if (c === 4) { rowArr.push(setsQty); continue } // E6 / E62
+          if (c === 5) { rowArr.push(setsUnitLabel); continue } // F6 / F62
         }
         if (r === 44) {
           if (c === 5) {
@@ -396,6 +412,17 @@ function buildStyledWorksheet(
             }
             continue
           }
+        }
+      }
+
+      // Hardware list & factory sheet customizations (today's date in H2, B6:D6 system summary)
+      if (isHardwareList || isHardwareFactory) {
+        if (r === 1 && c === 7) { rowArr.push(todayDateStr); continue } // H2
+        if (r === 5) {
+          if (c === 1) { rowArr.push(systemModelSummary); continue } // B6
+          if (c === 2 || c === 3) { rowArr.push(null); continue } // C6:D6 merged into B6
+          if (c === 4) { rowArr.push(setsQty); continue } // E6
+          if (c === 5) { rowArr.push(setsUnitLabel); continue } // F6
         }
       }
 
@@ -523,7 +550,32 @@ function buildStyledWorksheet(
       if (c >= cols) continue
 
       // Shearing size sheet customizations
-      if (isShearing && r === 5 && (c === 1 || c === 4 || c === 5)) continue
+      if (isShearing && r === 1 && c === 7) continue // H2 today's date string
+      if (isShearing && r === 56 && c === 7) {
+        applyFormula(r, c, 'H2')
+        continue
+      }
+      if (isShearing && r === 5 && (c === 1 || c === 2 || c === 3 || c === 4 || c === 5)) continue
+      if (isShearing && r === 61 && [1, 2, 3, 4, 5].includes(c)) {
+        if (c === 1) applyFormula(r, c, 'B6')
+        else if (c === 4) applyFormula(r, c, 'E6')
+        else if (c === 5) applyFormula(r, c, 'F6')
+        continue
+      }
+      if ((isHardwareList || isHardwareFactory) && r === 1 && c === 7) {
+        if (shearingRefPrefix) applyFormula(r, c, `${shearingRefPrefix}!H2`)
+        continue
+      }
+      if ((isHardwareList || isHardwareFactory) && r === 5 && (c === 2 || c === 3)) continue
+      if (isHardwareFactory && r === 5 && (c === 1 || c === 4 || c === 5)) continue
+      if (isHardwareList && r === 5 && (c === 1 || c === 4 || c === 5)) {
+        if (shearingRefPrefix) {
+          if (c === 1) applyFormula(r, c, `${shearingRefPrefix}!B6`)
+          else if (c === 4) applyFormula(r, c, `${shearingRefPrefix}!E6`)
+          else if (c === 5) applyFormula(r, c, `${shearingRefPrefix}!F6`)
+        }
+        continue
+      }
       if (isShearing && r === 44 && c === 5) {
         applyFormula(r, c, "'Total cal'!J3")
         continue
@@ -571,14 +623,38 @@ function buildStyledWorksheet(
     ws['!cols'] = currentCols
   }
 
+  const mergesList: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> = meta?.merges
+    ? meta.merges.map((m) => ({ s: { ...m.s }, e: { ...m.e } }))
+    : []
+  const addMergeIfMissing = (sr: number, sc: number, er: number, ec: number) => {
+    const exists = mergesList.some((m) => m.s.r === sr && m.s.c === sc && m.e.r === er && m.e.c === ec)
+    if (!exists) mergesList.push({ s: { r: sr, c: sc }, e: { r: er, c: ec } })
+  }
+  if (isShearing) {
+    addMergeIfMissing(5, 1, 5, 3)   // B6:D6
+    addMergeIfMissing(61, 1, 61, 3) // B62:D62
+  }
+  if (isHardwareList || isHardwareFactory) {
+    addMergeIfMissing(5, 1, 5, 3)   // B6:D6
+  }
+
   if (meta?.rows && meta.rows.length > 0) {
     ws['!rows'] = meta.rows.map((r: any) => (r ? { ...r } : null))
   }
-  if (meta?.merges && meta.merges.length > 0) {
-    ws['!merges'] = meta.merges
+  if (isShearing || isHardwareList || isHardwareFactory) {
+    const rowsArr = ws['!rows'] || []
+    const sysRowHpt = systemModelSummary.length > 26 ? 28 : 20
+    rowsArr[5] = { ...(rowsArr[5] || {}), hpt: Math.max(rowsArr[5]?.hpt || 0, sysRowHpt) }
+    if (isShearing) {
+      rowsArr[61] = { ...(rowsArr[61] || {}), hpt: Math.max(rowsArr[61]?.hpt || 0, sysRowHpt) }
+    }
+    ws['!rows'] = rowsArr
+  }
+  if (mergesList.length > 0) {
+    ws['!merges'] = mergesList
   }
   const mergedCellSet = new Set<string>()
-  for (const m of meta?.merges || []) {
+  for (const m of mergesList) {
     for (let mr = m.s.r; mr <= m.e.r; mr++) {
       for (let mc = m.s.c; mc <= m.e.c; mc++) {
         mergedCellSet.add(addr(mr, mc))
@@ -671,6 +747,31 @@ function buildStyledWorksheet(
   }
 
   if (isShearing) {
+    const blackThin = { style: 'thin', color: { rgb: '000000' } }
+    const sysSummaryStyle = {
+      font: { bold: true, color: { rgb: '000000' }, sz: 10.5, name: 'Arial' },
+      alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+      border: { top: blackThin, bottom: blackThin, left: blackThin, right: blackThin },
+    }
+    for (const ref of ['B6', 'B62']) {
+      if (ws[ref]) ws[ref].s = sysSummaryStyle
+    }
+    for (const ref of ['C6', 'D6', 'C62', 'D62']) {
+      if (ws[ref]) {
+        ws[ref].v = ''
+        ws[ref].s = { border: { top: blackThin, bottom: blackThin, ...(ref.startsWith('D') ? { right: blackThin } : {}) } }
+      }
+    }
+    for (const ref of ['H2', 'H57']) {
+      if (ws[ref]) {
+        ws[ref].s = {
+          ...(ws[ref].s || {}),
+          font: { bold: true, color: { rgb: '000000' }, sz: 11, name: 'Arial' },
+          alignment: { horizontal: 'center', vertical: 'center' },
+          numFmt: '@',
+        }
+      }
+    }
     if (ws['E6']) {
       ws['E6'].s = {
         font: { bold: true, color: { rgb: '000000' }, sz: 11 },
@@ -688,9 +789,47 @@ function buildStyledWorksheet(
     }
   }
 
-  if (isShearing) {
-    ws['!pageSetup'] = meta?.pageSetup || { paperSize: 9, orientation: 'portrait' }
-    ws['!margins'] = { left: 0.7, right: 0.7, top: 0.2, bottom: 0.2, header: 0.3, footer: 0.3 }
+  if (isHardwareList || isHardwareFactory) {
+    const blackThin = { style: 'thin', color: { rgb: '000000' } }
+    if (ws['B6']) {
+      ws['B6'].s = {
+        font: { bold: true, color: { rgb: '000000' }, sz: 10.5, name: 'Arial' },
+        alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+        border: { top: blackThin, bottom: blackThin, left: blackThin, right: blackThin },
+      }
+    }
+    for (const ref of ['C6', 'D6']) {
+      if (ws[ref]) {
+        ws[ref].v = ''
+        ws[ref].s = { border: { top: blackThin, bottom: blackThin, ...(ref === 'D6' ? { right: blackThin } : {}) } }
+      }
+    }
+    if (ws['H2']) {
+      ws['H2'].s = {
+        ...(ws['H2'].s || {}),
+        font: { bold: true, color: { rgb: '000000' }, sz: 11, name: 'Arial' },
+        alignment: { horizontal: 'center', vertical: 'center' },
+        numFmt: '@',
+      }
+    }
+  }
+
+  if (isTotalCal) {
+    ws['!pageSetup'] = { paperSize: 9, orientation: 'landscape', fitToWidth: 1, fitToHeight: 1 }
+    ws['!margins'] = { left: 0.3, right: 0.3, top: 0.35, bottom: 0.35, header: 0.2, footer: 0.2 }
+    ws['!printArea'] = `$A$1:$S$${rows}`
+  } else if (isShearing) {
+    ws['!pageSetup'] = { paperSize: 9, orientation: 'portrait', fitToWidth: 1, fitToHeight: 0 }
+    ws['!margins'] = { left: 0.35, right: 0.35, top: 0.2, bottom: 0.2, header: 0.3, footer: 0.3 }
+    ws['!printArea'] = `$A$1:$H$${rows}`
+  } else if (isHardwareList) {
+    ws['!pageSetup'] = { paperSize: 9, orientation: 'portrait', fitToWidth: 1, fitToHeight: 1 }
+    ws['!margins'] = { left: 0.35, right: 0.35, top: 0.35, bottom: 0.35, header: 0.25, footer: 0.25 }
+    ws['!printArea'] = `$A$1:$I$${rows}`
+  } else if (isHardwareFactory) {
+    ws['!pageSetup'] = { paperSize: 9, orientation: 'portrait', fitToWidth: 1, fitToHeight: 1 }
+    ws['!margins'] = { left: 0.4, right: 0.4, top: 0.35, bottom: 0.35, header: 0.25, footer: 0.25 }
+    ws['!printArea'] = `$A$1:$H$${rows}`
   } else {
     if (meta?.pageSetup) ws['!pageSetup'] = meta.pageSetup
     ws['!margins'] = meta?.margins || { left: 0.7, right: 0.7, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 }
@@ -745,13 +884,27 @@ function saveStyledWorkbook(book: any, filename: string) {
       }
 
       const ps = ws?.['!pageSetup']
-      if (ps && !xml.includes('<pageSetup')) {
+      if (ps) {
+        const needsFitToPage = ps.fitToWidth !== undefined || ps.fitToHeight !== undefined
+        if (needsFitToPage) {
+          if (/<sheetPr\b[^>]*\/>/.test(xml)) {
+            xml = xml.replace(/<sheetPr\b([^>]*)\/>/, '<sheetPr$1><pageSetUpPr fitToPage="1"/></sheetPr>')
+          } else if (xml.includes('<sheetPr>') && !xml.includes('fitToPage')) {
+            xml = xml.replace('<sheetPr>', '<sheetPr><pageSetUpPr fitToPage="1"/>')
+          } else if (!xml.includes('<sheetPr')) {
+            xml = xml.replace(/(<worksheet\b[^>]*>)/, '$1<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>')
+          }
+        }
         const psAttrs: string[] = []
-        if (ps.paperSize) psAttrs.push(`paperSize="${ps.paperSize}"`)
+        if (ps.paperSize !== undefined) psAttrs.push(`paperSize="${ps.paperSize}"`)
         if (ps.orientation) psAttrs.push(`orientation="${ps.orientation}"`)
+        if (ps.fitToWidth !== undefined) psAttrs.push(`fitToWidth="${ps.fitToWidth}"`)
+        if (ps.fitToHeight !== undefined) psAttrs.push(`fitToHeight="${ps.fitToHeight}"`)
         if (psAttrs.length > 0) {
           const psTag = `<pageSetup ${psAttrs.join(' ')}/>`
-          if (/<pageMargins\b[^>]*\/>/.test(xml)) {
+          if (/<pageSetup\b[^>]*\/>/.test(xml)) {
+            xml = xml.replace(/<pageSetup\b[^>]*\/>/, psTag)
+          } else if (/<pageMargins\b[^>]*\/>/.test(xml)) {
             xml = xml.replace(/(<pageMargins\b[^>]*\/>)/, `$1${psTag}`)
           } else if (xml.includes('<ignoredErrors')) {
             xml = xml.replace('<ignoredErrors', `${psTag}<ignoredErrors`)
@@ -763,6 +916,30 @@ function saveStyledWorkbook(book: any, filename: string) {
 
       cfb.FileIndex[entryIdx].content = enc.encode(xml)
     })
+
+    // Inject Excel Print_Area definedNames into xl/workbook.xml so Excel prints exact column bounds immediately
+    const wbIdx = cfb.FullPaths.findIndex((p: string) => p.replace(/\\/g, '/').endsWith('xl/workbook.xml'))
+    if (wbIdx >= 0 && cfb.FileIndex[wbIdx]?.content) {
+      let wbXml = dec.decode(new Uint8Array(cfb.FileIndex[wbIdx].content))
+      const printDefs: string[] = []
+      book.SheetNames.forEach((sName: string, idx: number) => {
+        const pa = book.Sheets[sName]?.['!printArea']
+        if (pa) {
+          const escapedTab = sName.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, "''")
+          printDefs.push(`<definedName name="_xlnm.Print_Area" localSheetId="${idx}">'${escapedTab}'!${pa}</definedName>`)
+        }
+      })
+      if (printDefs.length > 0) {
+        if (wbXml.includes('</definedNames>')) {
+          wbXml = wbXml.replace('</definedNames>', `${printDefs.join('')}</definedNames>`)
+        } else if (wbXml.includes('<calcPr')) {
+          wbXml = wbXml.replace('<calcPr', `<definedNames>${printDefs.join('')}</definedNames><calcPr`)
+        } else {
+          wbXml = wbXml.replace('</workbook>', `<definedNames>${printDefs.join('')}</definedNames></workbook>`)
+        }
+        cfb.FileIndex[wbIdx].content = enc.encode(wbXml)
+      }
+    }
 
     const patchedArr = XLSX.CFB.write(cfb, { fileType: 'zip', type: 'array' })
     const blob = new Blob([new Uint8Array(patchedArr)], {
@@ -1288,7 +1465,9 @@ export function exportMultiSystemWorkbookToXLSX(
     { wch: 14 }, { wch: 15 }, { wch: 15 }, { wch: 14 },
   ]
   masterWs['!views'] = [{ showGridLines: true }]
-  masterWs['!pageSetup'] = { paperSize: 9, orientation: 'landscape' }
+  masterWs['!pageSetup'] = { paperSize: 9, orientation: 'landscape', fitToWidth: 1, fitToHeight: 0 }
+  masterWs['!margins'] = { left: 0.3, right: 0.3, top: 0.35, bottom: 0.35, header: 0.2, footer: 0.2 }
+  masterWs['!printArea'] = `$A$1:$AC$${masterRows.length}`
   XLSX.utils.book_append_sheet(book, masterWs, 'Total cal')
 
   // 3. Append 3 sheets per system: "<System> - Total cal", "<System> - SHEARING SIZE", "<System> - HARDWARE LIST"
