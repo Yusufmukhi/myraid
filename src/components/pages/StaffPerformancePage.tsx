@@ -167,9 +167,10 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
       for (const p of projArr) {
         const val = Number(p.total) || 0
         totalValue += val
-        const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
-        const isWon = !p.is_archived && (p.status === 'won' || p.status === 'approved')
-        const isNegotiating = p.status === 'negotiating'
+        const stNorm = String(p.status || '').trim().toLowerCase()
+        const isLoss = p.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
+        const isWon = !p.is_archived && (stNorm === 'won' || stNorm === 'approved')
+        const isNegotiating = !p.is_archived && stNorm === 'negotiating'
 
         if (isWon) {
           approvedCount++
@@ -471,7 +472,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                   Win Rate
                 </div>
                 <div style={{ fontSize: 18, fontWeight: 800, color: '#15803d', marginTop: 2 }}>
-                  +{st.approvedPct.toFixed(1)}%
+                  {st.approvedPct.toFixed(1)}%
                 </div>
               </div>
               <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: 10 }}>
@@ -506,7 +507,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                       background: '#f59e0b',
                       height: '100%',
                     }}
-                    title={`Quoted: ${st.quotedCount}`}
+                    title={`Quoted / Active: ${st.quotedCount + st.negotiatingCount}`}
                   />
                 </div>
               </div>
@@ -1153,7 +1154,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                     <div style={{ fontSize: 16, fontWeight: 800, color: '#15803d', display: 'flex', alignItems: 'center', gap: 6 }}>
                       {st.approvedCount}
                       <span className="metric-pill won">
-                        +{st.approvedPct.toFixed(1)}%
+                        {st.approvedPct.toFixed(1)}%
                       </span>
                     </div>
                     <small style={{ fontSize: 11, color: '#166534' }}>
@@ -1177,16 +1178,31 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                     </small>
                   </div>
 
-                  {/* Quoted / Pending (NO percentage) */}
+                  {/* Quoted + Negotiating (all open pipeline so Won + Loss + Quoted = Quotations) */}
                   <div>
                     <div style={{ fontSize: 11, color: '#b45309', textTransform: 'uppercase', fontWeight: 600 }}>
                       Quoted
                     </div>
-                    <div style={{ fontSize: 16, fontWeight: 800, color: '#d97706' }}>
-                      {st.quotedCount}
+                    <div style={{ fontSize: 16, fontWeight: 800, color: '#d97706', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {st.quotedCount + st.negotiatingCount}
+                      {st.negotiatingCount > 0 && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: '1px 5px',
+                            borderRadius: 4,
+                            background: '#dbeafe',
+                            color: '#1d4ed8',
+                          }}
+                          title={`${st.negotiatingCount} in negotiating stage`}
+                        >
+                          {st.negotiatingCount} neg
+                        </span>
+                      )}
                     </div>
                     <small style={{ fontSize: 11, color: '#b45309' }}>
-                      {inr(st.quotedValue)}
+                      {inr(st.quotedValue + st.negotiatingValue)}
                     </small>
                   </div>
 

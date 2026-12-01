@@ -868,10 +868,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     }
   }, [currentProject?.id])
 
+  const savingInFlightRef = useRef(false)
+
   // Centralized project save that first calls server calculate and saves its summary and total
   const saveProjectToServer = useCallback(
     async (proj = currentProject, showToast = false) => {
-      if (!proj || !session?.token) return
+      if (!proj || !session?.token || savingInFlightRef.current) return
+      savingInFlightRef.current = true
 
       // Read required quotation settings from project summary or inputs (supporting snake_case, camelCase & defaults)
       const summary = proj.summary || {}
@@ -1037,6 +1040,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         toast(`Server calculation failed: ${calcErr?.message || 'not saved'}`, 'err')
         return
       } finally {
+        savingInFlightRef.current = false
         setIsSavingProject(false)
       }
     },

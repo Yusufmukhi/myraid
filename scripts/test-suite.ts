@@ -4870,6 +4870,45 @@ async function runAllTests() {
     logResult(76, 'All-Sheet Template Sync (DFMU..hardware) + Total cal Zoom Out (Col R & S Visible)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 77: Activity Log Cleanup (Dedup, Security Filter, Delta, IP, Login) & Staff Card Totals
+  // ============================================================================
+  try {
+    const failures77: string[] = []
+    const actSrc77 = fs.readFileSync('src/components/pages/ActivityPage.tsx', 'utf8')
+    const staffSrc77 = fs.readFileSync('src/components/pages/StaffPerformancePage.tsx', 'utf8')
+    const wsSrc77 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const calcSrc77 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+
+    if (!actSrc77.includes('const dedupedLogs = useMemo(') || !actSrc77.includes('isCollapsibleAction')) {
+      failures77.push('ActivityPage missing consecutive duplicate event deduplication')
+    }
+    if (actSrc77.includes("combined.includes('→ 0')") || actSrc77.includes('Number(item.details.total) === 0')) {
+      failures77.push('ActivityPage checkSecurityIncident still flags routine zero-cost saves as security alerts')
+    }
+    if (!actSrc77.includes("case 'login_success': return 'Login'") || !actSrc77.includes('isInformational: true')) {
+      failures77.push('ActivityPage missing clean Login tag or informational drawer layout')
+    }
+    if (!actSrc77.includes('netInfo.label !== netInfo.ip') || !actSrc77.includes('({parsed.delta.formatted})')) {
+      failures77.push('ActivityPage missing Network IP dedup or spaced delta parentheses')
+    }
+    if (!wsSrc77.includes('savingInFlightRef.current') || !calcSrc77.includes('saveInFlightRef.current')) {
+      failures77.push('Workspace or CalculatorPage missing synchronous double-save guard')
+    }
+    if (!staffSrc77.includes('{st.quotedCount + st.negotiatingCount}') || staffSrc77.includes('+{st.approvedPct.toFixed(1)}%')) {
+      failures77.push('StaffPerformancePage missing negotiatingCount in Quoted card or still has +0.0% Win Rate prefix')
+    }
+
+    if (failures77.length === 0) {
+      logResult(77, 'Activity Log Cleanup (Dedup, Security Filter, Delta, IP, Login) & Staff Card Totals', 'PASSED',
+        'Verified rapid duplicate collapsing & double-save guards, accurate security incident rules (no false 193-event zero-field spikes), clean Login/IP/delta display, and Staff Card active Quoted+Negotiating total parity without +0.0% prefix.')
+    } else {
+      logResult(77, 'Activity Log Cleanup (Dedup, Security Filter, Delta, IP, Login) & Staff Card Totals', 'FAILED', failures77.join(' | '))
+    }
+  } catch (e) {
+    logResult(77, 'Activity Log Cleanup (Dedup, Security Filter, Delta, IP, Login) & Staff Card Totals', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

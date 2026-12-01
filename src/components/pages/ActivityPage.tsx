@@ -138,9 +138,36 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
     return Array.from(set).sort((a, b) => a.localeCompare(b))
   }, [orgMembers, logs, adminAndOwnerUsernames])
 
+  // Collapse duplicate rapid consecutive audit entries (e.g. double save or simultaneous login ping within 15s)
+  const dedupedLogs = useMemo(() => {
+    const out: ActivityItem[] = []
+    for (const item of logs || []) {
+      const prev = out[out.length - 1]
+      if (prev) {
+        const sameActor = (prev.user_name || '').trim().toLowerCase() === (item.user_name || '').trim().toLowerCase()
+        const sameAction = prev.action === item.action
+        const sameProj = (prev.project_id || '') === (item.project_id || '') && (prev.details?.name || '') === (item.details?.name || '')
+        const prevMs = new Date(prev.created_at).getTime()
+        const currMs = new Date(item.created_at).getTime()
+        const closeInTime = !isNaN(prevMs) && !isNaN(currMs) && Math.abs(prevMs - currMs) <= 15_000
+        const sameTotal = Number(prev.details?.total ?? -1) === Number(item.details?.total ?? -1)
+        const samePayload = JSON.stringify(prev.details?.changes || prev.details?.note || '') === JSON.stringify(item.details?.changes || item.details?.note || '')
+        const isCollapsibleAction =
+          item.action === 'project_updated' ||
+          item.action === 'pdf_saved' ||
+          item.action === 'login_success'
+        if (sameActor && sameAction && closeInTime && isCollapsibleAction && sameProj && sameTotal && samePayload) {
+          continue
+        }
+      }
+      out.push(item)
+    }
+    return out
+  }, [logs])
+
   const securityAlertsCount = useMemo(() => {
-    return (logs || []).filter((l) => checkSecurityIncident(l, ownerUsername).isIncident).length
-  }, [logs, ownerUsername])
+    return dedupedLogs.filter((l) => checkSecurityIncident(l, ownerUsername, adminAndOwnerUsernames).isIncident).length
+  }, [dedupedLogs, ownerUsername, adminAndOwnerUsernames])
 
   const staffActivitySummary = useMemo(() => {
     const now = new Date()
@@ -170,7 +197,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       })
     }
 
-    for (const log of logs || []) {
+    for (const log of dedupedLogs) {
       const logTime = new Date(log.created_at).getTime()
       if (summaryTimeframe === 'today' && logTime < startOfToday) continue
       if (summaryTimeframe === 'week' && logTime < sevenDaysAgo) continue
@@ -219,7 +246,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
     const thirtyDaysAgo = now - 30 * 24 * 60 * 60 * 1000
     const ninetyDaysAgo = now - 90 * 24 * 60 * 60 * 1000
 
-    return (logs || []).filter((item) => {
+    return dedupedLogs.filter((item) => {
       // Date range filter (quick preset + custom From/To)
       if (dateRange !== 'all') {
         const itemTime = new Date(item.created_at).getTime()
@@ -231,7 +258,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       if ((dateFrom || dateTo) && !matchesDateRange(item.created_at, dateFrom, dateTo)) return false
 
       if (filterAction === 'security_alerts') {
-        if (!checkSecurityIncident(item, ownerUsername).isIncident) return false
+        if (!checkSecurityIncident(item, ownerUsername, adminAndOwnerUsernames).isIncident) return false
       } else if (filterAction !== 'all' && item.action !== filterAction) {
         return false
       }
@@ -256,7 +283,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       }
       return true
     })
-  }, [logs, dateRange, dateFrom, dateTo, filterAction, selectedStaff, search, ownerUsername, adminAndOwnerUsernames])
+  }, [dedupedLogs, dateRange, dateFrom, dateTo, filterAction, selectedStaff, search, ownerUsername, adminAndOwnerUsernames])
 
   // Reset to page 1 whenever filters, date range, or search change
   useEffect(() => {
@@ -673,7 +700,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                                 {item.details.name}
                               </button>
                             )}
-                            {changeCount > 0 && (
+                            {!extracted.isInformational && changeCount > 0 && (
                               <span className="clean-change-count">
                                 {changeCount} change{changeCount > 1 ? 's' : ''}
                               </span>
@@ -685,7 +712,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                             )}
                           </div>
 
-                          {plainSummaryText && (
+                          {!extracted.isInformational && plainSummaryText && (
                             <div className="clean-preview-chips">
                               {extracted.changes.slice(0, 3).map((ch: any, cIdx: number) => {
                                 const parsed = parseDiffItem(ch)
@@ -731,35 +758,51 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                         <div className="clean-drawer">
                           <div className="clean-diff-table-wrap">
                             <div className="clean-diff-table-head">
-                              <span>{extracted.sectionTitle} ({changeCount} item{changeCount === 1 ? '' : 's'})</span>
+                              <span>
+                                {extracted.sectionTitle}
+                                {!extracted.isInformational ? ` (${changeCount} item${changeCount === 1 ? '' : 's'})` : ''}
+                              </span>
                               {item.details?.buyer_name && (
                                 <span className="tiny muted">Buyer: <strong>{item.details.buyer_name}</strong></span>
                               )}
                             </div>
-                            <table className="clean-diff-table">
-                              <thead>
-                                <tr>
-                                  <th style={{ width: '110px' }}>Section</th>
-                                  <th style={{ width: '28%' }}>Field</th>
-                                  <th>Before</th>
-                                  <th style={{ width: '24px' }}></th>
-                                  <th>After</th>
-                                </tr>
-                              </thead>
-                              <tbody>
+                            {extracted.isInformational ? (
+                              <div style={{ padding: '10px 14px', fontSize: 12.5, color: '#334155', lineHeight: 1.5 }}>
                                 {extracted.changes.map((ch: any, idx: number) => (
-                                  <DiffItemRenderer key={idx} item={ch} />
+                                  <div key={idx}>{typeof ch === 'string' ? ch : (ch?.diff || String(ch))}</div>
                                 ))}
-                              </tbody>
-                            </table>
+                              </div>
+                            ) : (
+                              <table className="clean-diff-table">
+                                <thead>
+                                  <tr>
+                                    <th style={{ width: '110px' }}>Section</th>
+                                    <th style={{ width: '28%' }}>Field</th>
+                                    <th>Before</th>
+                                    <th style={{ width: '24px' }}></th>
+                                    <th>After</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {extracted.changes.map((ch: any, idx: number) => (
+                                    <DiffItemRenderer key={idx} item={ch} />
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
                           </div>
 
                           <div className="clean-meta-strip">
                             <div className="clean-meta-items">
-                              <span><strong>Actor:</strong> {item.user_name} ({item.user_name.toLowerCase() === session.username.toLowerCase() ? org.role : 'Staff'})</span>
+                              <span><strong>Actor:</strong> {item.user_name} ({adminAndOwnerUsernames.has((item.user_name || '').toLowerCase().trim()) ? (item.user_name.toLowerCase() === session.username.toLowerCase() ? org.role : 'Admin') : 'Staff'})</span>
                               <span><strong>Time:</strong> {new Date(item.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</span>
                               <span><strong>Device:</strong> {devInfo.icon} {devInfo.label}</span>
-                              <span><strong>Network:</strong> {netInfo.ip} ({netInfo.label})</span>
+                              <span>
+                                <strong>Network:</strong>{' '}
+                                {netInfo.label && netInfo.label !== netInfo.ip
+                                  ? (netInfo.label.includes(netInfo.ip) ? netInfo.label : `${netInfo.ip} (${netInfo.label})`)
+                                  : netInfo.ip}
+                              </span>
                               <span><strong>Event:</strong> <code>{item.action}</code></span>
                             </div>
                             <div className="clean-meta-actions">
@@ -948,8 +991,12 @@ function getActionIcon(action: string) {
     case 'join_requested':
       return Icon.clock
     case 'member_rejected':
+    case 'login_failed':
       return Icon.close
     case 'join_code_rotated':
+    case 'login_success':
+    case 'member_password_reset':
+    case 'admin_password_reset':
       return Icon.shield
     default:
       return Icon.info
@@ -973,6 +1020,13 @@ function getActionShortTag(action: string): string {
     case 'member_rejected': return 'Rejected'
     case 'join_code_rotated': return 'Security'
     case 'client_conflict': return 'Conflict'
+    case 'login_success': return 'Login'
+    case 'login_failed': return 'Failed Login'
+    case 'member_password_reset':
+    case 'admin_password_reset': return 'Password'
+    case 'discount_requested': return 'Discount Req'
+    case 'discount_approved': return 'Approved'
+    case 'discount_rejected': return 'Rejected'
     default: return action.replace(/_/g, ' ')
   }
 }
@@ -1009,6 +1063,19 @@ function getActionMeta(action: string): { badgeClass: string; label: string } {
       return { badgeClass: 'badge-purple', label: 'regenerated organisation join code' }
     case 'client_conflict':
       return { badgeClass: 'badge-amber', label: 'attempted to register an existing client' }
+    case 'login_success':
+      return { badgeClass: 'badge-muted', label: 'signed in to workspace' }
+    case 'login_failed':
+      return { badgeClass: 'badge-red', label: 'failed sign-in attempt' }
+    case 'member_password_reset':
+    case 'admin_password_reset':
+      return { badgeClass: 'badge-amber', label: 'updated account password' }
+    case 'discount_requested':
+      return { badgeClass: 'badge-amber', label: 'requested high-discount approval on' }
+    case 'discount_approved':
+      return { badgeClass: 'badge-green', label: 'approved high discount on' }
+    case 'discount_rejected':
+      return { badgeClass: 'badge-red', label: 'rejected discount request on' }
     default:
       return { badgeClass: 'badge-muted', label: action.replace(/_/g, ' ') }
   }
@@ -1016,15 +1083,23 @@ function getActionMeta(action: string): { badgeClass: string; label: string } {
 
 function checkSecurityIncident(
   item: ActivityItem,
-  ownerUsername?: string
+  ownerUsername?: string,
+  adminAndOwnerUsernames?: Set<string>
 ): { isIncident: boolean; isAuthorizedOwner?: boolean; reason?: string } {
-  const isOwnerAction = Boolean(ownerUsername && item.user_name.toLowerCase() === ownerUsername.toLowerCase())
+  const actorLower = (item.user_name || '').trim().toLowerCase()
+  const isOwnerAction = Boolean(
+    (ownerUsername && actorLower === ownerUsername.toLowerCase()) ||
+    (adminAndOwnerUsernames && adminAndOwnerUsernames.has(actorLower))
+  )
 
   if (item.action === 'join_requested') {
     return { isIncident: true, reason: 'Pending access request from external user' }
   }
   if (item.action === 'member_rejected') {
     return { isIncident: true, reason: 'Join request was rejected by admin' }
+  }
+  if (item.action === 'login_failed') {
+    return { isIncident: true, reason: 'Failed login attempt' }
   }
 
   if (item.action === 'project_deleted') {
@@ -1037,12 +1112,21 @@ function checkSecurityIncident(
     }
   }
 
+  // Flag genuine excessive discounts (>20%) or explicit Quotation Total zero-outs on updates (not routine field zeroing or fresh drafts)
   const note = String(item.details?.note || '')
   const changes = Array.isArray(item.details?.changes) ? item.details.changes.join(' ') : ''
   const combined = `${note} ${changes}`
-  if (/discount.*[2-9][0-9]%/i.test(combined) || combined.includes('→ 0') || (item.details?.total !== undefined && Number(item.details.total) === 0)) {
-    if (!isOwnerAction) {
-      return { isIncident: true, reason: 'Excessive staff discount (>20%) or price zero-out' }
+  const hasHighDiscount = /discount[^%→\n]*(?:→|->)\s*(?:[2-9]\d|100)\s*%/i.test(combined) || Number(item.details?.discount_pct || 0) > 20
+  const hasTotalZeroOut =
+    item.action === 'project_updated' &&
+    /quotation total:\s*₹?[1-9][\d,]*\s*(?:→|->)\s*₹?0(?:\s|;|,|$)/i.test(combined)
+
+  if (!isOwnerAction && (hasHighDiscount || hasTotalZeroOut)) {
+    return {
+      isIncident: true,
+      reason: hasHighDiscount
+        ? 'Excessive staff discount (>20%)'
+        : 'Quotation total zeroed out on save',
     }
   }
 
@@ -1052,6 +1136,7 @@ function checkSecurityIncident(
 interface LogExtractedChanges {
   sectionTitle: string
   changes: any[]
+  isInformational?: boolean
 }
 
 function extractLogChanges(
@@ -1231,6 +1316,7 @@ function extractLogChanges(
         `Template Version v${item.details?.version_num || item.details?.new_version || '1'} Published`,
         'Active as default calculation model for new quotations',
       ],
+      isInformational: true,
     }
   }
 
@@ -1241,6 +1327,7 @@ function extractLogChanges(
         'Team member onboarded to organization',
         `Assigned Role: ${String(item.details?.role || 'member').toUpperCase()}`,
       ],
+      isInformational: true,
     }
   }
 
@@ -1250,6 +1337,7 @@ function extractLogChanges(
       changes: [
         `Permission Level Updated to: ${String(item.details?.new_role || 'staff').toUpperCase()}`,
       ],
+      isInformational: true,
     }
   }
 
@@ -1257,6 +1345,7 @@ function extractLogChanges(
     return {
       sectionTitle: 'Access Review',
       changes: ['External user submitted organization join code for administrative review'],
+      isInformational: true,
     }
   }
 
@@ -1264,6 +1353,7 @@ function extractLogChanges(
     return {
       sectionTitle: 'Request Outcome',
       changes: ['Organization join request was rejected by administrator'],
+      isInformational: true,
     }
   }
 
@@ -1271,6 +1361,7 @@ function extractLogChanges(
     return {
       sectionTitle: 'Security Key Rotation',
       changes: ['Organization invite code invalidated; new secret key generated'],
+      isInformational: true,
     }
   }
 
@@ -1288,10 +1379,33 @@ function extractLogChanges(
     }
   }
 
+  if (item.action === 'login_success') {
+    const devLabel = formatAuditDevice(item.details?.device).label
+    const netLabel = formatAuditNetwork(item.details?.ip).label
+    return {
+      sectionTitle: 'Session Authentication',
+      changes: [`Authenticated session · ${devLabel}${netLabel ? ` · ${netLabel}` : ''}`],
+      isInformational: true,
+    }
+  }
+
+  if (item.action === 'login_failed') {
+    return {
+      sectionTitle: 'Security Notice',
+      changes: [
+        item.details?.note && item.details.note !== 'login_failed'
+          ? item.details.note
+          : 'Invalid credentials or blocked sign-in attempt',
+      ],
+      isInformational: true,
+    }
+  }
+
   if (item.action === 'project_deleted') {
     return {
       sectionTitle: 'Quotation Removal',
       changes: [`Quotation “${item.details?.name || 'Project'}” permanently removed from active records`],
+      isInformational: true,
     }
   }
 
@@ -1299,12 +1413,14 @@ function extractLogChanges(
     return {
       sectionTitle: 'Archive Storage',
       changes: ['Quotation moved into archived records'],
+      isInformational: true,
     }
   }
 
   return {
     sectionTitle: 'Event Details',
-    changes: [item.details?.note || `Event recorded: ${item.action.replace(/_/g, ' ')}`],
+    changes: [item.details?.note || `Recorded action: ${item.action.replace(/_/g, ' ')}`],
+    isInformational: true,
   }
 }
 
@@ -1390,9 +1506,12 @@ function DiffItemRenderer({ item }: { item: any }) {
         <td>
           <span className="clean-val-new" title="New value">{parsed.newVal}</span>
           {parsed.delta && (
-            <span className={`clean-delta-badge ${parsed.delta.isIncrease ? 'pos' : 'neg'}`}>
-              {parsed.delta.formatted}
-            </span>
+            <>
+              {' '}
+              <span className={`clean-delta-badge ${parsed.delta.isIncrease ? 'pos' : 'neg'}`}>
+                ({parsed.delta.formatted})
+              </span>
+            </>
           )}
         </td>
       </tr>

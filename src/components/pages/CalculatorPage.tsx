@@ -780,6 +780,7 @@ export function CalculatorPage({
 
 
   const [saving, setSaving] = useState(false)
+  const saveInFlightRef = useRef(false)
 
   const [showRecalcModal, setShowRecalcModal] = useState(false)
 
@@ -2262,7 +2263,9 @@ export function CalculatorPage({
 
     }
 
+    if (saveInFlightRef.current) return
     setSaving(true)
+    saveInFlightRef.current = true
 
     const cleaned = cleanOverrides(wb, overrides)
 
@@ -2652,6 +2655,7 @@ export function CalculatorPage({
 
     } finally {
 
+      saveInFlightRef.current = false
       setSaving(false)
 
     }
@@ -2666,7 +2670,9 @@ export function CalculatorPage({
 
     try {
 
-      setSaving(true)
+      if (saveInFlightRef.current) return
+    setSaving(true)
+    saveInFlightRef.current = true
 
       const targetTpl =
 
@@ -2849,6 +2855,7 @@ export function CalculatorPage({
 
     } finally {
 
+      saveInFlightRef.current = false
       setSaving(false)
 
     }
