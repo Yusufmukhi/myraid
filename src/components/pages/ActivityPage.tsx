@@ -119,23 +119,32 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
     return set
   }, [orgMembers, org.role, session.username])
 
-  // Staff members list strictly excludes Admin and Owner accounts
+  // Active staff members list strictly uses current non-admin/non-owner orgMembers (excludes removed/old accounts in logs)
   const staffMembers = useMemo(() => {
-    const set = new Set<string>()
-    // 1. Registered org members with staff roles (member or viewer)
+    const list: string[] = []
+    const seenLower = new Set<string>()
     for (const m of orgMembers) {
       if (m.role !== 'owner' && m.role !== 'admin' && m.username) {
-        set.add(m.username.trim())
+        const clean = m.username.trim()
+        const lower = clean.toLowerCase()
+        if (clean && !adminAndOwnerUsernames.has(lower) && !seenLower.has(lower)) {
+          seenLower.add(lower)
+          list.push(clean)
+        }
       }
     }
-    // 2. Also check log actors, strictly excluding admin and owner
-    for (const l of logs || []) {
-      const actor = (l.user_name || (l as any).username || l.details?.username || l.details?.user_name || '').trim()
-      if (actor && !adminAndOwnerUsernames.has(actor.toLowerCase())) {
-        set.add(actor)
+    // Only fall back to log actors if orgMembers could not be loaded
+    if (orgMembers.length === 0) {
+      for (const l of logs || []) {
+        const actor = (l.user_name || (l as any).username || '').trim()
+        const lower = actor.toLowerCase()
+        if (actor && !adminAndOwnerUsernames.has(lower) && !seenLower.has(lower)) {
+          seenLower.add(lower)
+          list.push(actor)
+        }
       }
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b))
+    return list.sort((a, b) => a.localeCompare(b))
   }, [orgMembers, logs, adminAndOwnerUsernames])
 
   // Collapse duplicate rapid consecutive audit entries (e.g. double save or simultaneous login ping within 15s)
@@ -185,7 +194,9 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       lastActionTime: string
     }>()
 
+    const canonicalStaffMap = new Map<string, string>()
     for (const member of staffMembers) {
+      canonicalStaffMap.set(member.toLowerCase(), member)
       summaryMap.set(member, {
         username: member,
         totalActions: 0,
@@ -203,22 +214,12 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       if (summaryTimeframe === 'week' && logTime < sevenDaysAgo) continue
       if (summaryTimeframe === 'month' && logTime < thirtyDaysAgo) continue
 
-      const actor = (log.user_name || (log as any).username || log.details?.username || log.details?.user_name || '').trim()
-      if (!actor || adminAndOwnerUsernames.has(actor.toLowerCase())) continue
+      const actor = (log.user_name || (log as any).username || '').trim()
+      const canonical = canonicalStaffMap.get(actor.toLowerCase())
+      if (!canonical || adminAndOwnerUsernames.has(actor.toLowerCase())) continue
 
-      let entry = summaryMap.get(actor)
-      if (!entry) {
-        entry = {
-          username: actor,
-          totalActions: 0,
-          created: 0,
-          updated: 0,
-          shared: 0,
-          lastAction: '',
-          lastActionTime: '',
-        }
-        summaryMap.set(actor, entry)
-      }
+      const entry = summaryMap.get(canonical)
+      if (!entry) continue
 
       entry.totalActions++
       const action = (log.action || '').toLowerCase()
@@ -237,7 +238,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
     }
 
     return Array.from(summaryMap.values()).sort((a, b) => b.totalActions - a.totalActions)
-  }, [logs, staffMembers, summaryTimeframe, adminAndOwnerUsernames])
+  }, [dedupedLogs, staffMembers, summaryTimeframe, adminAndOwnerUsernames])
 
   const filteredLogs = useMemo(() => {
     const now = new Date().getTime()
@@ -544,7 +545,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
             <div className="minimal-filter-group">
               <span className="minimal-filter-label">User</span>
               <select className="select-input compact" value={selectedStaff} onChange={(e) => setSelectedStaff(e.target.value)}>
-                <option value="all">All Users ({logs.length})</option>
+                <option value="all">All Users ({dedupedLogs.length})</option>
                 {staffMembers.length > 0 && <option value="__staff_only__">Staff Only</option>}
                 {staffMembers.map((staff) => (
                   <option key={staff} value={staff}>@{staff}</option>

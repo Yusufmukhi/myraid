@@ -315,16 +315,27 @@ export function ClientRelationsPage({
     }
   }, [clientGroups])
 
-  // Distinct staff members across all clients for dropdown
+  // Distinct active staff/member options for dropdown (avoids removed accounts / 'Unassigned')
   const allStaffOptions = useMemo(() => {
     const map = new Map<string, string>()
+    const seenLower = new Set<string>()
     for (const m of members) {
-      map.set(m.username, (m as any)?.name || m.username)
+      if (!m.username) continue
+      const lower = m.username.toLowerCase()
+      if (!seenLower.has(lower)) {
+        seenLower.add(lower)
+        map.set(m.username, (m as any)?.name || m.username)
+      }
     }
-    for (const g of clientGroups) {
-      for (const s of g.staffList) {
-        if (!map.has(s.staffUsername)) {
-          map.set(s.staffUsername, s.displayName)
+    if (members.length === 0) {
+      for (const g of clientGroups) {
+        for (const s of g.staffList) {
+          if (s.staffUsername === 'Unassigned') continue
+          const lower = s.staffUsername.toLowerCase()
+          if (!seenLower.has(lower)) {
+            seenLower.add(lower)
+            map.set(s.staffUsername, s.displayName)
+          }
         }
       }
     }
