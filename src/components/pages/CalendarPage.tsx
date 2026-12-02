@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ActivityItem, api, Org, Project, Session } from '../../lib/api'
+import { ActivityItem, api, Member, Org, Project, Session } from '../../lib/api'
 import { isQuotationSharedWithUser } from '../../lib/clientDirectory'
 import { inr } from '../../lib/format'
 import { getReminderCreator, toLocalDateKey } from '../../lib/userRecent'
@@ -25,22 +25,27 @@ export function CalendarPage({ session, org, projects, onOpenProject, onRefreshP
   })
   const [selectedDate, setSelectedDate] = useState<string>(todayKey)
   const [typeFilter, setTypeFilter] = useState<'all' | 'reminders' | 'quotations' | 'activity'>('all')
+  const [staffFilter, setStaffFilter] = useState<string>('all')
+  const [orgMembers, setOrgMembers] = useState<Member[]>([])
   const [activityLogs, setActivityLogs] = useState<ActivityItem[]>([])
   const [loadingActivity, setLoadingActivity] = useState(false)
 
   useEffect(() => {
     if (!isAdminOrOwner) {
       setActivityLogs([])
+      setOrgMembers([])
       return
     }
     let active = true
     setLoadingActivity(true)
-    api.activityList(session.token, org.id, 600)
-      .then((list) => {
-        if (active) setActivityLogs(Array.isArray(list) ? list : [])
-      })
-      .catch(() => {
-        if (active) setActivityLogs([])
+    Promise.all([
+      api.activityList(session.token, org.id, 600).catch(() => []),
+      api.orgMembers(session.token, org.id).catch(() => []),
+    ])
+      .then(([list, members]) => {
+        if (!active) return
+        setActivityLogs(Array.isArray(list) ? list : [])
+        setOrgMembers(Array.isArray(members) ? members : [])
       })
       .finally(() => {
         if (active) setLoadingActivity(false)
@@ -49,6 +54,64 @@ export function CalendarPage({ session, org, projects, onOpenProject, onRefreshP
       active = false
     }
   }, [org.id, session.token, isAdminOrOwner])
+
+  const { activeStaffList, adminUsernames, memberByIdOrName } = useMemo(() => {
+    const admins = new Set<string>()
+    const staff: string[] = []
+    const seenStaff = new Set<string>()
+    const byKey = new Map<string, Member>()
+
+    for (const m of orgMembers) {
+      if (m.id) byKey.set(String(m.id).toLowerCase(), m)
+      if (m.username) byKey.set(m.username.trim().toLowerCase(), m)
+      if (m.role === 'owner' || m.role === 'admin') {
+        if (m.username) admins.add(m.username.trim().toLowerCase())
+      } else if (m.username) {
+        const clean = m.username.trim()
+        const lower = clean.toLowerCase()
+        if (!seenStaff.has(lower)) {
+          seenStaff.add(lower)
+          staff.push(clean)
+        }
+      }
+    }
+    if (isAdminOrOwner && session.username) {
+      admins.add(session.username.trim().toLowerCase())
+    }
+    staff.sort((a, b) => a.localeCompare(b))
+    return { activeStaffList: staff, adminUsernames: admins, memberByIdOrName: byKey }
+  }, [orgMembers, isAdminOrOwner, session.username])
+
+  const matchesStaffFilter = useMemo(() => {
+    return (...candidates: Array<string | null | undefined>) => {
+      if (!isAdminOrOwner || staffFilter === 'all') return true
+      const resolvedNames = new Set<string>()
+      for (const raw of candidates) {
+        if (!raw) continue
+        const clean = String(raw).trim().toLowerCase()
+        if (!clean) continue
+        resolvedNames.add(clean)
+        const matchedMember = memberByIdOrName.get(clean)
+        if (matchedMember?.username) {
+          resolvedNames.add(matchedMember.username.trim().toLowerCase())
+        }
+      }
+      if (staffFilter === '__staff_only__') {
+        if (resolvedNames.size === 0) return false
+        for (const nm of resolvedNames) {
+          if (!adminUsernames.has(nm)) return true
+        }
+        return false
+      }
+      if (staffFilter === '__leadership__') {
+        for (const nm of resolvedNames) {
+          if (adminUsernames.has(nm)) return true
+        }
+        return false
+      }
+      return resolvedNames.has(staffFilter.toLowerCase())
+    }
+  }, [isAdminOrOwner, staffFilter, memberByIdOrName, adminUsernames])
 
   const visibleProjects = useMemo(() => {
     return (projects || []).filter((p) => {
@@ -62,7 +125,7 @@ export function CalendarPage({ session, org, projects, onOpenProject, onRefreshP
     })
   }, [projects, isAdminOrOwner, session.username, session.user_id])
 
-  // Build lookup maps keyed by YYYY-MM-DD
+  // Build lookup maps keyed by YYYY-MM-DD (respecting staff filter)
   const dayDataMap = useMemo(() => {
     const map = new Map<
       string,
@@ -87,35 +150,41 @@ export function CalendarPage({ session, org, projects, onOpenProject, onRefreshP
       if (rem && !rem.dismissed && rem.date) {
         const rk = toLocalDateKey(rem.date)
         if (rk) {
-          const creator = getReminderCreator(p).username || p.created_by || 'Team'
-          ensure(rk).reminders.push({
-            project: p,
-            date: rem.date,
-            note: rem.note || 'Follow-up reminder',
-            creator,
-          })
+          const creatorObj = getReminderCreator(p)
+          const creator = creatorObj.username || p.created_by || 'Team'
+          if (matchesStaffFilter(creator, creatorObj.userId, p.created_by)) {
+            ensure(rk).reminders.push({
+              project: p,
+              date: rem.date,
+              note: rem.note || 'Follow-up reminder',
+              creator,
+            })
+          }
         }
       }
 
-      const ck = toLocalDateKey(p.created_at)
-      const uk = toLocalDateKey(p.updated_at)
-      if (ck) {
-        ensure(ck).quotations.push({ project: p, kind: 'created' })
-      }
-      if (uk && uk !== ck) {
-        ensure(uk).quotations.push({ project: p, kind: 'updated' })
+      if (matchesStaffFilter(p.created_by, p.updated_by)) {
+        const ck = toLocalDateKey(p.created_at)
+        const uk = toLocalDateKey(p.updated_at)
+        if (ck) {
+          ensure(ck).quotations.push({ project: p, kind: 'created' })
+        }
+        if (uk && uk !== ck) {
+          ensure(uk).quotations.push({ project: p, kind: 'updated' })
+        }
       }
     }
 
     if (isAdminOrOwner) {
       for (const act of activityLogs) {
+        if (!matchesStaffFilter(act.user_name, (act as any).username)) continue
         const ak = toLocalDateKey(act.created_at)
         if (ak) ensure(ak).activities.push(act)
       }
     }
 
     return map
-  }, [visibleProjects, activityLogs, isAdminOrOwner])
+  }, [visibleProjects, activityLogs, isAdminOrOwner, matchesStaffFilter])
 
   const monthCells = useMemo(() => {
     const year = viewMonth.getFullYear()
@@ -190,6 +259,23 @@ export function CalendarPage({ session, org, projects, onOpenProject, onRefreshP
                 </button>
               ))}
             </div>
+
+            {isAdminOrOwner && (
+              <select
+                className="select-input compact"
+                value={staffFilter}
+                onChange={(e) => setStaffFilter(e.target.value)}
+                aria-label="Filter calendar by staff"
+                title="Filter reminders, quotations, and activity by team member"
+              >
+                <option value="all">All Users</option>
+                {activeStaffList.length > 0 && <option value="__staff_only__">Staff Only</option>}
+                {activeStaffList.map((staff) => (
+                  <option key={staff} value={staff}>@{staff}</option>
+                ))}
+                <option value="__leadership__">Admins &amp; Owners</option>
+              </select>
+            )}
 
             {onRefreshProjects && (
               <button type="button" className="btn ghost sm" onClick={onRefreshProjects}>

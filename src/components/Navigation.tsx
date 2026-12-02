@@ -74,15 +74,6 @@ export function Navigation({
         )}
 
         <button
-          className={`nav-item ${currentTab === 'calendar' ? 'active' : ''}`}
-          onClick={() => onSelectTab('calendar')}
-          title="View interactive calendar with follow-up reminders, quotations, and activity events"
-        >
-          <span className="nav-icon">{Icon.clock}</span>
-          <span className="nav-text">Calendar</span>
-        </button>
-
-        <button
           className={`nav-item ${currentTab === 'clients' ? 'active' : ''}`}
           onClick={() => onSelectTab('clients')}
           title="Manage client directory, addresses, and GST numbers"
@@ -99,6 +90,15 @@ export function Navigation({
         >
           <span className="nav-icon">{Icon.users}</span>
           <span className="nav-text">Client &amp; Staff Relations</span>
+        </button>
+
+        <button
+          className={`nav-item ${currentTab === 'calendar' ? 'active' : ''}`}
+          onClick={() => onSelectTab('calendar')}
+          title="View interactive calendar with follow-up reminders, quotations, and activity events"
+        >
+          <span className="nav-icon">{Icon.clock}</span>
+          <span className="nav-text">Calendar</span>
         </button>
       </div>
 
