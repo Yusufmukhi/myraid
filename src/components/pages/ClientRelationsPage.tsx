@@ -5,7 +5,7 @@ import {
   fetchClientsFromSupabase,
   getSavedClients,
 } from '../../lib/clientDirectory'
-import { inr, timeAgo } from '../../lib/format'
+import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -110,7 +110,8 @@ export function ClientRelationsPage({
   const memberMap = useMemo(() => {
     const map = new Map<string, Member>()
     for (const m of members) {
-      map.set(m.username.toLowerCase(), m)
+      if (m.username) map.set(m.username.toLowerCase(), m)
+      if (m.id) map.set(String(m.id).toLowerCase(), m)
       const extraName = (m as any).name
       if (extraName) map.set(String(extraName).toLowerCase(), m)
     }
@@ -188,12 +189,13 @@ export function ClientRelationsPage({
       }
 
       group.projects.push(p)
-      const val = Number(p.total) || 0
+      const { withGst: val } = resolveQuotationAmounts(p)
       group.totalQuotes++
       group.totalValue += val
 
-      const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
-      const isWon = !p.is_archived && (p.status === 'won' || p.status === 'approved')
+      const stNorm = String(p.status || '').trim().toLowerCase()
+      const isLoss = p.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
+      const isWon = !p.is_archived && (stNorm === 'won' || stNorm === 'approved')
 
       if (isWon) {
         group.wonQuotes++
@@ -228,7 +230,7 @@ export function ClientRelationsPage({
           staffMap.set(staffKey, entry)
         }
         entry.count++
-        entry.totalValue += Number(p.total) || 0
+        entry.totalValue += resolveQuotationAmounts(p).withGst
       }
 
       group.staffList = Array.from(staffMap.values()).sort((a, b) => b.count - a.count)
@@ -697,7 +699,7 @@ export function ClientRelationsPage({
                               <th style={{ width: '32%' }}>Quotation / Project</th>
                               <th style={{ width: '24%' }}>Handled / Created By</th>
                               <th style={{ width: '14%' }}>Status</th>
-                              <th style={{ width: '16%', textAlign: 'right' }}>Total Value</th>
+                              <th style={{ width: '16%', textAlign: 'right' }}>Total Value (Incl. GST)</th>
                               <th style={{ width: '14%', textAlign: 'right' }}>Action</th>
                             </tr>
                           </thead>
@@ -707,10 +709,12 @@ export function ClientRelationsPage({
                               const matchedMember = memberMap.get(creatorKey.toLowerCase())
                               const staffName = (matchedMember as any)?.name || creatorKey
                               const staffRole = matchedMember?.role || 'member'
+                              const { withGst, beforeGst } = resolveQuotationAmounts(proj)
 
-                              const isLoss = proj.is_archived || proj.status === 'loss' || proj.status === 'archived' || proj.status === 'lost'
-                              const isWon = !proj.is_archived && (proj.status === 'won' || proj.status === 'approved')
-                              const isNegotiating = proj.status === 'negotiating'
+                              const stNorm = String(proj.status || '').trim().toLowerCase()
+                              const isLoss = proj.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
+                              const isWon = !proj.is_archived && (stNorm === 'won' || stNorm === 'approved')
+                              const isNegotiating = stNorm === 'negotiating'
 
                               const statusClass = isWon ? 'cr-badge-won' : isLoss ? 'cr-badge-loss' : isNegotiating ? 'cr-badge-negotiating' : 'cr-badge-quoted'
                               const statusLabel = isWon ? 'WON' : isLoss ? 'LOST' : isNegotiating ? 'NEGOTIATING' : 'QUOTED'
@@ -766,11 +770,19 @@ export function ClientRelationsPage({
                                     </span>
                                   </td>
 
-                                  {/* Total Value */}
+                                  {/* Total Value (With GST + Before GST sub-line) */}
                                   <td style={{ textAlign: 'right' }}>
-                                    <strong style={{ color: '#0f172a', fontFamily: 'monospace', fontSize: '13px' }}>
-                                      {inr(Number(proj.total) || 0)}
+                                    <strong style={{ color: '#0f172a', fontFamily: 'monospace', fontSize: '13px', display: 'block' }}>
+                                      {inr(withGst)}
                                     </strong>
+                                    <div style={{ fontSize: '10px', color: '#15803d', fontWeight: 600 }}>
+                                      Incl. 18% GST
+                                    </div>
+                                    {beforeGst > 0 && (
+                                      <div className="tiny muted font-mono" style={{ fontSize: '10px' }}>
+                                        Excl. GST: {inr(beforeGst)}
+                                      </div>
+                                    )}
                                   </td>
 
                                   {/* Action */}

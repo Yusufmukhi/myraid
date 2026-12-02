@@ -36,3 +36,72 @@ export function timeAgo(iso: string): string {
   if (s < 86400 * 7) return `${Math.floor(s / 86400)} d ago`
   return new Date(iso).toLocaleDateString(IN, { day: 'numeric', month: 'short', year: 'numeric' })
 }
+
+/**
+ * Resolves a project's authoritative With-GST and Before-GST amounts.
+ * Repairs cases where `project.total` was historically saved without 18% GST
+ * (equal to `beforeGst` / `computed_total` / single-system subtotal) or as 0 on multi-system / manual quotes.
+ */
+export function resolveQuotationAmounts(p: {
+  total?: number | null
+  inputs?: Record<string, any> | null
+  summary?: Record<string, any> | null
+}): { withGst: number; beforeGst: number; gstAmount: number } {
+  const sum = p?.summary || {}
+  const inputs = p?.inputs || {}
+
+  // 1. Admin Bay=0 manual quotation rows
+  if (sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows) && sum.manual_goods_rows.length > 0) {
+    const rawSub = sum.manual_goods_rows.reduce(
+      (acc: number, r: any) => acc + Math.max(0, Number(r?.quantity) || 0) * Math.max(0, Number(r?.rate) || 0),
+      0,
+    )
+    const discPct = Number(sum.discount_pct ?? sum.discountPct ?? inputs['__discount_pct'] ?? 0) || 0
+    const bGst = rawSub * (1 - Math.min(Math.max(discPct, 0), 99.99) / 100)
+    const withGst = Math.round(bGst * 1.18)
+    const beforeGst = Math.round(bGst)
+    return { withGst, beforeGst, gstAmount: Math.max(0, withGst - beforeGst) }
+  }
+
+  const pTotal = Number(p?.total) || 0
+  const sumBeforeGst = Number(sum.beforeGst) || 0
+  const sumSales = Number(sum.sales) || 0
+  const sets: any[] = Array.isArray(sum.quotation_sets) ? sum.quotation_sets : []
+  const setsBeforeGst = sets.reduce((acc, q) => acc + (Number(q?.amount) || 0), 0)
+  const isMultiUnitOrSys = sets.length > 1 || (Number(sets[0]?.quantity) || 1) > 1
+
+  let withGst = Math.round(pTotal)
+
+  if (setsBeforeGst > 0) {
+    const setsWithGst = Math.round(setsBeforeGst * 1.18)
+    // If project.total was stored before GST or omitted, recover from sets + 18% GST
+    if (pTotal <= 0 || Math.abs(pTotal - setsBeforeGst) <= Math.max(10, setsBeforeGst * 0.015)) {
+      withGst = setsWithGst
+    } else if (isMultiUnitOrSys && sumSales > 0 && Math.abs(pTotal - sumSales) <= 15 && setsWithGst > sumSales * 1.12) {
+      // Multi-system / multi-set quote whose project.total was mistakenly stored as 1 system's sales
+      withGst = setsWithGst
+    }
+  } else if (sumBeforeGst > 0 && pTotal > 0 && Math.abs(pTotal - sumBeforeGst) <= Math.max(10, sumBeforeGst * 0.015)) {
+    withGst = sumSales > sumBeforeGst * 1.1 ? Math.round(sumSales) : Math.round(sumBeforeGst * 1.18)
+  } else if (pTotal <= 0 && sumSales > 0) {
+    withGst = Math.round(sumSales)
+  }
+
+  // Fallback if p.total was still 0 and beforeGst exists
+  if (withGst <= 0 && sumBeforeGst > 0) {
+    withGst = Math.round(sumBeforeGst * 1.18)
+  }
+
+  let beforeGst = Math.round(withGst / 1.18)
+  if (setsBeforeGst > 0 && Math.abs(Math.round(setsBeforeGst * 1.18) - withGst) <= Math.max(25, withGst * 0.01)) {
+    beforeGst = Math.round(setsBeforeGst)
+  } else if (sumBeforeGst > 0 && Math.abs(Math.round(sumBeforeGst * 1.18) - withGst) <= Math.max(25, withGst * 0.01)) {
+    beforeGst = Math.round(sumBeforeGst)
+  }
+
+  return {
+    withGst,
+    beforeGst,
+    gstAmount: Math.max(0, withGst - beforeGst),
+  }
+}
