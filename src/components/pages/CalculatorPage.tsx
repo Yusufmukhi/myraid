@@ -1683,6 +1683,20 @@ export function CalculatorPage({
 
   const [wbVersion, setWbVersion] = useState(0)
 
+  // Always preserve template-level formula overrides & defaults across template switches and recalculations
+  const templateDefaultsMap = useMemo<Record<string, number | null>>(() => {
+    const fromSnap = project.template_snapshot?.definition
+      ? extractTemplateDefaults(project.template_snapshot.definition)
+      : {}
+    return Object.keys(fromSnap).length > 0 ? fromSnap : wb.getTemplateDefaults()
+  }, [project.template_snapshot, wb, wbVersion])
+
+  const templateFormulaOverrides = useMemo<Record<string, string>>(() => {
+    return project.template_snapshot?.definition
+      ? extractTemplateFormulaOverrides(project.template_snapshot.definition)
+      : {}
+  }, [project.template_snapshot])
+
   useEffect(() => {
     if (!isAdminOrOwner) return
     if (wb && wb.sheets.size > 1) return
@@ -1707,10 +1721,10 @@ export function CalculatorPage({
   // Recalculate summary live whenever inputs, profit %, discount %, or installation toggle change
 
   const actualSummary: Summary = useMemo(() => {
-    wb.setFormulaOverrides(formulaOverrides)
+    wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
     wb.setOverrides(overrides)
     return summarize(wb, profitPct, discountPct, includeInstallation, extraAmount)
-  }, [overrides, formulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, wb, wbVersion])
+  }, [overrides, formulaOverrides, templateFormulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, wb, wbVersion])
 
   const activeSysQty = Math.max(0, Number(systems[activeSystemIdx]?.quantity) || 0)
 
@@ -1950,7 +1964,8 @@ export function CalculatorPage({
           discount_pct: discountPct,
           ...(isAdminOrOwner
             ? {
-                formula_overrides: formulaOverrides,
+                template_defaults: templateDefaultsMap,
+                formula_overrides: { ...templateFormulaOverrides, ...formulaOverrides },
                 c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
                 c2c_formula_overrides: Object.keys(mergedC2CFO).length > 0 ? mergedC2CFO : undefined,
               }
@@ -2023,6 +2038,12 @@ export function CalculatorPage({
     systems,
     activeSystemIdx,
     formulaOverrides,
+    templateDefaultsMap,
+    templateFormulaOverrides,
+    wbVersion,
+    project.template_id,
+    project.template_version,
+    project.template_snapshot,
     profitPct,
     discountPct,
     includeInstallation,
@@ -2111,7 +2132,7 @@ export function CalculatorPage({
               sysExtra,
             )
       } else {
-        wb.setFormulaOverrides(sysFO)
+        wb.setFormulaOverrides({ ...templateFormulaOverrides, ...sysFO })
         wb.setOverrides(sysOv)
         const baseSum = summarize(wb, profitPct, discountPct, sysIncInst, sysExtra)
         sysSummary = {
@@ -2128,7 +2149,7 @@ export function CalculatorPage({
           sysBodies || undefined,
           sysExtra,
         )
-        wb.setFormulaOverrides(formulaOverrides)
+        wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
         wb.setOverrides(overrides)
       }
 
@@ -2575,6 +2596,29 @@ export function CalculatorPage({
 
       const primaryFO = effectiveSystems[0]?.formulaOverrides || formulaOverrides
 
+      const hasManualBayZero = Boolean(
+        isAdminOrOwner &&
+        currentBay === 0 &&
+        project.summary?.manual_goods_mode &&
+        Array.isArray(project.summary?.manual_goods_rows) &&
+        project.summary.manual_goods_rows.length > 0,
+      )
+      if (hasManualBayZero) {
+        const manSub = project.summary!.manual_goods_rows.reduce(
+          (a: number, r: any) => a + Math.max(0, Number(r.quantity) || 0) * Math.max(0, Number(r.rate) || 0),
+          0,
+        ) * (1 - (Number(discountPct) || 0) / 100)
+        const manGst = manSub * 0.18
+        const manSales = Math.round(manSub + manGst)
+        serverSummary = {
+          ...serverSummary,
+          beforeGst: manSub,
+          gst: manGst,
+          sales: manSales,
+        }
+        serverTotal = manSales
+      }
+
       const updatedSummary = {
 
         ...project.summary,
@@ -2827,9 +2871,19 @@ export function CalculatorPage({
 
           if (typeof serverRes.computed_total === 'number' && serverRes.computed_total > 0) {
 
-            newTotal = serverRes.computed_total
+            newTotal = Math.round(serverRes.computed_total * 1.18)
+
+          } else if (typeof serverRes.summary.sales === 'number' && serverRes.summary.sales > 0) {
+
+            newTotal = Math.round(serverRes.summary.sales)
 
           }
+
+          setServerQuote({
+            ...serverRes,
+            active_system_idx: activeSystemIdx,
+          })
+          setServerSynced(true)
 
         }
 
@@ -2848,6 +2902,7 @@ export function CalculatorPage({
       if (migratedSystems.length > 0) {
         setSystems(migratedSystems)
       }
+      setWbVersion((v) => v + 1)
 
       await api.projectRecalculateTemplate(
 
@@ -2869,7 +2924,7 @@ export function CalculatorPage({
 
 
 
-      toast(`Recalculated with Template Version ${targetTpl.version_num}`)
+      toast(`Recalculated with Template v${targetTpl.version_num}${targetTpl.name ? ` — ${targetTpl.name}` : ''}`)
 
       setShowRecalcModal(false)
 
@@ -2921,6 +2976,24 @@ export function CalculatorPage({
       const mergedShared = linkedClient?.shared_with?.length
         ? mergeClientSharedWith(linkedClient.shared_with, savedBaseSummary.shared_with)
         : savedBaseSummary.shared_with
+      const isManualAdminSave = Boolean(
+        isAdminOrOwner &&
+        cleanExtraSettings.manual_goods_mode &&
+        Array.isArray(cleanExtraSettings.manual_goods_rows),
+      )
+      const manualBeforeGst = isManualAdminSave
+        ? cleanExtraSettings.manual_goods_rows.reduce(
+            (a: number, r: any) => a + Math.max(0, Number(r.quantity) || 0) * Math.max(0, Number(r.rate) || 0),
+            0,
+          ) * (1 - (Number(discountPct) || 0) / 100)
+        : 0
+      const manualGstVal = isManualAdminSave ? manualBeforeGst * 0.18 : 0
+      const manualSalesTotal = isManualAdminSave ? Math.round(manualBeforeGst + manualGstVal) : 0
+
+      const savedInputsNext = isManualAdminSave
+        ? { ...(project.inputs || {}), 'Total cal!A3': 0 }
+        : (project.inputs || {})
+
       const updatedSummary = {
         ...savedBaseSummary,
         ...cleanExtraSettings,
@@ -2935,14 +3008,17 @@ export function CalculatorPage({
         quotation_mode: cleanExtraSettings.quotation_mode || savedBaseSummary.quotation_mode || linkedClient?.default_quotation_mode || quotationMode,
         extra_amount: isAdminOrOwner && cleanExtraSettings.extra_amount !== undefined ? cleanExtraSettings.extra_amount : (savedBaseSummary.extra_amount ?? extraAmount),
         ...(!isStaffRateLocked && sets ? { quotation_sets: sets } : {}),
+        ...(isManualAdminSave ? { beforeGst: manualBeforeGst, gst: manualGstVal, sales: manualSalesTotal } : {}),
         ...(savedBaseSummary.systems ? { systems: savedBaseSummary.systems } : {}),
         ...(savedBaseSummary.profit_pct !== undefined ? { profit_pct: savedBaseSummary.profit_pct } : {}),
         ...(savedBaseSummary.discount_pct !== undefined ? { discount_pct: savedBaseSummary.discount_pct } : {}),
         ...(pdfAuditChanges.length > 0 ? { changes: pdfAuditChanges } : {}),
       }
-      const savedTotal = Number(project.total ?? savedBaseSummary.sales ?? 0)
+      const savedTotal = isManualAdminSave ? manualSalesTotal : Number(project.total ?? savedBaseSummary.sales ?? 0)
       const updatedProject: Project = {
         ...project,
+        inputs: savedInputsNext,
+        total: savedTotal,
         summary: updatedSummary,
       }
       try {
@@ -2951,7 +3027,7 @@ export function CalculatorPage({
           project.id,
           project.name,
           project.status,
-          project.inputs || {},
+          savedInputsNext,
           project.formula_overrides || {},
           savedTotal,
           updatedSummary,
@@ -3025,7 +3101,21 @@ export function CalculatorPage({
       }
     }
 
-    const finalSales = Math.round(Number(allSystemsTotals.sales || (summary.sales * activeSysQty)) || 0)
+    const isManualNonDirtySave = Boolean(
+      isAdminOrOwner &&
+      cleanExtraSettings?.manual_goods_mode &&
+      Array.isArray(cleanExtraSettings?.manual_goods_rows),
+    )
+    const manualSubClean = isManualNonDirtySave
+      ? cleanExtraSettings.manual_goods_rows.reduce(
+          (a: number, r: any) => a + Math.max(0, Number(r.quantity) || 0) * Math.max(0, Number(r.rate) || 0),
+          0,
+        ) * (1 - (Number(discountPct) || 0) / 100)
+      : 0
+    const manualGstClean = isManualNonDirtySave ? manualSubClean * 0.18 : 0
+    const finalSales = isManualNonDirtySave
+      ? Math.round(manualSubClean + manualGstClean)
+      : Math.round(Number(allSystemsTotals.sales || (summary.sales * activeSysQty)) || 0)
 
     const targetClientId = clientInfo.client_id || project.summary?.client_id || (project as any).client_id || ''
     const linkedClientFull = targetClientId ? getSavedClients(org.id).find((c) => c.id === targetClientId) : undefined
@@ -3048,6 +3138,7 @@ export function CalculatorPage({
       systems: updatedSystemsList,
       ...(sets ? { quotation_sets: sets } : {}),
       ...cleanExtraSettings,
+      ...(isManualNonDirtySave ? { beforeGst: manualSubClean, gst: manualGstClean, sales: finalSales } : {}),
       ...(pdfAuditChanges.length > 0 ? { changes: pdfAuditChanges } : {}),
     }
 
@@ -3299,7 +3390,7 @@ export function CalculatorPage({
           })
           if (wbToExport === wb) {
             wb.setOverrides(overrides)
-            wb.setFormulaOverrides(formulaOverrides)
+            wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
           }
           toast('Consolidated Multi-System Actual Excel downloaded successfully!', 'ok')
         } else {
@@ -3360,7 +3451,7 @@ export function CalculatorPage({
           })
           if (wbToExport === wb) {
             wb.setOverrides(overrides)
-            wb.setFormulaOverrides(formulaOverrides)
+            wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
           }
           toast('Actual Quotation Excel spreadsheet downloaded successfully!', 'ok')
         }
@@ -4273,11 +4364,11 @@ export function CalculatorPage({
                     onClick={openRecalcModal}
                     title="Click to switch template version"
                   >
-                    {Icon.layers} v{project.template_version}
+                    {Icon.layers} v{project.template_version}{project.template_snapshot?.name ? ` · ${project.template_snapshot.name}` : ''}
                   </button>
                 ) : (
                   <span className="chip version-chip" title="Template Version">
-                    {Icon.layers} v{project.template_version}
+                    {Icon.layers} v{project.template_version}{project.template_snapshot?.name ? ` · ${project.template_snapshot.name}` : ''}
                   </span>
                 )}
 
@@ -4760,16 +4851,17 @@ export function CalculatorPage({
               <input
                 ref={bayInputRef}
                 type="number"
-                min={1}
+                min={isAdminOrOwner ? 0 : 1}
                 step={1}
                 disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
                 value={bayInput}
-                title="Bay count (Press / to jump here)"
+                title={isAdminOrOwner ? 'Bay count (Set 0 for manual quotation entry, or press / to jump here)' : 'Bay count (Press / to jump here)'}
                 onPaste={(e) => {
                   const pasted = e.clipboardData?.getData('text')
                   if (pasted) {
                     e.preventDefault()
-                    const num = Math.max(1, Math.round(cleanCopiedNumber(pasted)))
+                    const minAllowed = isAdminOrOwner ? 0 : 1
+                    const num = Math.max(minAllowed, Math.round(cleanCopiedNumber(pasted)))
                     setBayInput(String(num))
                     setInput('Total cal!A3', num * 2)
                     setSystems((prev) =>
@@ -4789,8 +4881,9 @@ export function CalculatorPage({
                   setBayInput(raw)
 
                   const parsed = parseInt(raw, 10)
+                  const minAllowed = isAdminOrOwner ? 0 : 1
 
-                  if (!isNaN(parsed) && parsed > 0) {
+                  if (!isNaN(parsed) && parsed >= minAllowed) {
 
                     setInput('Total cal!A3', parsed * 2)
                     setSystems((prev) =>
@@ -4808,8 +4901,9 @@ export function CalculatorPage({
                 onBlur={() => {
 
                   const parsed = parseInt(bayInput, 10)
+                  const minAllowed = isAdminOrOwner ? 0 : 1
 
-                  if (isNaN(parsed) || parsed < 1) {
+                  if (isNaN(parsed) || parsed < minAllowed) {
 
                     setBayInput(String(currentBay))
 
@@ -5225,6 +5319,11 @@ export function CalculatorPage({
                     >
 
                       {renderLiveVal(calcBreakdown.rows.find((r) => r.model_code === 'DFMU')?.total_unit_rate ?? (dfmuModel?.unitRate ?? activeWb.num('Total cal', 'D4')))}
+                      {dfmuModel?.unitRate !== undefined && dfmuModel.unitRate > 0 && (
+                        <div className="tiny muted" style={{ fontSize: 10, fontWeight: 500, color: '#475569' }}>
+                          Ex-Works: {inr2(dfmuModel.unitRate)}
+                        </div>
+                      )}
 
                     </td>
 
@@ -7230,7 +7329,7 @@ export function CalculatorPage({
 
               <p className="tiny text-muted">
 
-                Current project template: <strong>Version {project.template_version}</strong>.
+                Current project template: <strong>v{project.template_version}{project.template_snapshot?.name ? ` — ${project.template_snapshot.name}` : ''}</strong>.
 
                 Select any published template version to recalculate this project:
 
@@ -7254,7 +7353,7 @@ export function CalculatorPage({
 
                     <option key={t.id} value={t.id}>
 
-                      v{t.version_num} {t.is_default ? '(Active Default)' : ''} — {t.description || 'Standard template'}
+                      v{t.version_num} — {t.name || 'Standard Template'}{t.is_default ? ' (Active Default)' : ''}{t.description && t.description !== t.name ? ` · ${t.description}` : ''}
 
                     </option>
 
@@ -7833,7 +7932,7 @@ export function CalculatorPage({
           wb.getNamedConstants(),
         )
         savedWb.setTemplateDefaults(wb.getTemplateDefaults())
-        savedWb.setFormulaOverrides(savedFO)
+        savedWb.setFormulaOverrides({ ...templateFormulaOverrides, ...savedFO })
         savedWb.setOverrides(savedInputs)
 
         const savedProfitPct = savedSumObj.profit_pct !== undefined
@@ -7894,6 +7993,7 @@ export function CalculatorPage({
             initialSets={savedSets}
             totalCombinedBodies={savedCombinedBodies}
             isUnsavedWarning={dirty}
+            isBayZeroOverride={isAdminOrOwner && currentBay === 0}
             onClose={() => setShowOfficialQuotation(false)}
             onSaveClientInfo={handleSaveClientQuotationData}
           />

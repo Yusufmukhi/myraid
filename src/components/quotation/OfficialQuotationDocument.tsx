@@ -970,6 +970,15 @@ export function generateDefaultBodyItems(
   })
 }
 
+export interface ManualGoodsRow {
+  id: string
+  description: string
+  sub_description?: string
+  quantity: number
+  unit: string
+  rate: number
+}
+
 interface Props {
   project: Project
   summary: Summary
@@ -984,6 +993,7 @@ interface Props {
   initialSets?: QuotationSet[]
   totalCombinedBodies?: number
   isUnsavedWarning?: boolean
+  isBayZeroOverride?: boolean
   onClose: () => void
   onSaveClientInfo?: (
     clientInfo: QuotationClientInfo,
@@ -1332,6 +1342,7 @@ export function OfficialQuotationDocument({
   initialSets,
   totalCombinedBodies: propTotalCombinedBodies,
   isUnsavedWarning,
+  isBayZeroOverride,
   onClose,
   onSaveClientInfo,
 }: Props) {
@@ -2377,6 +2388,42 @@ export function OfficialQuotationDocument({
 
   const [sets, setSets] = useState<QuotationSet[]>(defaultSets)
 
+  // Manual Goods Editor Mode: Active for Admin/Owner whenever Bay = 0 (allows fully custom description, unit, qty, rate)
+  const isManualGoodsMode = useMemo(() => {
+    if (!userIsAdmin) return false
+    if (isBayZeroOverride !== undefined) return Boolean(isBayZeroOverride)
+    const rawA3 = project.inputs?.['Total cal!A3'] !== undefined
+      ? Number(project.inputs['Total cal!A3'])
+      : (wb ? wb.num('Total cal', 'A3') : undefined)
+    if (rawA3 === 0) return true
+    if (project.summary?.manual_goods_mode) return true
+    return false
+  }, [userIsAdmin, isBayZeroOverride, project.inputs, project.summary?.manual_goods_mode, wb])
+
+  const [manualGoodsRows, setManualGoodsRows] = useState<ManualGoodsRow[]>(() => {
+    const saved = project.summary?.manual_goods_rows
+    if (Array.isArray(saved) && saved.length > 0) {
+      return saved.map((r: any, idx: number) => ({
+        id: String(r.id || idx + 1),
+        description: String(r.description || ''),
+        sub_description: r.sub_description ? String(r.sub_description) : '',
+        quantity: Number(r.quantity) >= 0 ? Number(r.quantity) : 1,
+        unit: String(r.unit || 'NOS'),
+        rate: Number(r.rate) >= 0 ? Number(r.rate) : 0,
+      }))
+    }
+    return [
+      {
+        id: '1',
+        description: '',
+        sub_description: '',
+        quantity: 1,
+        unit: 'NOS',
+        rate: 0,
+      },
+    ]
+  })
+
   // 3. Dynamic Unit-Wise Line Items (Directly derived from live breakdownResult — reflects all calculator changes & single-system set qty)
   const lineItems = useMemo<QuotationLineItem[]>(() => {
     const q = (!isMultiSystem && sets[0]?.quantity) ? Math.max(1, Number(sets[0].quantity)) : 1
@@ -2544,8 +2591,11 @@ export function OfficialQuotationDocument({
   const canFitOnPage1Naturally = totalCommercialRows <= 4
   const [bodyPlacementManual, setBodyPlacementManual] = useState<boolean>(() => Boolean(project.summary?.body_placement_manual))
 
-  // Multiple systems: Bodies table is hidden by default unless explicitly enabled by user in Edit Pad
+  // Multiple systems or Bay = 0 manual quotes: Bodies table is hidden by default unless explicitly enabled by user
   const [showBodiesTable, setShowBodiesTable] = useState<boolean>(() => {
+    if (isManualGoodsMode && !project.summary?.body_placement_manual) {
+      return false
+    }
     if (isMultiSystem) {
       if (project.summary?.body_placement_manual && project.summary?.show_bodies_table !== undefined) {
         return Boolean(project.summary.show_bodies_table)
@@ -2558,6 +2608,9 @@ export function OfficialQuotationDocument({
     return true
   })
   const [bodyPlacement, setBodyPlacement] = useState<'dedicated' | 'terms' | 'commercial' | 'none'>(() => {
+    if (isManualGoodsMode && !project.summary?.body_placement_manual) {
+      return 'none'
+    }
     if (isMultiSystem) {
       if (project.summary?.body_placement_manual && project.summary?.body_placement) {
         return project.summary.body_placement as any
@@ -2763,8 +2816,23 @@ export function OfficialQuotationDocument({
     }
   }, [])
 
+  const effectiveDiscountPct = useMemo(() => {
+    if (breakdownResult && breakdownResult.discountPct > 0) return breakdownResult.discountPct
+    if (summary && summary.discountPct && summary.discountPct > 0) return summary.discountPct
+    if (project.summary && project.summary.discount_pct && Number(project.summary.discount_pct) > 0) return Number(project.summary.discount_pct)
+    if (project.inputs && project.inputs['__discount_pct'] && Number(project.inputs['__discount_pct']) > 0) return Number(project.inputs['__discount_pct'])
+    return 0
+  }, [breakdownResult, summary, project])
+
   // Calculations
   const subtotal = useMemo(() => {
+    if (isManualGoodsMode) {
+      const rawManual = manualGoodsRows.reduce(
+        (acc, r) => acc + Math.max(0, Number(r.quantity) || 0) * Math.max(0, Number(r.rate) || 0),
+        0,
+      )
+      return rawManual * (1 - (Number(effectiveDiscountPct) || 0) / 100)
+    }
     if (sets.length > 1) {
       return sets.reduce((acc, s) => acc + (Number(s.amount) || 0), 0)
     }
@@ -2779,7 +2847,7 @@ export function OfficialQuotationDocument({
       return summary.beforeGst * q
     }
     return lineItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0)
-  }, [isMultiSystem, summary?.beforeGst, effectiveQuotationMode, sets, lineItems, breakdownResult])
+  }, [isManualGoodsMode, manualGoodsRows, effectiveDiscountPct, isMultiSystem, summary?.beforeGst, effectiveQuotationMode, sets, lineItems, breakdownResult])
 
   const gst18 = useMemo(() => subtotal * 0.18, [subtotal])
   const rawGrandTotal = subtotal + gst18
@@ -2789,14 +2857,6 @@ export function OfficialQuotationDocument({
   const amountInWords = useMemo(() => {
     return `Rupees ${numberToIndianWords(grandTotal)} Only`
   }, [grandTotal])
-
-  const effectiveDiscountPct = useMemo(() => {
-    if (breakdownResult && breakdownResult.discountPct > 0) return breakdownResult.discountPct
-    if (summary && summary.discountPct && summary.discountPct > 0) return summary.discountPct
-    if (project.summary && project.summary.discount_pct && Number(project.summary.discount_pct) > 0) return Number(project.summary.discount_pct)
-    if (project.inputs && project.inputs['__discount_pct'] && Number(project.inputs['__discount_pct']) > 0) return Number(project.inputs['__discount_pct'])
-    return 0
-  }, [breakdownResult, summary, project])
 
   const {
     hasDiscount,
@@ -3383,7 +3443,33 @@ export function OfficialQuotationDocument({
 
       setJustSaved(true)
       try {
-        await onSaveClientInfo(cleanClientInfo, lineItems, bodyItems, sets, {
+        const setsToSave = isManualGoodsMode
+          ? [
+              {
+                id: '1',
+                system_title: 'MANUAL QUOTATION',
+                set_label: 'MANUAL',
+                quantity: 1,
+                unit: manualGoodsRows[0]?.unit || 'NOS',
+                bay: 0,
+                bay_count: 0,
+                rate: Math.round(subtotal),
+                amount: Number(subtotal.toFixed(2)),
+                pre_discount_rate: Math.round(hasDiscount ? totalBeforeDiscount : subtotal),
+                pre_discount_amount: Number((hasDiscount ? totalBeforeDiscount : subtotal).toFixed(2)),
+                items: manualGoodsRows.map((r, idx) => ({
+                  id: String(r.id || idx + 1),
+                  model_name: r.description || `Item ${idx + 1}`,
+                  model_code: r.unit || 'NOS',
+                  dimensions: r.sub_description || '',
+                  unit_qty: Number(r.quantity) || 0,
+                  rate: Number(r.rate) || 0,
+                  amount: Number(((Number(r.quantity) || 0) * (Number(r.rate) || 0)).toFixed(2)),
+                })),
+              },
+            ]
+          : sets
+        await onSaveClientInfo(cleanClientInfo, lineItems, bodyItems, setsToSave, {
           quotation_mode: effectiveQuotationMode,
           body_table_on_page_1: placeBodyOnPage1,
           body_placement: bodyPlacement,
@@ -3395,6 +3481,7 @@ export function OfficialQuotationDocument({
           red_specs: redSpecs,
           proposal_specs: proposalSpecs,
           ...(userIsAdmin ? { extra_amount: extraAmount, __profit_pct: profitPct } : {}),
+          ...(isManualGoodsMode ? { manual_goods_mode: true, manual_goods_rows: manualGoodsRows } : { manual_goods_mode: false }),
           table_scale: tableScale,
           table_density: tableDensity,
           systems_per_page: systemsPerPageSetting,
@@ -3962,7 +4049,28 @@ export function OfficialQuotationDocument({
               {/* Main Items Table */}
               <table className={`pdf-goods-table ${effectiveQuotationMode === 'unit_breakdown' ? 'unit-breakdown-table' : effectiveQuotationMode === 'unit_wise' ? 'unit-wise-table' : 'set-wise-table'}`}>
                 <thead>
-                  {effectiveQuotationMode === 'unit_breakdown' ? (
+                  {isManualGoodsMode ? (
+                    <tr>
+                      <th className="th-sl resizable-th" style={{ width: `${goodsColWidths.sl}px` }}>
+                        Sl<br />No.
+                      </th>
+                      <th className="th-desc resizable-th">
+                        Description of Goods
+                      </th>
+                      <th className="th-qty resizable-th" style={{ width: `${goodsColWidths.qty}px` }}>
+                        Quantity
+                      </th>
+                      <th className="th-set resizable-th" style={{ width: `${goodsColWidths.set}px` }}>
+                        Unit
+                      </th>
+                      <th className="th-rate resizable-th" style={{ width: `${goodsColWidths.rate}px` }}>
+                        Rate
+                      </th>
+                      <th className="th-amount resizable-th" style={{ width: `${goodsColWidths.amount}px` }}>
+                        Amount
+                      </th>
+                    </tr>
+                  ) : effectiveQuotationMode === 'unit_breakdown' ? (
                     <tr>
                       <th className="th-sl" style={{ width: '28px' }}>Sl.</th>
                       <th className="th-desc">Model &amp; Specifications</th>
@@ -4035,7 +4143,46 @@ export function OfficialQuotationDocument({
                   )}
                 </thead>
                 <tbody>
-                  {effectiveQuotationMode === 'unit_breakdown' ? (
+                  {isManualGoodsMode ? (
+                    <>
+                      {manualGoodsRows.map((row, rIdx) => {
+                        const qtyVal = Math.max(0, Number(row.quantity) || 0)
+                        const rateVal = Math.max(0, Number(row.rate) || 0)
+                        const amtVal = qtyVal * rateVal
+                        return (
+                          <tr key={row.id || rIdx} className="item-row">
+                            <td className="td-sl text-center font-bold">{rIdx + 1}</td>
+                            <td className="td-desc text-center">
+                              <strong className="model-title" style={{ whiteSpace: 'pre-wrap' }}>
+                                {row.description || `Item ${rIdx + 1}`}
+                              </strong>
+                              {row.sub_description?.trim() ? (
+                                <div className="model-dims" style={{ whiteSpace: 'pre-wrap' }}>
+                                  {row.sub_description}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="td-qty text-center font-bold" style={{ verticalAlign: 'middle', fontSize: '10.5px' }}>
+                              {qtyVal}
+                            </td>
+                            <td className="td-set text-center font-bold" style={{ verticalAlign: 'middle', fontSize: '10px', textTransform: 'uppercase' }}>
+                              {row.unit || 'NOS'}
+                            </td>
+                            <td className="td-rate text-center font-mono" style={{ textAlign: 'center', verticalAlign: 'middle', fontWeight: 600, fontSize: '10.5px' }}>
+                              {rateVal.toLocaleString('en-IN', {
+                                minimumFractionDigits: rateVal % 1 === 0 ? 0 : 2,
+                                maximumFractionDigits: 2,
+                                useGrouping: false,
+                              })}
+                            </td>
+                            <td className="td-amount text-center font-mono" style={{ textAlign: 'center', verticalAlign: 'middle', fontWeight: 600, fontSize: '10.5px' }}>
+                              {amtVal.toFixed(2)}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </>
+                  ) : effectiveQuotationMode === 'unit_breakdown' ? (
                     <>
                       {breakdownResult.rows.map((r, idx) => (
                         <tr key={r.model_code} className="item-row">
@@ -4405,7 +4552,7 @@ export function OfficialQuotationDocument({
                     <>
                       <tr className="summary-split-row">
                         <td
-                          colSpan={effectiveQuotationMode === 'unit_breakdown' ? 5 : 3}
+                          colSpan={isManualGoodsMode ? 3 : effectiveQuotationMode === 'unit_breakdown' ? 5 : 3}
                           rowSpan={hasDiscount ? 6 : 4}
                           className="td-red-specs"
                           title="Click to edit Description of Goods Specifications"
@@ -4417,13 +4564,13 @@ export function OfficialQuotationDocument({
                             ))}
                           </div>
                         </td>
-                        <td colSpan={effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>TOTAL</td>
+                        <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>TOTAL</td>
                         <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{(hasDiscount ? totalBeforeDiscount : subtotal).toFixed(2)}</td>
                       </tr>
                       {hasDiscount && (
                         <>
                           <tr className="summary-split-row discount-summary-row">
-                            <td colSpan={effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle', color: '#dc2626' }}>
+                            <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle', color: '#dc2626' }}>
                               DISCOUNT ({Number(effectiveDiscountPct.toFixed(2))}%)
                             </td>
                             <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle', color: '#dc2626' }}>
@@ -4431,7 +4578,7 @@ export function OfficialQuotationDocument({
                             </td>
                           </tr>
                           <tr className="summary-split-row after-discount-row">
-                            <td colSpan={effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle', background: '#f8fafc' }}>
+                            <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle', background: '#f8fafc' }}>
                               AFTER DISCOUNT
                             </td>
                             <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle', background: '#f8fafc' }}>
@@ -4441,15 +4588,15 @@ export function OfficialQuotationDocument({
                         </>
                       )}
                       <tr className="summary-split-row">
-                        <td colSpan={effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GST 18%</td>
+                        <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GST 18%</td>
                         <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{gst18.toFixed(2)}</td>
                       </tr>
                       <tr className="summary-split-row">
-                        <td colSpan={effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>ROUND OFF</td>
+                        <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>ROUND OFF</td>
                         <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{Math.abs(Number(roundOff)) > 0.001 ? roundOff : ''}</td>
                       </tr>
                       <tr className="summary-split-row grand-total-row">
-                        <td colSpan={effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label grand text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GRAND TOTAL</td>
+                        <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label grand text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GRAND TOTAL</td>
                         <td className="td-sum-val grand text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{grandTotal.toFixed(2)}</td>
                       </tr>
                     </>
@@ -5722,6 +5869,171 @@ export function OfficialQuotationDocument({
             <div className="sidebar-body">
               {activeSidebarTab === 'options' && (
                 <>
+                  {/* MANUAL GOODS EDITOR (Admin when Bay = 0) */}
+                  {isManualGoodsMode && (
+                    <div className="option-group-card" style={{ borderLeft: '3px solid #2563eb', background: '#f8fafc' }}>
+                      <div className="option-group-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ color: '#1e40af', fontWeight: 700 }}>
+                          ✏️ MANUAL GOODS (BAY = 0)
+                        </span>
+                        <button
+                          type="button"
+                          className="btn primary sm"
+                          style={{ fontSize: '11px', padding: '3px 8px' }}
+                          onClick={() =>
+                            setManualGoodsRows((prev) => [
+                              ...prev,
+                              {
+                                id: String(Date.now() + prev.length),
+                                description: '',
+                                sub_description: '',
+                                quantity: 1,
+                                unit: prev[prev.length - 1]?.unit || 'NOS',
+                                rate: 0,
+                              },
+                            ])
+                          }
+                        >
+                          + Add Row
+                        </button>
+                      </div>
+                      <p className="tiny muted" style={{ margin: '0 0 8px 0', fontSize: '11px', lineHeight: 1.4 }}>
+                        Bay is 0 — enter custom Description of Goods, Quantity, Unit, and Rate manually. Totals &amp; 18% GST update live.
+                      </p>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {manualGoodsRows.map((row, idx) => {
+                          const rowAmt = Math.max(0, Number(row.quantity) || 0) * Math.max(0, Number(row.rate) || 0)
+                          return (
+                            <div
+                              key={row.id || idx}
+                              style={{
+                                background: '#ffffff',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '6px',
+                                padding: '8px',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '6px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#334155' }}>
+                                  Item #{idx + 1}
+                                </span>
+                                {manualGoodsRows.length > 1 && (
+                                  <button
+                                    type="button"
+                                    style={{ background: 'none', border: 'none', color: '#dc2626', cursor: 'pointer', fontSize: '11px', fontWeight: 700 }}
+                                    onClick={() =>
+                                      setManualGoodsRows((prev) => prev.filter((_, i) => i !== idx))
+                                    }
+                                    title="Remove item row"
+                                  >
+                                    ✕ Remove
+                                  </button>
+                                )}
+                              </div>
+
+                              <div>
+                                <label className="tiny muted font-bold">Description of Goods</label>
+                                <textarea
+                                  rows={2}
+                                  className="option-input-field"
+                                  placeholder="e.g. Heavy Duty Storage Rack / Custom Fabrication Work"
+                                  value={row.description}
+                                  onChange={(e) => {
+                                    const val = e.target.value
+                                    setManualGoodsRows((prev) => prev.map((r, i) => (i === idx ? { ...r, description: val } : r)))
+                                  }}
+                                />
+                              </div>
+
+                              <div>
+                                <label className="tiny muted font-bold">Specifications / Size (Optional)</label>
+                                <input
+                                  type="text"
+                                  className="option-input-field"
+                                  placeholder="e.g. Size: 2200H x 1830W x 610D mm"
+                                  value={row.sub_description || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value
+                                    setManualGoodsRows((prev) => prev.map((r, i) => (i === idx ? { ...r, sub_description: val } : r)))
+                                  }}
+                                />
+                              </div>
+
+                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.2fr', gap: '6px' }}>
+                                <div>
+                                  <label className="tiny muted font-bold">Qty</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    className="option-input-field font-mono"
+                                    value={row.quantity}
+                                    onChange={(e) => {
+                                      const val = parseFloat(e.target.value)
+                                      setManualGoodsRows((prev) =>
+                                        prev.map((r, i) => (i === idx ? { ...r, quantity: isNaN(val) ? 0 : Math.max(0, val) } : r)),
+                                      )
+                                    }}
+                                  />
+                                </div>
+                                <div>
+                                  <label className="tiny muted font-bold">Unit</label>
+                                  <input
+                                    type="text"
+                                    list="manual-unit-presets"
+                                    className="option-input-field"
+                                    placeholder="NOS"
+                                    value={row.unit}
+                                    onChange={(e) => {
+                                      const val = e.target.value
+                                      setManualGoodsRows((prev) => prev.map((r, i) => (i === idx ? { ...r, unit: val } : r)))
+                                    }}
+                                  />
+                                </div>
+                                <div>
+                                  <label className="tiny muted font-bold">Rate (₹)</label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    className="option-input-field font-mono"
+                                    value={row.rate}
+                                    onChange={(e) => {
+                                      const val = parseFloat(e.target.value)
+                                      setManualGoodsRows((prev) =>
+                                        prev.map((r, i) => (i === idx ? { ...r, rate: isNaN(val) ? 0 : Math.max(0, val) } : r)),
+                                      )
+                                    }}
+                                  />
+                                </div>
+                              </div>
+
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', paddingTop: '2px', borderTop: '1px dashed #e2e8f0' }}>
+                                <span className="muted">Line Amount:</span>
+                                <strong className="font-mono" style={{ color: '#0f172a' }}>
+                                  ₹{rowAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </strong>
+                              </div>
+                            </div>
+                          )
+                        })}
+                        <datalist id="manual-unit-presets">
+                          <option value="NOS" />
+                          <option value="SET" />
+                          <option value="LOT" />
+                          <option value="KG" />
+                          <option value="RMT" />
+                          <option value="UNIT" />
+                          <option value="SQFT" />
+                        </datalist>
+                      </div>
+                    </div>
+                  )}
+
                   {/* TABLE SIZE, SCALE & DENSITY CONTROLS */}
                   <div className="option-group-card">
                     <div className="option-group-title">
