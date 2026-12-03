@@ -108,6 +108,53 @@ function getStorageKey(orgId?: string): string {
   return orgId ? `${STORAGE_PREFIX}_${orgId}` : STORAGE_PREFIX
 }
 
+const PREFS_STORAGE_PREFIX = 'examcalc_client_prefs'
+
+interface LocalClientPref {
+  default_include_installation?: boolean
+  include_full_proposal?: boolean
+  default_quotation_mode?: 'set_wise' | 'unit_wise'
+}
+
+function getPrefsStorageKey(orgId?: string): string {
+  return orgId ? `${PREFS_STORAGE_PREFIX}_${orgId}` : PREFS_STORAGE_PREFIX
+}
+
+function readLocalClientPrefs(orgId?: string): Record<string, LocalClientPref> {
+  try {
+    const raw = getStoreItem(getPrefsStorageKey(orgId)) || (orgId ? getStoreItem(PREFS_STORAGE_PREFIX) : null)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function recordLocalClientPref(client: Pick<SavedClient, 'id' | 'name' | 'default_include_installation' | 'include_full_proposal' | 'default_quotation_mode'>, orgId?: string): void {
+  const pref: LocalClientPref = {}
+  if (client.default_include_installation !== undefined) {
+    pref.default_include_installation = Boolean(client.default_include_installation)
+  }
+  if (client.include_full_proposal !== undefined) {
+    pref.include_full_proposal = Boolean(client.include_full_proposal)
+  }
+  if (client.default_quotation_mode === 'unit_wise' || client.default_quotation_mode === 'set_wise') {
+    pref.default_quotation_mode = client.default_quotation_mode
+  }
+  if (Object.keys(pref).length === 0) return
+
+  const key = getPrefsStorageKey(orgId)
+  const map = readLocalClientPrefs(orgId)
+  if (client.id) map[`id:${client.id}`] = { ...(map[`id:${client.id}`] || {}), ...pref }
+  const normName = (client.name || '').trim().toLowerCase()
+  if (normName) map[`name:${normName}`] = { ...(map[`name:${normName}`] || {}), ...pref }
+
+  const serialized = JSON.stringify(map)
+  setStoreItem(key, serialized)
+  if (orgId) setStoreItem(PREFS_STORAGE_PREFIX, serialized)
+}
+
 /**
  * Retrieves all saved clients for the given organisation.
  * Automatically purges any legacy hardcoded demo clients.
@@ -253,6 +300,7 @@ export function saveClientToDirectory(
   }
 
   try {
+    recordLocalClientPref(savedItem, orgId)
     const serialized = JSON.stringify(list)
     setStoreItem(key, serialized)
     if (orgId) {
@@ -338,6 +386,9 @@ export async function fetchClientsFromSupabase(token?: string, orgId?: string): 
   if (!activeToken || !orgId) return getSavedClients(orgId)
 
   try {
+    const prevLocalList = getSavedClients(orgId)
+    const prevById = new Map(prevLocalList.map((c) => [c.id, c]))
+    const localPrefs = readLocalClientPrefs(orgId)
     const list = await api.clientList(activeToken, orgId)
     if (Array.isArray(list)) {
       const cleaned = list.filter(
@@ -353,7 +404,29 @@ export async function fetchClientsFromSupabase(token?: string, orgId?: string): 
           c.name?.trim().toLowerCase() !== 'tata projects limited' &&
           c.name?.trim().toLowerCase() !== 'larsen & toubro limited' &&
           c.name?.trim().toLowerCase() !== 'unnamed client'
-      )
+      ).map((c) => {
+        const prev = prevById.get(c.id)
+        const pref = localPrefs[`id:${c.id}`] || localPrefs[`name:${(c.name || '').trim().toLowerCase()}`]
+        return {
+          ...c,
+          default_include_installation:
+            c.default_include_installation !== undefined
+              ? Boolean(c.default_include_installation)
+              : pref?.default_include_installation !== undefined
+              ? Boolean(pref.default_include_installation)
+              : prev?.default_include_installation,
+          include_full_proposal:
+            c.include_full_proposal !== undefined
+              ? Boolean(c.include_full_proposal)
+              : pref?.include_full_proposal !== undefined
+              ? Boolean(pref.include_full_proposal)
+              : prev?.include_full_proposal,
+          default_quotation_mode:
+            c.default_quotation_mode === 'unit_wise' || c.default_quotation_mode === 'set_wise'
+              ? c.default_quotation_mode
+              : (pref?.default_quotation_mode || prev?.default_quotation_mode),
+        }
+      })
       const key = getStorageKey(orgId)
       const serialized = JSON.stringify(cleaned)
       setStoreItem(key, serialized)

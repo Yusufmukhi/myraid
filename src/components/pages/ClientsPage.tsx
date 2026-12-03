@@ -7,6 +7,7 @@ import {
   getSavedClients,
   getVisibleClientsForUser,
   saveClientToDirectory,
+  saveClientToDirectoryAsync,
   SavedClient,
   ClientContactPerson,
   QuotationExtraField,
@@ -316,7 +317,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     }))
   }
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const cleanName = formData.name.trim()
     if (!cleanName) {
       toast('Please enter a Buyer / Company Name.', 'err')
@@ -357,21 +358,37 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
         : editingClient?.shared_with || [],
     }
 
-    if (isCreatingNew) {
-      const saved = saveClientToDirectory(payload, org.id, session.username, org.role)
-      toast(`Client "${saved.name}" created!`)
-      handleCloseModal()
-    } else if (editingClient) {
+    try {
+      if (isCreatingNew) {
+        const saved = await saveClientToDirectoryAsync(payload, org.id, session.username, org.role)
+        toast(`Client "${saved.name}" created!`)
+        handleCloseModal()
+      } else if (editingClient) {
+        const saved = await saveClientToDirectoryAsync(
+          {
+            ...payload,
+            id: editingClient.id,
+          },
+          org.id,
+          session.username,
+          org.role,
+        )
+        toast(`Client "${saved.name}" updated!`)
+        handleCloseModal()
+      }
+    } catch (err: any) {
+      if (/Client already exists/i.test(err?.message || '')) {
+        toast('Client already exists', 'err')
+        return
+      }
+      // Fallback to local save so installation/client defaults never get lost if offline
       const saved = saveClientToDirectory(
-        {
-          ...payload,
-          id: editingClient.id,
-        },
+        isCreatingNew ? payload : { ...payload, id: editingClient?.id },
         org.id,
         session.username,
         org.role,
       )
-      toast(`Client "${saved.name}" updated!`)
+      toast(isCreatingNew ? `Client "${saved.name}" created (local)!` : `Client "${saved.name}" updated (local)!`)
       handleCloseModal()
     }
   }
@@ -724,6 +741,21 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
                         }}
                       >
                         PDF: {client.default_quotation_mode === 'unit_wise' ? 'Individual' : 'System-Wise'}
+                      </span>
+                      <span
+                        title="Default Installation Preference for Quotations"
+                        style={{
+                          fontSize: '10px',
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: '999px',
+                          background: client.default_include_installation !== false ? '#f0f9ff' : '#fef2f2',
+                          color: client.default_include_installation !== false ? '#0369a1' : '#b91c1c',
+                          border: client.default_include_installation !== false ? '1px solid #bae6fd' : '1px solid #fecaca',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        Install: {client.default_include_installation !== false ? 'Yes' : 'No'}
                       </span>
                       {isOwnerOrAdmin && (
                         <span

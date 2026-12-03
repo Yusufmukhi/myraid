@@ -5419,6 +5419,82 @@ async function runAllTests() {
     logResult(84, 'Template C2C Steel/Trolley Rate Editing & Bay=0 Manual Sr. No. Editing', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 85: End-to-End Client Installation Default (Yes/No Auto-Sync Across Create, Fetch, Calculator & PDF)
+  // ============================================================================
+  try {
+    const failures85: string[] = []
+    const { saveClientToDirectory, getSavedClients, fetchClientsFromSupabase } = await import('../src/lib/clientDirectory')
+    const { api: api85, tokenStore } = await import('../src/lib/api')
+
+    const orgId85 = `org_t85_${Date.now()}`
+    const clNo = saveClientToDirectory({ name: 'Test Install No Co', address: 'Pune', default_include_installation: false }, orgId85, 'admin', 'admin')
+    const clYes = saveClientToDirectory({ name: 'Test Install Yes Co', address: 'Mumbai', default_include_installation: true }, orgId85, 'admin', 'admin')
+
+    // Simulate remote DB without migrated default_include_installation column returning undefined for that column
+    const origGetToken = tokenStore.get
+    const origClientList = api85.clientList
+    ;(tokenStore as any).get = () => 'tok_85'
+    ;(api85 as any).clientList = async () => [
+      { id: clNo.id, name: clNo.name, address: 'Pune' },
+      { id: clYes.id, name: clYes.name, address: 'Mumbai' },
+    ]
+    try {
+      const synced85 = await fetchClientsFromSupabase('tok_85', orgId85)
+      const fetchedNo = synced85.find((c) => c.id === clNo.id)
+      const fetchedYes = synced85.find((c) => c.id === clYes.id)
+      if (!fetchedNo || fetchedNo.default_include_installation !== false) {
+        failures85.push(`fetchClientsFromSupabase wiped No default_include_installation: ${JSON.stringify(fetchedNo)}`)
+      }
+      if (!fetchedYes || fetchedYes.default_include_installation !== true) {
+        failures85.push(`fetchClientsFromSupabase wiped Yes default_include_installation: ${JSON.stringify(fetchedYes)}`)
+      }
+      const storedAfter85 = getSavedClients(orgId85)
+      if (storedAfter85.find((c) => c.id === clNo.id)?.default_include_installation !== false) {
+        failures85.push('getSavedClients did not retain default_include_installation: false after Supabase sync')
+      }
+    } finally {
+      ;(tokenStore as any).get = origGetToken
+      ;(api85 as any).clientList = origClientList
+    }
+
+    const clientsSrc85 = fs.readFileSync('src/components/pages/ClientsPage.tsx', 'utf8')
+    const wsSrc85 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const calcSrc85 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const pdfSrc85 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const patchSql85 = fs.readFileSync('supabase/patch_client_installation_default.sql', 'utf8')
+    const schemaSql85 = fs.readFileSync('supabase/schema.sql', 'utf8')
+
+    if (!clientsSrc85.includes('saveClientToDirectoryAsync') || !clientsSrc85.includes('Install:')) {
+      failures85.push('ClientsPage missing async save or Install: Yes/No badge')
+    }
+    if (!wsSrc85.includes('selectedClientObjForNewProj') || !wsSrc85.includes('Auto defaults:')) {
+      failures85.push('Workspace missing selectedClientObjForNewProj snapshot or auto-applied preview')
+    }
+    if (!calcSrc85.includes('resolveProjectIncludeInstallation')) {
+      failures85.push('CalculatorPage missing resolveProjectIncludeInstallation helper')
+    }
+    if (
+      !pdfSrc85.includes('setIncludeInstallation(cl.default_include_installation !== undefined ? Boolean(cl.default_include_installation) : true)') ||
+      !pdfSrc85.includes('setIncludeInstallation(saved.default_include_installation !== undefined ? Boolean(saved.default_include_installation) : true)') ||
+      !pdfSrc85.includes('setIncludeInstallation(defaultIncludeInstallation)')
+    ) {
+      failures85.push('OfficialQuotationDocument missing auto-apply of default_include_installation on client select/create/load')
+    }
+    if (!patchSql85.includes('public.app_users') || !schemaSql85.includes('v_client_inc_inst')) {
+      failures85.push('SQL patch/schema missing app_users fix or project_create client installation inheritance')
+    }
+
+    if (failures85.length === 0) {
+      logResult(85, 'End-to-End Client Installation Default (Yes/No Auto-Sync Across Create, Fetch, Calculator & PDF)', 'PASSED',
+        'Verified local preference preservation across fetchClientsFromSupabase, async save + card badge in ClientsPage, Workspace snapshot + preview, CalculatorPage resolution, OfficialQuotationDocument select/create auto-sync, and SQL app_users/project_create sync.')
+    } else {
+      logResult(85, 'End-to-End Client Installation Default (Yes/No Auto-Sync Across Create, Fetch, Calculator & PDF)', 'FAILED', failures85.join(' | '))
+    }
+  } catch (e) {
+    logResult(85, 'End-to-End Client Installation Default (Yes/No Auto-Sync Across Create, Fetch, Calculator & PDF)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

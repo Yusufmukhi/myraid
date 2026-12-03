@@ -722,11 +722,38 @@ export function CalculatorPage({
     toast('Reminder removed', 'ok')
   }
 
-  const [overrides, setOverrides] = useState<Overrides>(() => sanitizeOverrides(project.inputs ?? {}))
+  const resolveProjectIncludeInstallation = (proj: Project): boolean => {
+    if (proj.inputs?.['__include_installation'] !== undefined && proj.inputs?.['__include_installation'] !== null) {
+      return Number(proj.inputs['__include_installation']) !== 0
+    }
+    if (proj.summary?.include_installation !== undefined) {
+      return Boolean(proj.summary.include_installation)
+    }
+    if (proj.summary?.includeInstallation !== undefined) {
+      return Boolean(proj.summary.includeInstallation)
+    }
+    const cId = proj.summary?.client_id || proj.summary?.client_info?.client_id
+    if (cId) {
+      const matched = getSavedClients(org.id).find((c) => c.id === cId)
+      if (matched && matched.default_include_installation !== undefined) {
+        return Boolean(matched.default_include_installation)
+      }
+    }
+    return true
+  }
+
+  const [overrides, setOverrides] = useState<Overrides>(() => {
+    const baseOv = sanitizeOverrides(project.inputs ?? {})
+    if (baseOv['__include_installation'] === undefined) {
+      baseOv['__include_installation'] = resolveProjectIncludeInstallation(project) ? 1 : 0
+    }
+    return baseOv
+  })
 
   const [formulaOverrides, setFormulaOverrides] = useState<Record<string, string>>(project.formula_overrides ?? {})
 
   const [baseline, setBaseline] = useState(() => {
+    const resolvedIncInst = resolveProjectIncludeInstallation(project)
     const initSystems = (project.summary?.quotation_mode === 'unit_wise')
       ? [
           {
@@ -736,7 +763,7 @@ export function CalculatorPage({
             unit: 'SET',
             overrides: cleanOverrides(wb, sanitizeOverrides(project.inputs ?? {})),
             formulaOverrides: project.formula_overrides ?? {},
-            includeInstallation: project.inputs?.['__include_installation'] !== 0,
+            includeInstallation: resolvedIncInst,
             extraAmount: Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
           },
         ]
@@ -745,7 +772,7 @@ export function CalculatorPage({
           ...s,
           overrides: cleanOverrides(wb, sanitizeOverrides(s.overrides || {})),
           formulaOverrides: s.formulaOverrides || {},
-          includeInstallation: s.includeInstallation ?? (project.inputs?.['__include_installation'] !== 0),
+          includeInstallation: s.includeInstallation ?? resolvedIncInst,
           extraAmount: Number(s.extraAmount ?? (idx === 0 ? (project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0) : 0)),
         }))
       : [
@@ -756,7 +783,7 @@ export function CalculatorPage({
             unit: 'SET',
             overrides: cleanOverrides(wb, sanitizeOverrides(project.inputs ?? {})),
             formulaOverrides: project.formula_overrides ?? {},
-            includeInstallation: project.inputs?.['__include_installation'] !== 0,
+            includeInstallation: resolvedIncInst,
             extraAmount: Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
           },
         ]
@@ -770,7 +797,7 @@ export function CalculatorPage({
       cleanOverrides(wb, sanitizeOverrides(project.inputs ?? {})),
       project.formula_overrides ?? {},
       Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
-      project.inputs?.['__include_installation'] !== 0,
+      resolvedIncInst,
       wb,
     )
   })
@@ -1063,9 +1090,7 @@ export function CalculatorPage({
 
   const includeInstallation = overrides['__include_installation'] !== undefined
     ? Boolean(Number(overrides['__include_installation']))
-    : (project.summary?.include_installation !== undefined
-      ? Boolean(project.summary.include_installation)
-      : (project.inputs?.['__include_installation'] !== undefined ? Boolean(Number(project.inputs['__include_installation'])) : true))
+    : resolveProjectIncludeInstallation(project)
 
 
 
@@ -1083,6 +1108,7 @@ export function CalculatorPage({
 
   // Multi-System Matrices: each system (SYSTEM A, SYSTEM B...) has its own independent matrix, dimensions & inputs
   const [systems, setSystems] = useState<any[]>(() => {
+    const resolvedIncInst = resolveProjectIncludeInstallation(project)
     if (project.summary?.quotation_mode === 'unit_wise') {
       return [
         {
@@ -1092,7 +1118,7 @@ export function CalculatorPage({
           unit: 'SET',
           overrides: project.inputs || {},
           formulaOverrides: project.formula_overrides || {},
-          includeInstallation: project.inputs?.['__include_installation'] !== 0,
+          includeInstallation: resolvedIncInst,
           extraAmount: Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
         },
       ]
@@ -1102,7 +1128,7 @@ export function CalculatorPage({
         ...s,
         quantity: (!s.quantity || Number(s.quantity) < 1) ? 1 : Number(s.quantity),
         extraAmount: Number(s.extraAmount ?? (idx === 0 ? (project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0) : 0)),
-        includeInstallation: s.includeInstallation ?? (project.summary?.include_installation !== undefined ? Boolean(project.summary.include_installation) : (project.inputs?.['__include_installation'] !== 0)),
+        includeInstallation: s.includeInstallation ?? resolvedIncInst,
       }))
     }
     return [
@@ -1113,7 +1139,7 @@ export function CalculatorPage({
         unit: 'SET',
         overrides: project.inputs || {},
         formulaOverrides: project.formula_overrides || {},
-        includeInstallation: project.inputs?.['__include_installation'] !== 0,
+        includeInstallation: resolvedIncInst,
         extraAmount: Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
       },
     ]

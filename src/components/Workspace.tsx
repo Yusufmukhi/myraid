@@ -185,6 +185,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const [availableTemplates, setAvailableTemplates] = useState<Template[]>([])
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('')
   const [selectedClientForNewProj, setSelectedClientForNewProj] = useState<string>('')
+  const [selectedClientObjForNewProj, setSelectedClientObjForNewProj] = useState<SavedClient | null>(null)
   const [clientSearchTermForNewProj, setClientSearchTermForNewProj] = useState<string>('')
   const [clientDropdownOpen, setClientDropdownOpen] = useState(false)
   const [showAllClients, setShowAllClients] = useState(false)
@@ -276,6 +277,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     setNewProjectName('QTN NO ')
     setSelectedTemplateId('')
     setSelectedClientForNewProj('')
+    setSelectedClientObjForNewProj(null)
     setClientSearchTermForNewProj('')
     setClientDropdownOpen(false)
     setShowAllClients(false)
@@ -482,9 +484,25 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         'Total cal!G20': 0,
       }
       const cleanedSearchTerm = cleanCopiedText(clientSearchTermForNewProj)
-      const cl =
-        (selectedClientForNewProj ? savedClients.find((c) => c.id === selectedClientForNewProj) : undefined) ||
-        (cleanedSearchTerm ? savedClients.find((c) => fuzzyTextMatch(c.name, cleanedSearchTerm)) : undefined)
+      const freshSavedClients = getSavedClients(org.id)
+      const clientPool = freshSavedClients.length > 0 ? freshSavedClients : savedClients
+      const foundFromPool =
+        (selectedClientForNewProj ? clientPool.find((c) => c.id === selectedClientForNewProj) : undefined) ||
+        (cleanedSearchTerm ? clientPool.find((c) => fuzzyTextMatch(c.name, cleanedSearchTerm)) : undefined)
+      const cl: SavedClient | undefined = foundFromPool
+        ? {
+            ...(selectedClientObjForNewProj && selectedClientObjForNewProj.id === foundFromPool.id ? selectedClientObjForNewProj : {}),
+            ...foundFromPool,
+            default_include_installation:
+              foundFromPool.default_include_installation !== undefined
+                ? foundFromPool.default_include_installation
+                : selectedClientObjForNewProj && selectedClientObjForNewProj.id === foundFromPool.id
+                ? selectedClientObjForNewProj.default_include_installation
+                : undefined,
+          }
+        : (selectedClientObjForNewProj && (!selectedClientForNewProj || selectedClientObjForNewProj.id === selectedClientForNewProj)
+          ? selectedClientObjForNewProj
+          : undefined)
       if (cl) {
         const clientMargin = cl.profit_margin_pct !== undefined ? cl.profit_margin_pct : 25
         const includeInstDefault = cl.default_include_installation !== undefined ? Boolean(cl.default_include_installation) : true
@@ -495,8 +513,10 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           include_full_proposal: cl.include_full_proposal !== undefined ? Boolean(cl.include_full_proposal) : false,
           quotation_mode: cl.default_quotation_mode === 'unit_wise' ? 'unit_wise' : 'set_wise',
           include_installation: includeInstDefault,
+          includeInstallation: includeInstDefault,
           ...(inheritedSharedWith.length > 0 ? { shared_with: inheritedSharedWith } : {}),
           client_info: {
+            client_id: cl.id,
             buyer_name: cl.name,
             buyer_address: cl.address,
             buyer_gst: cl.gst || '',
@@ -558,6 +578,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setNewProjectName('QTN NO ')
       setSelectedTemplateId('')
       setSelectedClientForNewProj('')
+      setSelectedClientObjForNewProj(null)
       const fullProj = await api.projectGet(session.token, res.id)
       await loadProjects(res.id)
       setCurrentProject(fullProj)
@@ -572,6 +593,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const handleSelectClient = useCallback((c: SavedClient | null) => {
     if (!c) {
       setSelectedClientForNewProj('')
+      setSelectedClientObjForNewProj(null)
       setClientSearchTermForNewProj('')
       setClientDropdownOpen(false)
       setShowAllClients(false)
@@ -579,6 +601,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       return
     }
     setSelectedClientForNewProj(c.id)
+    setSelectedClientObjForNewProj(c)
     setClientSearchTermForNewProj(c.name)
     setClientDropdownOpen(false)
     setShowAllClients(false)
@@ -1551,6 +1574,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               org={org}
               onCreateQuotationWithClient={(client) => {
                 setSelectedClientForNewProj(client.id)
+                setSelectedClientObjForNewProj(client)
                 setClientSearchTermForNewProj(client.name)
                 setClientDropdownOpen(false)
                 setNewProjectName('QTN NO ')
@@ -1567,6 +1591,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               onOpenProject={handleOpenProject}
               onCreateQuotationWithClient={(client) => {
                 setSelectedClientForNewProj(client.id)
+                setSelectedClientObjForNewProj(client)
                 setClientSearchTermForNewProj(client.name)
                 setClientDropdownOpen(false)
                 setNewProjectName('QTN NO ')
@@ -1813,6 +1838,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                         ? savedClients.find((c) => fuzzyTextMatch(c.name, cleaned))
                         : undefined
                       setSelectedClientForNewProj(matched ? matched.id : '')
+                      setSelectedClientObjForNewProj(matched || null)
                     }}
                     style={{
                       width: '100%',
@@ -1969,6 +1995,41 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                     </div>
                   </>
                 )}
+                {(() => {
+                  const previewClient = selectedClientObjForNewProj || (selectedClientForNewProj ? savedClients.find((c) => c.id === selectedClientForNewProj) : undefined)
+                  if (!previewClient) return null
+                  const instYes = previewClient.default_include_installation !== false
+                  return (
+                    <div
+                      style={{
+                        marginTop: '6px',
+                        fontSize: '11px',
+                        color: '#475569',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span>Auto defaults:</span>
+                      <span
+                        style={{
+                          padding: '1px 7px',
+                          borderRadius: '999px',
+                          fontWeight: 700,
+                          background: instYes ? '#f0f9ff' : '#fef2f2',
+                          color: instYes ? '#0369a1' : '#b91c1c',
+                          border: instYes ? '1px solid #bae6fd' : '1px solid #fecaca',
+                        }}
+                      >
+                        Installation: {instYes ? 'Yes' : 'No'}
+                      </span>
+                      <span style={{ color: '#64748b' }}>
+                        PDF: {previewClient.default_quotation_mode === 'unit_wise' ? 'Individual' : 'System-Wise'}
+                      </span>
+                    </div>
+                  )
+                })()}
               </div>
             </div>
             <div className="dialog-actions mt-4">

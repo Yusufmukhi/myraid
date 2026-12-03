@@ -1630,6 +1630,7 @@ export function OfficialQuotationDocument({
       setProfitPct(cl.profit_margin_pct)
     }
 
+    setIncludeInstallation(cl.default_include_installation !== undefined ? Boolean(cl.default_include_installation) : true)
     setIncludeFullProposal(cl.include_full_proposal !== undefined ? Boolean(cl.include_full_proposal) : false)
     if (cl.default_quotation_mode === 'unit_wise' || cl.default_quotation_mode === 'set_wise') {
       setQuotationMode((prev) => (userIsAdmin && prev === 'unit_breakdown' ? prev : cl.default_quotation_mode!))
@@ -1711,6 +1712,7 @@ export function OfficialQuotationDocument({
     kind_att: string
     contact: string
     email: string
+    default_include_installation: boolean
   }>({
     name: '',
     address: '',
@@ -1718,6 +1720,7 @@ export function OfficialQuotationDocument({
     kind_att: '',
     contact: '',
     email: '',
+    default_include_installation: true,
   })
 
   // Available contact persons for quick selection by Name dropdown
@@ -1821,6 +1824,7 @@ export function OfficialQuotationDocument({
           extra_fields: existingClient?.extra_fields || [],
           include_full_proposal: includeFullProposal,
           default_quotation_mode: existingClient?.default_quotation_mode,
+          default_include_installation: includeInstallation,
         },
         effectiveOrgId,
         username || 'staff',
@@ -1859,6 +1863,7 @@ export function OfficialQuotationDocument({
           extra_fields: existingDirClient?.extra_fields || [],
           include_full_proposal: includeFullProposal,
           default_quotation_mode: existingDirClient?.default_quotation_mode,
+          default_include_installation: includeInstallation,
         },
         effectiveOrgId,
         username || 'staff',
@@ -1918,6 +1923,7 @@ export function OfficialQuotationDocument({
         {
           id: targetId,
           ...newClientData,
+          default_include_installation: Boolean(newClientData.default_include_installation),
           contacts: initialContactList,
           include_full_proposal: includeFullProposal,
         },
@@ -1944,6 +1950,7 @@ export function OfficialQuotationDocument({
       }))
 
       setSelectedClientId(saved.id)
+      setIncludeInstallation(saved.default_include_installation !== undefined ? Boolean(saved.default_include_installation) : true)
       setSavedClients(getSavedClients(effectiveOrgId))
       setShowAddClientModal(false)
       setNewClientData({
@@ -1953,6 +1960,7 @@ export function OfficialQuotationDocument({
         kind_att: '',
         contact: '',
         email: '',
+        default_include_installation: true,
       })
 
       toast(targetId ? `Existing client "${saved.name}" updated and applied!` : `New client "${saved.name}" saved to directory and applied!`)
@@ -1985,21 +1993,31 @@ export function OfficialQuotationDocument({
     }
   }, [defaultProfitPct])
 
-  // Installation Included / Excluded state (defaults to calculator settings)
+  // Installation Included / Excluded state (defaults to project or linked client preference)
   const defaultIncludeInstallation = useMemo(() => {
     if (project.summary?.include_installation !== undefined) {
       return Boolean(project.summary.include_installation)
     }
-    if (project.inputs?.['__include_installation'] !== undefined) {
+    if (project.inputs?.['__include_installation'] !== undefined && project.inputs?.['__include_installation'] !== null) {
       return Boolean(Number(project.inputs['__include_installation']))
     }
     if (summary.includeInstallation !== undefined) {
       return Boolean(summary.includeInstallation)
     }
+    const matchingClient = selectedClientId
+      ? savedClients.find((c) => c.id === selectedClientId)
+      : undefined
+    if (matchingClient && matchingClient.default_include_installation !== undefined) {
+      return Boolean(matchingClient.default_include_installation)
+    }
     return (summary.installation ?? 0) > 0
-  }, [project, summary])
+  }, [project, summary, selectedClientId, savedClients])
 
   const [includeInstallation, setIncludeInstallation] = useState<boolean>(defaultIncludeInstallation)
+
+  useEffect(() => {
+    setIncludeInstallation(defaultIncludeInstallation)
+  }, [project.id, defaultIncludeInstallation])
 
   // Check if transportation is 0 in calculator
   const currentTransportVal = (summary?.transport !== undefined && !isNaN(Number(summary.transport)))
@@ -9099,6 +9117,43 @@ export function OfficialQuotationDocument({
                     value={newClientData.contact}
                     onChange={(e) => setNewClientData({ ...newClientData, contact: e.target.value })}
                   />
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '4px' }}>
+                <span className="tiny font-bold muted">Installation</span>
+                <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: '2px', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
+                  <button
+                    type="button"
+                    onClick={() => setNewClientData({ ...newClientData, default_include_installation: true })}
+                    style={{
+                      padding: '4px 12px',
+                      borderRadius: '4px',
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      background: newClientData.default_include_installation ? '#0f172a' : 'transparent',
+                      color: newClientData.default_include_installation ? '#ffffff' : '#475569',
+                    }}
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewClientData({ ...newClientData, default_include_installation: false })}
+                    style={{
+                      padding: '4px 12px',
+                      borderRadius: '4px',
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      background: !newClientData.default_include_installation ? '#0f172a' : 'transparent',
+                      color: !newClientData.default_include_installation ? '#ffffff' : '#475569',
+                    }}
+                  >
+                    No
+                  </button>
                 </div>
               </div>
             </div>
