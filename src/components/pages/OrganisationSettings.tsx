@@ -6,7 +6,7 @@ import { deleteTemplate, publishTemplate, rollbackTemplateToVersion, updateTempl
 import { Overrides, SheetData, Workbook } from '../../lib/engine'
 import { inr, timeAgo } from '../../lib/format'
 import { INPUT_GROUPS } from '../../lib/inputs'
-import { filterCutToCutOverrides, summarize, Summary } from '../../lib/model'
+import { extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, filterCutToCutOverrides, filterCutToCutTemplateDefaults, summarize, Summary } from '../../lib/model'
 import { Icon, NumField, Spinner, useUI } from '../ui'
 import { CalculationDetails } from './CalculationDetails'
 
@@ -59,14 +59,19 @@ function getTemplateBaseline(tpl?: Template | null): 'actual' | 'c2c' {
 function readTemplateRates(tpl?: Template | null) {
   const def: any = tpl?.definition || {}
   const inputs = def.default_inputs || {}
+  const c2cInputs = def.c2c_default_inputs || {}
   const isC2C = getTemplateBaseline(tpl) === 'c2c'
   const steel = Number(inputs['Total cal!H3'] ?? def.rates?.steel ?? (isC2C ? 79 : 90))
   const trolley = Number(inputs['Total cal!M3'] ?? def.rates?.trolleySteel ?? (isC2C ? 69 : 90))
   const labour = Number(inputs['Total cal!B49'] ?? def.rates?.bodyLabour ?? 250)
+  const c2cSteel = Number(c2cInputs['Total cal!H3'] ?? def.rates?.c2cSteel ?? 79)
+  const c2cTrolley = Number(c2cInputs['Total cal!M3'] ?? def.rates?.c2cTrolleySteel ?? 69)
   return {
     steel: isNaN(steel) ? (isC2C ? 79 : 90) : steel,
     trolley: isNaN(trolley) ? (isC2C ? 69 : 90) : trolley,
     labour: isNaN(labour) ? 250 : labour,
+    c2cSteel: isNaN(c2cSteel) ? 79 : c2cSteel,
+    c2cTrolley: isNaN(c2cTrolley) ? 69 : c2cTrolley,
   }
 }
 
@@ -114,6 +119,40 @@ export function computeTemplateDiff(baseTpl?: Template | null, targetTpl?: Templ
     }
   }
 
+  const baseC2CInputs = cleanTemplateDefaultInputs(extractC2CTemplateDefaults(baseTpl?.definition))
+  const targetC2CInputs = cleanTemplateDefaultInputs(extractC2CTemplateDefaults(targetTpl?.definition))
+  const allC2CKeys = Array.from(new Set([...Object.keys(baseC2CInputs), ...Object.keys(targetC2CInputs)]))
+  for (const k of allC2CKeys) {
+    const vFrom = baseC2CInputs[k]
+    const vTo = targetC2CInputs[k]
+    if (vFrom !== vTo) {
+      diffs.push({
+        key: `c2c:${k}`,
+        label: `C2C · ${INPUT_LABEL_MAP[k] || k}`,
+        fromVal: vFrom !== undefined && vFrom !== null ? vFrom : '(Default C2C)',
+        toVal: vTo !== undefined && vTo !== null ? vTo : '(Default C2C)',
+        type: 'input',
+      })
+    }
+  }
+
+  const baseC2CFormulas = baseTpl?.definition?.c2c_formula_overrides || {}
+  const targetC2CFormulas = targetTpl?.definition?.c2c_formula_overrides || {}
+  const allC2CFKeys = Array.from(new Set([...Object.keys(baseC2CFormulas), ...Object.keys(targetC2CFormulas)]))
+  for (const k of allC2CFKeys) {
+    const fFrom = baseC2CFormulas[k]
+    const fTo = targetC2CFormulas[k]
+    if (fFrom !== fTo) {
+      diffs.push({
+        key: `c2c-f:${k}`,
+        label: `C2C Formula · ${k}`,
+        fromVal: fFrom || '(Default Formula)',
+        toVal: fTo || '(Default Formula)',
+        type: 'formula',
+      })
+    }
+  }
+
   const baseType = getTemplateBaseline(baseTpl)
   const targetType = getTemplateBaseline(targetTpl)
   if (baseTpl && baseType !== targetType) {
@@ -144,6 +183,8 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
   const [draftDesc, setDraftDesc] = useState('')
   const [draftOverrides, setDraftOverrides] = useState<Overrides>({})
   const [draftFormulaOverrides, setDraftFormulaOverrides] = useState<Record<string, string>>({})
+  const [draftC2COverrides, setDraftC2COverrides] = useState<Overrides>({})
+  const [draftC2CFormulaOverrides, setDraftC2CFormulaOverrides] = useState<Record<string, string>>({})
   const [editingTemplate, setEditingTemplate] = useState<Template | null>(null)
 
   // Diff modal state
@@ -220,12 +261,19 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     const tpl = baseTemplate || currentDefaultTemplate
     const initialInputs = cleanTemplateDefaultInputs(tpl?.definition?.default_inputs)
     const initialFormulas = { ...(tpl?.definition?.formula_overrides || {}) }
+    const initialC2CInputs = cleanTemplateDefaultInputs(extractC2CTemplateDefaults(tpl?.definition))
+    const initialC2CFormulas = extractC2CTemplateFormulaOverrides(tpl?.definition)
 
     if (tpl) {
       const rates = readTemplateRates(tpl)
       if (initialInputs['Total cal!H3'] === undefined) initialInputs['Total cal!H3'] = rates.steel
       if (initialInputs['Total cal!M3'] === undefined) initialInputs['Total cal!M3'] = rates.trolley
       if (initialInputs['Total cal!B49'] === undefined) initialInputs['Total cal!B49'] = rates.labour
+      if (initialC2CInputs['Total cal!H3'] === undefined) initialC2CInputs['Total cal!H3'] = rates.c2cSteel
+      if (initialC2CInputs['Total cal!M3'] === undefined) initialC2CInputs['Total cal!M3'] = rates.c2cTrolley
+    } else {
+      if (initialC2CInputs['Total cal!H3'] === undefined) initialC2CInputs['Total cal!H3'] = 79
+      if (initialC2CInputs['Total cal!M3'] === undefined) initialC2CInputs['Total cal!M3'] = 69
     }
 
     setEditingTemplate(createNewMode ? null : (tpl || null))
@@ -241,14 +289,16 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
 
     setDraftOverrides(initialInputs)
     setDraftFormulaOverrides(initialFormulas)
+    setDraftC2COverrides(initialC2CInputs)
+    setDraftC2CFormulaOverrides(initialC2CFormulas)
 
     draftActualWb.setTemplateDefaults({})
     draftActualWb.setFormulaOverrides(initialFormulas)
     draftActualWb.setOverrides(initialInputs)
 
-    draftC2CWb.setTemplateDefaults({})
-    draftC2CWb.setFormulaOverrides(initialFormulas)
-    draftC2CWb.setOverrides(filterCutToCutOverrides(initialInputs))
+    draftC2CWb.setTemplateDefaults(filterCutToCutTemplateDefaults(initialInputs, initialC2CInputs))
+    draftC2CWb.setFormulaOverrides({ ...initialFormulas, ...initialC2CFormulas })
+    draftC2CWb.setOverrides(filterCutToCutOverrides(initialInputs, initialC2CInputs))
 
     setStudioTab('forms')
     setEditorMode(true)
@@ -272,6 +322,24 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     })
   }
 
+  const handleDraftSetC2CInput = (key: string, value: number | null | undefined) => {
+    setDraftC2COverrides((prev) => {
+      const next = { ...prev }
+      if (value === undefined || value === null) delete next[key]
+      else next[key] = value
+      return next
+    })
+  }
+
+  const handleDraftSetC2CFormulaOverride = (key: string, formula: string | undefined) => {
+    setDraftC2CFormulaOverrides((prev) => {
+      const next = { ...prev }
+      if (!formula || formula.trim() === '') delete next[key]
+      else next[key] = formula
+      return next
+    })
+  }
+
   const draftSummary: Summary = useMemo(() => {
     draftActualWb.setTemplateDefaults({})
     draftActualWb.setFormulaOverrides(draftFormulaOverrides)
@@ -280,16 +348,20 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
   }, [draftOverrides, draftFormulaOverrides, draftActualWb, worksheetsReady])
 
   const draftC2CSummary: Summary = useMemo(() => {
-    draftC2CWb.setTemplateDefaults({})
-    draftC2CWb.setFormulaOverrides(draftFormulaOverrides)
-    draftC2CWb.setOverrides(filterCutToCutOverrides(draftOverrides))
+    draftC2CWb.setTemplateDefaults(filterCutToCutTemplateDefaults(draftOverrides, draftC2COverrides))
+    draftC2CWb.setFormulaOverrides({ ...draftFormulaOverrides, ...draftC2CFormulaOverrides })
+    draftC2CWb.setOverrides(filterCutToCutOverrides(draftOverrides, draftC2COverrides))
     return summarize(draftC2CWb)
-  }, [draftOverrides, draftFormulaOverrides, draftC2CWb, worksheetsReady])
+  }, [draftOverrides, draftFormulaOverrides, draftC2COverrides, draftC2CFormulaOverrides, draftC2CWb, worksheetsReady])
 
   const buildStudioDefinition = (targetVer: number, nm: string) => {
     draftActualWb.setTemplateDefaults({})
     draftActualWb.setFormulaOverrides(draftFormulaOverrides)
     draftActualWb.setOverrides(draftOverrides)
+
+    draftC2CWb.setTemplateDefaults(filterCutToCutTemplateDefaults(draftOverrides, draftC2COverrides))
+    draftC2CWb.setFormulaOverrides({ ...draftFormulaOverrides, ...draftC2CFormulaOverrides })
+    draftC2CWb.setOverrides(filterCutToCutOverrides(draftOverrides, draftC2COverrides))
 
     const steelRate = Number(
       draftOverrides['Total cal!H3'] ?? (draftActualWb.num('Total cal', 'H3') || 90),
@@ -300,11 +372,21 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     const bodyLabourRate = Number(
       draftOverrides['Total cal!B49'] ?? (draftActualWb.num('Total cal', 'B49') || 250),
     )
+    const c2cSteelRate = Number(
+      draftC2COverrides['Total cal!H3'] ?? 79,
+    )
+    const c2cTrolleyRate = Number(
+      draftC2COverrides['Total cal!M3'] ?? 69,
+    )
 
     const cleanedInputs = cleanTemplateDefaultInputs(draftOverrides)
     cleanedInputs['Total cal!H3'] = steelRate
     cleanedInputs['Total cal!M3'] = trolleyRate
     cleanedInputs['Total cal!B49'] = bodyLabourRate
+
+    const cleanedC2CInputs = cleanTemplateDefaultInputs(draftC2COverrides)
+    cleanedC2CInputs['Total cal!H3'] = c2cSteelRate
+    cleanedC2CInputs['Total cal!M3'] = c2cTrolleyRate
 
     return {
       definition: {
@@ -316,11 +398,15 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
           steel: steelRate,
           trolleySteel: trolleyRate,
           bodyLabour: bodyLabourRate,
+          c2cSteel: c2cSteelRate,
+          c2cTrolleySteel: c2cTrolleyRate,
         },
         default_inputs: cleanedInputs,
         formula_overrides: { ...draftFormulaOverrides },
+        c2c_default_inputs: cleanedC2CInputs,
+        c2c_formula_overrides: { ...draftC2CFormulaOverrides },
       },
-      rates: { steelRate, trolleyRate, bodyLabourRate },
+      rates: { steelRate, trolleyRate, bodyLabourRate, c2cSteelRate, c2cTrolleyRate },
     }
   }
 
@@ -458,6 +544,8 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
         baseline: 'actual',
         default_inputs: cleanTemplateDefaultInputs(draftOverrides) as any,
         formula_overrides: draftFormulaOverrides,
+        c2c_default_inputs: cleanTemplateDefaultInputs(draftC2COverrides) as any,
+        c2c_formula_overrides: draftC2CFormulaOverrides,
       },
       created_by: null,
       published_by: null,
@@ -475,6 +563,8 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     draftDesc,
     draftOverrides,
     draftFormulaOverrides,
+    draftC2COverrides,
+    draftC2CFormulaOverrides,
   ])
 
   const getPreviousTemplate = (t: Template): Template | undefined => {
@@ -658,6 +748,45 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
                   </div>
                 </div>
               ))}
+              {/* Editable Cut-to-Cut (C2C) Rates Card */}
+              <div className="card" style={{ borderLeft: '3px solid #7c3aed' }}>
+                <div className="card-head">
+                  <h3>Cut-to-Cut (C2C) Rates</h3>
+                  <span className="muted tiny">Internal C2C cost baseline (isolated from Actual rates)</span>
+                </div>
+                <div className="card-body">
+                  <div className="field">
+                    <label title="C2C Total cal!H3">
+                      C2C Steel Rate <span className="unit">₹/kg</span>
+                    </label>
+                    <NumField
+                      value={
+                        draftC2COverrides['Total cal!H3'] !== undefined && draftC2COverrides['Total cal!H3'] !== null
+                          ? Number(draftC2COverrides['Total cal!H3'])
+                          : 79
+                      }
+                      step={1}
+                      min={0}
+                      onChange={(v) => handleDraftSetC2CInput('Total cal!H3', v)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label title="C2C Total cal!M3">
+                      C2C Trolley Steel Rate <span className="unit">₹/kg</span>
+                    </label>
+                    <NumField
+                      value={
+                        draftC2COverrides['Total cal!M3'] !== undefined && draftC2COverrides['Total cal!M3'] !== null
+                          ? Number(draftC2COverrides['Total cal!M3'])
+                          : 69
+                      }
+                      step={1}
+                      min={0}
+                      onChange={(v) => handleDraftSetC2CInput('Total cal!M3', v)}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -667,13 +796,15 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
               c2cWb={draftC2CWb}
               overrides={draftOverrides}
               formulaOverrides={draftFormulaOverrides}
-              c2cOverrides={filterCutToCutOverrides(draftOverrides)}
-              c2cFormulaOverrides={draftFormulaOverrides}
+              c2cOverrides={filterCutToCutOverrides(draftOverrides, draftC2COverrides)}
+              c2cFormulaOverrides={{ ...draftFormulaOverrides, ...draftC2CFormulaOverrides }}
               setInput={(k, v, targetWb) => {
-                if (targetWb !== 'c2c') handleDraftSetInput(k, v)
+                if (targetWb === 'c2c') handleDraftSetC2CInput(k, v)
+                else handleDraftSetInput(k, v)
               }}
               setFormulaOverride={(k, f, targetWb) => {
-                if (targetWb !== 'c2c') handleDraftSetFormulaOverride(k, f)
+                if (targetWb === 'c2c') handleDraftSetC2CFormulaOverride(k, f)
+                else handleDraftSetFormulaOverride(k, f)
               }}
               isAdminOrOwner={true}
               session={session}
@@ -814,7 +945,7 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
         </div>
 
         <div className="tpl-active-foot tiny muted">
-          Past quotations keep their original template snapshot. Internal Cut-to-Cut costing stays locked at ₹79/kg steel and ₹69/kg trolley.
+          Past quotations keep their original template snapshot. Internal Cut-to-Cut costing uses ₹{activeRates.c2cSteel}/kg steel and ₹{activeRates.c2cTrolley}/kg trolley.
         </div>
       </div>
 
@@ -885,6 +1016,7 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
                         <div className="tpl-rate-chips">
                           <span className="tpl-rate-chip mono">Steel ₹{rates.steel}</span>
                           <span className="tpl-rate-chip mono">Trolley ₹{rates.trolley}</span>
+                          <span className="tpl-rate-chip mono">C2C ₹{rates.c2cSteel}/{rates.c2cTrolley}</span>
                           <span className="tpl-rate-chip mono">Labour ₹{rates.labour}</span>
                           {extraRules > 0 && (
                             <span className="tpl-rate-chip accent">+{extraRules} custom</span>

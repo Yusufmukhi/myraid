@@ -378,7 +378,48 @@ const C2C_PHYSICAL_CELLS = new Set([
   '__extra_amount', '__include_installation',
 ])
 
-export function filterCutToCutOverrides(overrides: Record<string, any>): Record<string, any> {
+/** Extracts Cut-to-Cut template default inputs (e.g. C2C steel/trolley rates) from a template definition or snapshot. */
+export function extractC2CTemplateDefaults(snapshotOrDef: any): Record<string, number | null> {
+  if (!snapshotOrDef) return {}
+  const def = snapshotOrDef.definition || snapshotOrDef
+  const out: Record<string, number | null> = {}
+
+  if (def.c2c_default_inputs && typeof def.c2c_default_inputs === 'object') {
+    for (const [k, v] of Object.entries(def.c2c_default_inputs)) {
+      if (v === null || v === undefined) continue
+      const num = Number(v)
+      if (!isNaN(num)) out[k] = num
+    }
+  }
+  if (def.rates && typeof def.rates === 'object') {
+    if (def.rates.c2cSteel !== undefined && def.rates.c2cSteel !== null) {
+      const s = Number(def.rates.c2cSteel)
+      if (!isNaN(s) && out['Total cal!H3'] === undefined) out['Total cal!H3'] = s
+    }
+    if (def.rates.c2cTrolleySteel !== undefined && def.rates.c2cTrolleySteel !== null) {
+      const t = Number(def.rates.c2cTrolleySteel)
+      if (!isNaN(t) && out['Total cal!M3'] === undefined) out['Total cal!M3'] = t
+    }
+  }
+  return out
+}
+
+/** Extracts Cut-to-Cut template formula overrides from a template definition or snapshot. */
+export function extractC2CTemplateFormulaOverrides(snapshotOrDef: any): Record<string, string> {
+  if (!snapshotOrDef) return {}
+  const def = snapshotOrDef.definition || snapshotOrDef
+  if (!def?.c2c_formula_overrides || typeof def.c2c_formula_overrides !== 'object') return {}
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(def.c2c_formula_overrides)) {
+    if (typeof v === 'string' && v.trim()) out[k] = v
+  }
+  return out
+}
+
+export function filterCutToCutOverrides(
+  overrides: Record<string, any>,
+  customC2cDefaults?: Record<string, number | null>,
+): Record<string, any> {
   const c2cOv: Record<string, any> = {}
 
   for (const [k, v] of Object.entries(overrides)) {
@@ -388,21 +429,33 @@ export function filterCutToCutOverrides(overrides: Record<string, any>): Record<
     }
   }
 
-  // Ensure Cut-to-Cut base steel rate is strictly preserved at 79
-  c2cOv['Total cal!H3'] = 79
-  // Ensure Cut-to-Cut trolley rate is strictly preserved at 69 (never overridden by Actual trolley rate)
-  c2cOv['Total cal!M3'] = 69
-  // Ensure Cut-to-Cut stiffener is strictly preserved at 0
-  c2cOv['Total cal!J3'] = 0
+  // Apply template-level C2C overrides when provided; otherwise preserve standard C2C defaults (79 / 69 / 0)
+  const h3 = customC2cDefaults?.['Total cal!H3']
+  const m3 = customC2cDefaults?.['Total cal!M3']
+  const j3 = customC2cDefaults?.['Total cal!J3']
+
+  if (customC2cDefaults) {
+    for (const [k, v] of Object.entries(customC2cDefaults)) {
+      if (v !== undefined && v !== null) c2cOv[k] = v
+    }
+  }
+
+  c2cOv['Total cal!H3'] = h3 !== undefined && h3 !== null ? Number(h3) : 79
+  c2cOv['Total cal!M3'] = m3 !== undefined && m3 !== null ? Number(m3) : 69
+  c2cOv['Total cal!J3'] = j3 !== undefined && j3 !== null ? Number(j3) : 0
 
   return c2cOv
 }
 
 /**
  * Filter template defaults for Cut-to-Cut workbook: propagates ALL engineering/formula/dimension edits
- * across every sheet (DFMU, SFMU, SFFU, DFFU, DFMU-D, hardware, kg, etc.) while keeping C2C steel/trolley/stiffener locked.
+ * across every sheet (DFMU, SFMU, SFFU, DFFU, DFMU-D, hardware, kg, etc.) while keeping C2C rates
+ * isolated from Actual rates (and applying template C2C defaults when configured).
  */
-export function filterCutToCutTemplateDefaults(defaults: Record<string, any>): Record<string, any> {
+export function filterCutToCutTemplateDefaults(
+  defaults: Record<string, any>,
+  customC2cDefaults?: Record<string, number | null>,
+): Record<string, any> {
   const blocked = new Set([
     'Total cal!H3', 'Total cal!M3', 'Total cal!J3', 'Total cal!C26', '__profit_pct',
     'Total cal!D4', 'Total cal!D8', 'Total cal!D12', 'Total cal!D16', 'Total cal!D20',
@@ -415,9 +468,17 @@ export function filterCutToCutTemplateDefaults(defaults: Record<string, any>): R
       out[k] = v
     }
   }
-  out['Total cal!H3'] = 79
-  out['Total cal!M3'] = 69
-  out['Total cal!J3'] = 0
+  if (customC2cDefaults) {
+    for (const [k, v] of Object.entries(customC2cDefaults)) {
+      if (v !== undefined && v !== null) out[k] = v
+    }
+  }
+  const h3 = customC2cDefaults?.['Total cal!H3']
+  const m3 = customC2cDefaults?.['Total cal!M3']
+  const j3 = customC2cDefaults?.['Total cal!J3']
+  out['Total cal!H3'] = h3 !== undefined && h3 !== null ? Number(h3) : 79
+  out['Total cal!M3'] = m3 !== undefined && m3 !== null ? Number(m3) : 69
+  out['Total cal!J3'] = j3 !== undefined && j3 !== null ? Number(j3) : 0
   return out
 }
 

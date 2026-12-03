@@ -972,6 +972,7 @@ export function generateDefaultBodyItems(
 
 export interface ManualGoodsRow {
   id: string
+  sl_no?: string
   description: string
   sub_description?: string
   quantity: number
@@ -2405,6 +2406,7 @@ export function OfficialQuotationDocument({
     if (Array.isArray(saved) && saved.length > 0) {
       return saved.map((r: any, idx: number) => ({
         id: String(r.id || idx + 1),
+        sl_no: r.sl_no !== undefined ? String(r.sl_no) : String(idx + 1),
         description: String(r.description || ''),
         sub_description: r.sub_description ? String(r.sub_description) : '',
         quantity: Number(r.quantity) >= 0 ? Number(r.quantity) : 1,
@@ -2415,6 +2417,7 @@ export function OfficialQuotationDocument({
     return [
       {
         id: '1',
+        sl_no: '1',
         description: '',
         sub_description: '',
         quantity: 1,
@@ -3472,6 +3475,7 @@ export function OfficialQuotationDocument({
                 pre_discount_amount: Number((hasDiscount ? totalBeforeDiscount : subtotal).toFixed(2)),
                 items: manualGoodsRows.map((r, idx) => ({
                   id: String(r.id || idx + 1),
+                  sl_no: r.sl_no !== undefined ? r.sl_no : String(idx + 1),
                   model_name: r.description || `Item ${idx + 1}`,
                   model_code: r.unit || 'NOS',
                   dimensions: r.sub_description || '',
@@ -4161,7 +4165,7 @@ export function OfficialQuotationDocument({
                         const amtVal = qtyVal * rateVal
                         return (
                           <tr key={row.id || rIdx} className="item-row">
-                            <td className="td-sl text-center font-bold">{rIdx + 1}</td>
+                            <td className="td-sl text-center font-bold">{row.sl_no !== undefined ? row.sl_no : rIdx + 1}</td>
                             <td className="td-desc text-center">
                               <strong className="model-title" style={{ whiteSpace: 'pre-wrap' }}>
                                 {row.description || `Item ${rIdx + 1}`}
@@ -5892,6 +5896,7 @@ export function OfficialQuotationDocument({
                               ...prev,
                               {
                                 id: String(Date.now() + prev.length),
+                                sl_no: String(prev.length + 1),
                                 description: '',
                                 sub_description: '',
                                 quantity: 1,
@@ -5970,7 +5975,22 @@ export function OfficialQuotationDocument({
                                 />
                               </div>
 
-                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                              <div style={{ display: 'grid', gridTemplateColumns: '0.8fr 1fr 1.2fr', gap: '6px' }}>
+                                <div>
+                                  <label className="tiny muted font-bold">Sr. No.</label>
+                                  <input
+                                    type="text"
+                                    className="option-input-field font-mono"
+                                    placeholder={String(idx + 1)}
+                                    value={row.sl_no !== undefined ? row.sl_no : String(idx + 1)}
+                                    onChange={(e) => {
+                                      const val = e.target.value
+                                      setManualGoodsRows((prev) =>
+                                        prev.map((r, i) => (i === idx ? { ...r, sl_no: val } : r)),
+                                      )
+                                    }}
+                                  />
+                                </div>
                                 <div>
                                   <label className="tiny muted font-bold">Qty</label>
                                   <input

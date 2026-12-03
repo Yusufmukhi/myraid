@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { Workbook, ErrVal, parseAddr } from '../src/lib/engine'
-import { summarize, cleanOverrides } from '../src/lib/model'
+import { summarize, cleanOverrides, filterCutToCutOverrides, filterCutToCutTemplateDefaults, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides } from '../src/lib/model'
 import { resolveQuotationAmounts } from '../src/lib/format'
 import _XLSX from 'xlsx-js-style'
 const XLSX: any = (_XLSX as any)?.utils ? _XLSX : ((_XLSX as any)?.default || _XLSX)
@@ -4857,7 +4857,7 @@ async function runAllTests() {
     if (!cdSrc76.includes('serverWb.actual.setTemplateDefaults(tplDefs)') || !calcSrc76.includes('target_template_id: targetTpl.id') || !calcSrc76.includes('wbToExport.setFormulaOverrides(mergedActiveFormulas)')) {
       failures76.push('Missing template sync across CalculationDetails, handleMigrateTemplate, or Excel export')
     }
-    if (!edgeSrc76.includes('body.target_template_id') || !edgeSrc76.includes('filterCutToCutTemplateDefaults(effectiveTemplateDefaults)')) {
+    if (!edgeSrc76.includes('body.target_template_id') || !edgeSrc76.includes('filterCutToCutTemplateDefaults(effectiveTemplateDefaults, authC2CTemplateDefaults)')) {
       failures76.push('Edge calculate function missing target_template_id resolution or C2C all-sheet template defaults')
     }
 
@@ -5137,7 +5137,7 @@ async function runAllTests() {
     if (
       pdfSrc82.includes('<datalist id="manual-unit-presets">') ||
       !pdfSrc82.includes('colSpan={isManualGoodsMode || effectiveQuotationMode === \'unit_wise\' ? 1 : 2}') ||
-      !pdfSrc82.includes('gridTemplateColumns: \'1fr 1fr\'')
+      !pdfSrc82.includes('gridTemplateColumns: \'0.8fr 1fr 1.2fr\'')
     ) {
       failures82.push('OfficialQuotationDocument still contains Bay=0 Unit UI or mismatched footer colSpan')
     }
@@ -5327,6 +5327,96 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(83, 'With-GST Everywhere, Client Installation Yes/No, Shared With Column & Calculation Activity Log', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 84: Template C2C Steel/Trolley Rate Editing & Bay=0 Manual Sr. No. Editing
+  // ============================================================================
+  try {
+    const failures84: string[] = []
+
+    // 1. Backward-compatible 1-arg C2C defaults keep 79/69 even when Actual rates differ
+    const defaultOv84 = filterCutToCutOverrides({ 'Total cal!H3': 95, 'Total cal!M3': 88, 'Total cal!D3': 2400 })
+    const defaultTpl84 = filterCutToCutTemplateDefaults({ 'Total cal!H3': 95, 'Total cal!M3': 88, 'Total cal!B49': 350 })
+    if (defaultOv84['Total cal!H3'] !== 79 || defaultOv84['Total cal!M3'] !== 69) {
+      failures84.push(`Default 1-arg filterCutToCutOverrides expected 79/69, got ${JSON.stringify(defaultOv84)}`)
+    }
+    if (defaultTpl84['Total cal!H3'] !== 79 || defaultTpl84['Total cal!M3'] !== 69 || defaultTpl84['Total cal!B49'] !== 350) {
+      failures84.push(`Default 1-arg filterCutToCutTemplateDefaults expected 79/69/350, got ${JSON.stringify(defaultTpl84)}`)
+    }
+
+    // 2. Custom template C2C rates propagate cleanly while still isolating Actual rates
+    const customTplDef84 = {
+      rates: { steel: 95, trolleySteel: 88, c2cSteel: 84, c2cTrolleySteel: 74 },
+      default_inputs: { 'Total cal!H3': 95, 'Total cal!M3': 88, 'Total cal!B49': 320 },
+      c2c_default_inputs: { 'Total cal!H3': 84, 'Total cal!M3': 74, 'DFM unit!B2': 500 },
+      c2c_formula_overrides: { 'Total cal!R10': '=SUM(R3:R9)' },
+    }
+    const extractedC2CDefs84 = extractC2CTemplateDefaults(customTplDef84)
+    const extractedC2CFO84 = extractC2CTemplateFormulaOverrides(customTplDef84)
+    if (
+      extractedC2CDefs84['Total cal!H3'] !== 84 ||
+      extractedC2CDefs84['Total cal!M3'] !== 74 ||
+      extractedC2CDefs84['DFM unit!B2'] !== 500 ||
+      extractedC2CFO84['Total cal!R10'] !== '=SUM(R3:R9)'
+    ) {
+      failures84.push(`C2C extraction mismatch: defs=${JSON.stringify(extractedC2CDefs84)}, fo=${JSON.stringify(extractedC2CFO84)}`)
+    }
+    const customOv84 = filterCutToCutOverrides({ 'Total cal!H3': 95, 'Total cal!M3': 88, 'Total cal!D3': 2400 }, extractedC2CDefs84)
+    const customTpl84 = filterCutToCutTemplateDefaults({ 'Total cal!H3': 95, 'Total cal!M3': 88, 'Total cal!B49': 320 }, extractedC2CDefs84)
+    if (
+      customOv84['Total cal!H3'] !== 84 ||
+      customOv84['Total cal!M3'] !== 74 ||
+      customOv84['DFM unit!B2'] !== 500 ||
+      customOv84['Total cal!D3'] !== 2400 ||
+      customTpl84['Total cal!H3'] !== 84 ||
+      customTpl84['Total cal!M3'] !== 74 ||
+      customTpl84['Total cal!B49'] !== 320
+    ) {
+      failures84.push(`Custom C2C rate propagation failed: ov=${JSON.stringify(customOv84)}, tpl=${JSON.stringify(customTpl84)}`)
+    }
+
+    // 3. Verify UI + Edge wiring for C2C editing in Template Studio & Bay=0 Sr. No. in OfficialQuotationDocument
+    const orgSrc84 = fs.readFileSync('src/components/pages/OrganisationSettings.tsx', 'utf8')
+    const calcSrc84 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const edgeIdxSrc84 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    const edgeModSrc84 = fs.readFileSync('supabase/functions/calculate/model.ts', 'utf8')
+    const pdfSrc84 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+
+    if (
+      !orgSrc84.includes('c2c_default_inputs') ||
+      !orgSrc84.includes('c2cSteel') ||
+      !orgSrc84.includes('c2cTrolleySteel') ||
+      !orgSrc84.includes('handleDraftSetC2CInput') ||
+      !orgSrc84.includes('handleDraftSetC2CFormulaOverride')
+    ) {
+      failures84.push('OrganisationSettings missing editable C2C rates / Cut-to-Cut Sheet draft handlers')
+    }
+    if (
+      !calcSrc84.includes('extractC2CTemplateDefaults') ||
+      !calcSrc84.includes('c2cTemplateDefaultsMap') ||
+      !edgeIdxSrc84.includes('authC2CTemplateDefaults') ||
+      !edgeModSrc84.includes('extractC2CTemplateDefaults')
+    ) {
+      failures84.push('CalculatorPage or Edge calculate function missing template C2C defaults propagation')
+    }
+    if (
+      !pdfSrc84.includes('sl_no?: string') ||
+      !pdfSrc84.includes('row.sl_no !== undefined ? row.sl_no : rIdx + 1') ||
+      !pdfSrc84.includes("placeholder={String(idx + 1)}") ||
+      !pdfSrc84.includes('sl_no: r.sl_no !== undefined ? r.sl_no : String(idx + 1)')
+    ) {
+      failures84.push('OfficialQuotationDocument missing editable Sr. No. (sl_no) in Bay=0 manual mode')
+    }
+
+    if (failures84.length === 0) {
+      logResult(84, 'Template C2C Steel/Trolley Rate Editing & Bay=0 Manual Sr. No. Editing', 'PASSED',
+        'Verified editable C2C Steel/Trolley rates in Template Studio Quick Parameters & Cut-to-Cut Sheet, isolated propagation to CalculatorPage & Edge calculate, and editable Sr. No. (sl_no) in Bay=0 PDF manual mode.')
+    } else {
+      logResult(84, 'Template C2C Steel/Trolley Rate Editing & Bay=0 Manual Sr. No. Editing', 'FAILED', failures84.join(' | '))
+    }
+  } catch (e) {
+    logResult(84, 'Template C2C Steel/Trolley Rate Editing & Bay=0 Manual Sr. No. Editing', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

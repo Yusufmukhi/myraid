@@ -6,7 +6,7 @@ import { Overrides, Workbook } from '../../lib/engine'
 
 import { count, inr, inr2, kg } from '../../lib/format'
 
-import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, summarize, Summary, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../lib/model'
+import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, Summary, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../lib/model'
 
 import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX, MultiSystemExcelEntry } from '../../lib/excelExport'
 import { cleanCopiedNumber, cleanCopiedText } from '../../lib/cleanText'
@@ -1624,12 +1624,16 @@ export function CalculatorPage({
       let defs: Record<string, number | null> = {}
 
       let tplFormulas: Record<string, string> = {}
+      let c2cDefs: Record<string, number | null> = {}
+      let c2cTplFormulas: Record<string, string> = {}
 
       if (project.template_snapshot?.definition) {
 
         defs = extractTemplateDefaults(project.template_snapshot.definition)
 
         tplFormulas = extractTemplateFormulaOverrides(project.template_snapshot.definition)
+        c2cDefs = extractC2CTemplateDefaults(project.template_snapshot.definition)
+        c2cTplFormulas = extractC2CTemplateFormulaOverrides(project.template_snapshot.definition)
 
       } else {
 
@@ -1644,6 +1648,8 @@ export function CalculatorPage({
             defs = extractTemplateDefaults(matching.definition)
 
             tplFormulas = extractTemplateFormulaOverrides(matching.definition)
+            c2cDefs = extractC2CTemplateDefaults(matching.definition)
+            c2cTplFormulas = extractC2CTemplateFormulaOverrides(matching.definition)
 
           }
 
@@ -1663,9 +1669,9 @@ export function CalculatorPage({
 
         wb.setFormulaOverrides(mergedFormulas)
 
-        c2cWb?.setTemplateDefaults(filterCutToCutTemplateDefaults(defs))
+        c2cWb?.setTemplateDefaults(filterCutToCutTemplateDefaults(defs, c2cDefs))
 
-        c2cWb?.setFormulaOverrides({ ...mergedFormulas, ...(project.summary?.c2c_formula_overrides || {}) })
+        c2cWb?.setFormulaOverrides({ ...mergedFormulas, ...c2cTplFormulas, ...(project.summary?.c2c_formula_overrides || {}) })
 
         setWbVersion((v) => v + 1)
 
@@ -1698,6 +1704,18 @@ export function CalculatorPage({
   const templateFormulaOverrides = useMemo<Record<string, string>>(() => {
     return project.template_snapshot?.definition
       ? extractTemplateFormulaOverrides(project.template_snapshot.definition)
+      : {}
+  }, [project.template_snapshot])
+
+  const c2cTemplateDefaultsMap = useMemo<Record<string, number | null>>(() => {
+    return project.template_snapshot?.definition
+      ? extractC2CTemplateDefaults(project.template_snapshot.definition)
+      : {}
+  }, [project.template_snapshot])
+
+  const c2cTemplateFormulaOverrides = useMemo<Record<string, string>>(() => {
+    return project.template_snapshot?.definition
+      ? extractC2CTemplateFormulaOverrides(project.template_snapshot.definition)
       : {}
   }, [project.template_snapshot])
 
@@ -1746,7 +1764,7 @@ export function CalculatorPage({
     const activeSysC2CFormulas = systems[activeSystemIdx]?.c2c_formula_overrides || {}
     const c2cCustom = { ...(project.summary?.c2c_overrides || {}), ...activeSysC2C }
     const c2cCustomFormulas = { ...(project.summary?.c2c_formula_overrides || {}), ...activeSysC2CFormulas }
-    const c2cOv = { ...filterCutToCutOverrides(overrides), ...c2cCustom }
+    const c2cOv = { ...filterCutToCutOverrides(overrides, c2cTemplateDefaultsMap), ...c2cCustom }
     const labourPerBody = overrides['Total cal!B49'] !== undefined ? Number(overrides['Total cal!B49']) : (wb.num('Total cal', 'B49') || 300)
     c2cOv['Total cal!B49'] = labourPerBody
 
@@ -1766,14 +1784,14 @@ export function CalculatorPage({
     if (overrides['Total cal!N23'] !== undefined) c2cOv['Total cal!N23'] = overrides['Total cal!N23']
     c2cOv['__extra_amount'] = extraAmount
     c2cOv['__include_installation'] = includeInstallation ? 1 : 0
-    targetWb.setFormulaOverrides({ ...formulaOverrides, ...c2cCustomFormulas })
+    targetWb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides, ...c2cTemplateFormulaOverrides, ...c2cCustomFormulas })
     targetWb.setOverrides(c2cOv)
     const res = summarize(targetWb, profitPct, discountPct, includeInstallation, extraAmount)
     if (targetWb === wb) {
       wb.setOverrides(overrides)
     }
     return res
-  }, [isAdminOrOwner, overrides, formulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, wb, c2cWb, wbVersion, project.summary?.c2c_overrides, project.summary?.c2c_formula_overrides, activeSysQty, totalCombinedBodies, systemBreakdowns, actualSummary?.bodies, systems, activeSystemIdx])
+  }, [isAdminOrOwner, overrides, formulaOverrides, templateFormulaOverrides, c2cTemplateDefaultsMap, c2cTemplateFormulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, wb, c2cWb, wbVersion, project.summary?.c2c_overrides, project.summary?.c2c_formula_overrides, activeSysQty, totalCombinedBodies, systemBreakdowns, actualSummary?.bodies, systems, activeSystemIdx])
 
   const [serverCalculating, setServerCalculating] = useState(false)
 
@@ -2880,14 +2898,17 @@ export function CalculatorPage({
       const mergedC2COv = { ...(project.summary?.c2c_overrides || {}), ...activeSysC2C }
       const mergedC2CFO = { ...(project.summary?.c2c_formula_overrides || {}), ...activeSysC2CFormulas }
 
+      const newC2cDefs = extractC2CTemplateDefaults(targetTpl.definition)
+      const newC2cFormulas = extractC2CTemplateFormulaOverrides(targetTpl.definition)
+
       wb.setTemplateDefaults(newDefs)
 
       wb.setFormulaOverrides(mergedFormulas)
       wb.setOverrides(migratedOverrides)
 
-      c2cWb?.setTemplateDefaults(filterCutToCutTemplateDefaults(newDefs))
+      c2cWb?.setTemplateDefaults(filterCutToCutTemplateDefaults(newDefs, newC2cDefs))
 
-      c2cWb?.setFormulaOverrides({ ...mergedFormulas, ...mergedC2CFO })
+      c2cWb?.setFormulaOverrides({ ...mergedFormulas, ...newC2cFormulas, ...mergedC2CFO })
 
       let newSummary: any = summarize(wb, profitPct, discountPct, includeInstallation, extraAmount)
 
@@ -3572,8 +3593,14 @@ export function CalculatorPage({
         const tplFormulas = project.template_snapshot?.definition
           ? extractTemplateFormulaOverrides(project.template_snapshot.definition)
           : {}
-        if (Object.keys(tplDefs).length > 0) {
-          wbToExport.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs))
+        const c2cTplDefs = project.template_snapshot?.definition
+          ? extractC2CTemplateDefaults(project.template_snapshot.definition)
+          : c2cTemplateDefaultsMap
+        const c2cTplFormulas = project.template_snapshot?.definition
+          ? extractC2CTemplateFormulaOverrides(project.template_snapshot.definition)
+          : c2cTemplateFormulaOverrides
+        if (Object.keys(tplDefs).length > 0 || Object.keys(c2cTplDefs).length > 0) {
+          wbToExport.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs, c2cTplDefs))
         }
 
         const qtnNoStr = project.summary?.client_info?.qtn_no || ''
@@ -3602,7 +3629,7 @@ export function CalculatorPage({
             const sysIncInst = compiled?.includeInstallation ?? sys.includeInstallation ?? includeInstallation
             const sysExtra = compiled?.extraAmount ?? (isCurrent ? extraAmount : Number(sys.extraAmount ?? actInputs['__extra_amount'] ?? 0))
 
-            const c2cOv: Overrides = { ...filterCutToCutOverrides(actInputs), ...sysCustomC2C }
+            const c2cOv: Overrides = { ...filterCutToCutOverrides(actInputs, c2cTplDefs), ...sysCustomC2C }
             const sysInfo = systemBreakdowns[idx] || calculateSystemBodies(sys, actInputs, wb, isCurrent, summary?.bodies)
             const sysTotalBodies = sysInfo.singleSetBodies * sysQty
             const { allocatedTransport, allocatedAccommodation } = calculateAllocatedLogistics(
@@ -3621,7 +3648,7 @@ export function CalculatorPage({
             c2cOv['__extra_amount'] = sysExtra
             c2cOv['__include_installation'] = sysIncInst ? 1 : 0
 
-            const c2cFO = { ...tplFormulas, ...(isCurrent ? formulaOverrides : (sys.formulaOverrides || {})), ...sysCustomC2CFO }
+            const c2cFO = { ...tplFormulas, ...c2cTplFormulas, ...(isCurrent ? formulaOverrides : (sys.formulaOverrides || {})), ...sysCustomC2CFO }
             wbToExport.setFormulaOverrides(c2cFO)
             wbToExport.setOverrides(c2cOv)
             const c2cSum = summarize(wbToExport, effProfitPct, effDiscountPct, sysIncInst, sysExtra)
@@ -3689,7 +3716,7 @@ export function CalculatorPage({
           const activeSysC2CFormulas = systems[activeSystemIdx]?.c2c_formula_overrides || {}
           const mergedC2COv = { ...(project.summary?.c2c_overrides || {}), ...activeSysC2C }
           const mergedC2CFO = { ...(project.summary?.c2c_formula_overrides || {}), ...activeSysC2CFormulas }
-          const c2cInputs = { ...filterCutToCutOverrides(actInputs), ...mergedC2COv }
+          const c2cInputs = { ...filterCutToCutOverrides(actInputs, c2cTplDefs), ...mergedC2COv }
 
           const activeSysInfo = systemBreakdowns[activeSystemIdx] || calculateSystemBodies(systems[activeSystemIdx], overrides, wb, true, summary?.bodies)
           const activeSingleSetBodies = (summary?.bodies && summary.bodies > 0)
@@ -3716,7 +3743,7 @@ export function CalculatorPage({
           const prevOv = wbToExport.getOverrides()
           const prevFO = wbToExport.getFormulaOverrides()
           wbToExport.setOverrides(c2cInputs)
-          wbToExport.setFormulaOverrides({ ...tplFormulas, ...formulaOverrides, ...mergedC2CFO })
+          wbToExport.setFormulaOverrides({ ...tplFormulas, ...c2cTplFormulas, ...formulaOverrides, ...mergedC2CFO })
 
           const activeSysName = (systems[activeSystemIdx]?.name || 'System').replace(/\s+/g, '_')
           const fileName = `${qtnTitle}_${activeSysName}_Cut_to_Cut_Analysis.xlsx`
@@ -4121,7 +4148,7 @@ export function CalculatorPage({
         : (sys.c2c_formula_overrides || {})
 
       const sysOv: Overrides = {
-        ...filterCutToCutOverrides(isCurrent ? overrides : (sys.overrides || {})),
+        ...filterCutToCutOverrides(isCurrent ? overrides : (sys.overrides || {}), c2cTemplateDefaultsMap),
         ...sysCustomC2C,
       }
       // In set-wise multi-system mode, Transport and Accommodation are shared project logistics added once at project level
@@ -4137,7 +4164,14 @@ export function CalculatorPage({
       sysOv['__extra_amount'] = sysExtra
       sysOv['__include_installation'] = includeInstallation ? 1 : 0
 
-      targetWb.setFormulaOverrides(isCurrent ? { ...formulaOverrides, ...(project.summary?.c2c_formula_overrides || {}) } : (sys.formulaOverrides || {}))
+      if (c2cWb && (Object.keys(templateDefaultsMap).length > 0 || Object.keys(c2cTemplateDefaultsMap).length > 0)) {
+        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(templateDefaultsMap, c2cTemplateDefaultsMap))
+      }
+      targetWb.setFormulaOverrides(
+        isCurrent
+          ? { ...templateFormulaOverrides, ...c2cTemplateFormulaOverrides, ...formulaOverrides, ...(project.summary?.c2c_formula_overrides || {}) }
+          : { ...templateFormulaOverrides, ...c2cTemplateFormulaOverrides, ...(sys.formulaOverrides || {}), ...sysCustomC2CFO },
+      )
       targetWb.setOverrides(sysOv)
       const sum = summarize(targetWb, profitPct, discountPct, includeInstallation, sysExtra)
 
@@ -4163,7 +4197,11 @@ export function CalculatorPage({
 
     // Reset targetWb back to current active system state
     const targetWb = c2cWb || wb
-    targetWb.setFormulaOverrides(formulaOverrides)
+    if (c2cWb && targetWb === c2cWb) {
+      targetWb.setFormulaOverrides({ ...templateFormulaOverrides, ...c2cTemplateFormulaOverrides, ...formulaOverrides, ...(project.summary?.c2c_formula_overrides || {}) })
+    } else {
+      targetWb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
+    }
     targetWb.setOverrides(overrides)
 
 
@@ -4190,7 +4228,7 @@ export function CalculatorPage({
 
     }
 
-  }, [isAdminOrOwner, c2cSummary, systems, activeSystemIdx, overrides, formulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, wb])
+  }, [isAdminOrOwner, c2cSummary, systems, activeSystemIdx, overrides, formulaOverrides, templateDefaultsMap, templateFormulaOverrides, c2cTemplateDefaultsMap, c2cTemplateFormulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, wb, c2cWb, project.summary?.c2c_formula_overrides, project.summary?.c2c_overrides])
 
 
 
