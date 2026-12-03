@@ -85,6 +85,7 @@ export interface Project {
   summary?: any
   verification_signature?: string
   is_archived: boolean
+  shared_with?: string[]
   created_by: string | null
   updated_by: string | null
   created_at: string

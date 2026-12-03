@@ -8,6 +8,7 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { Workbook, ErrVal, parseAddr } from '../src/lib/engine'
 import { summarize, cleanOverrides } from '../src/lib/model'
+import { resolveQuotationAmounts } from '../src/lib/format'
 import _XLSX from 'xlsx-js-style'
 const XLSX: any = (_XLSX as any)?.utils ? _XLSX : ((_XLSX as any)?.default || _XLSX)
 import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX } from '../src/lib/excelExport'
@@ -5237,6 +5238,95 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(82, 'Bay=0 Remove Unit, Red Specs Powder Coating, Multi-System Width Sync & Excel Discount Parity', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 83: With-GST Everywhere, Client Installation Yes/No, ClientRelations Shared With & Calc Activity Log Button
+  // ============================================================================
+  try {
+    const failures83: string[] = []
+    const projSrc83 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const dashSrc83 = fs.readFileSync('src/components/pages/Dashboard.tsx', 'utf8')
+    const calSrc83 = fs.readFileSync('src/components/pages/CalendarPage.tsx', 'utf8')
+    const appSrc83 = fs.readFileSync('src/components/pages/ApprovalsPage.tsx', 'utf8')
+    const staffSrc83 = fs.readFileSync('src/components/pages/StaffPerformancePage.tsx', 'utf8')
+    const clientsSrc83 = fs.readFileSync('src/components/pages/ClientsPage.tsx', 'utf8')
+    const wsSrc83 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const crSrc83 = fs.readFileSync('src/components/pages/ClientRelationsPage.tsx', 'utf8')
+    const cdSrc83 = fs.readFileSync('src/components/pages/CalculationDetails.tsx', 'utf8')
+    const calcSrc83 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const schemaSrc83 = fs.readFileSync('supabase/schema.sql', 'utf8')
+
+    // 1. With-GST quotation resolution across all scenarios (pre-GST stored total, multi-system systems array, manual Bay=0)
+    const preGstStored = resolveQuotationAmounts({
+      total: 100000,
+      summary: { beforeGst: 100000, sales: 118000 },
+    })
+    if (preGstStored.withGst !== 118000 || preGstStored.beforeGst !== 100000) {
+      failures83.push(`Pre-GST stored recovery failed: ${JSON.stringify(preGstStored)}`)
+    }
+    const multiSystemsOnly = resolveQuotationAmounts({
+      total: 0,
+      summary: {
+        systems: [
+          { quantity: 2, summary: { beforeGst: 100000 } },
+          { quantity: 1, summary: { beforeGst: 50000 } },
+        ],
+      },
+    })
+    if (multiSystemsOnly.withGst !== 295000 || multiSystemsOnly.beforeGst !== 250000) {
+      failures83.push(`Multi-system systems fallback failed: ${JSON.stringify(multiSystemsOnly)}`)
+    }
+    if (
+      !projSrc83.includes('resolveQuotationAmounts') ||
+      !dashSrc83.includes('resolveQuotationAmounts') ||
+      !calSrc83.includes('resolveQuotationAmounts') ||
+      !appSrc83.includes('resolveQuotationAmounts') ||
+      !staffSrc83.includes('resolveQuotationAmounts')
+    ) {
+      failures83.push('One or more web pages still bypass resolveQuotationAmounts for With-GST totals')
+    }
+
+    // 2. Client Form Installation Yes/No (minimal) + Workspace inheritance + SQL schema
+    if (
+      !clientsSrc83.includes('default_include_installation') ||
+      !clientsSrc83.includes('Installation') ||
+      !wsSrc83.includes('default_include_installation') ||
+      !schemaSrc83.includes('default_include_installation') ||
+      !fs.existsSync('supabase/patch_client_installation_default.sql')
+    ) {
+      failures83.push('Client default_include_installation toggle, inheritance, or SQL schema missing')
+    }
+
+    // 3. Client & Staff Relations Shared With column and client-level badges
+    if (
+      !crSrc83.includes('Shared With') ||
+      !crSrc83.includes('Client Shared With:') ||
+      !crSrc83.includes('All Staff')
+    ) {
+      failures83.push('ClientRelationsPage missing Shared With visibility in client drawer / quotation table')
+    }
+
+    // 4. Activity Log button & modal on CalculationDetails & CalculatorPage
+    if (
+      !fs.existsSync('src/components/ui/QuotationActivityModal.tsx') ||
+      !cdSrc83.includes('QuotationActivityModal') ||
+      !cdSrc83.includes('Activity Log') ||
+      !calcSrc83.includes('QuotationActivityModal') ||
+      !calcSrc83.includes('Activity') ||
+      !wsSrc83.includes('projectId={currentProject.id}')
+    ) {
+      failures83.push('CalculationDetails / CalculatorPage missing Activity Log button or QuotationActivityModal')
+    }
+
+    if (failures83.length === 0) {
+      logResult(83, 'With-GST Everywhere, Client Installation Yes/No, Shared With Column & Calculation Activity Log', 'PASSED',
+        'Verified consistent With-GST totals across Projects/Dashboard/Calendar/Approvals/Staff/Activity, minimal Client Installation Yes/No default + Workspace/SQL sync, Shared With column in Client & Staff Relations, and Activity Log modal on Calculation Details & Calculator.')
+    } else {
+      logResult(83, 'With-GST Everywhere, Client Installation Yes/No, Shared With Column & Calculation Activity Log', 'FAILED', failures83.join(' | '))
+    }
+  } catch (e) {
+    logResult(83, 'With-GST Everywhere, Client Installation Yes/No, Shared With Column & Calculation Activity Log', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

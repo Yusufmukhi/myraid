@@ -680,8 +680,35 @@ export function ClientRelationsPage({
                           Quotations for {group.clientName} ({group.projects.length})
                         </strong>
                         <div className="tiny muted" style={{ marginTop: '2px' }}>
-                          Manage handled estimates, check staff ownership, and jump directly to the calculator.
+                          Manage handled estimates, check staff ownership &amp; sharing, and jump directly to the calculator.
                         </div>
+                        {Array.isArray(group.rawClient?.shared_with) && group.rawClient.shared_with.length > 0 && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                            <span className="tiny" style={{ fontWeight: 700, color: '#475569' }}>Client Shared With:</span>
+                            {group.rawClient.shared_with.includes('all') || group.rawClient.shared_with.includes('*') ? (
+                              <span className="chip sm" style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontSize: '10.5px' }}>
+                                👥 All Staff
+                              </span>
+                            ) : (
+                              Array.from(
+                                new Set(
+                                  group.rawClient.shared_with.map((u) => {
+                                    const m = memberMap.get(String(u).toLowerCase())
+                                    return m?.username || String(u)
+                                  }),
+                                ),
+                              ).map((uname) => (
+                                <span
+                                  key={uname}
+                                  className="chip sm"
+                                  style={{ background: '#f0fdf4', color: '#15803d', borderColor: '#bbf7d0', fontSize: '10.5px' }}
+                                >
+                                  @{uname}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -696,11 +723,12 @@ export function ClientRelationsPage({
                         <table className="cr-table">
                           <thead>
                             <tr>
-                              <th style={{ width: '32%' }}>Quotation / Project</th>
-                              <th style={{ width: '24%' }}>Handled / Created By</th>
-                              <th style={{ width: '14%' }}>Status</th>
-                              <th style={{ width: '16%', textAlign: 'right' }}>Total Value (Incl. GST)</th>
-                              <th style={{ width: '14%', textAlign: 'right' }}>Action</th>
+                              <th style={{ width: '28%' }}>Quotation / Project</th>
+                              <th style={{ width: '20%' }}>Handled / Created By</th>
+                              <th style={{ width: '18%' }}>Shared With</th>
+                              <th style={{ width: '11%' }}>Status</th>
+                              <th style={{ width: '13%', textAlign: 'right' }}>Total Value (Incl. GST)</th>
+                              <th style={{ width: '10%', textAlign: 'right' }}>Action</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -709,6 +737,27 @@ export function ClientRelationsPage({
                               const matchedMember = memberMap.get(creatorKey.toLowerCase())
                               const staffName = (matchedMember as any)?.name || creatorKey
                               const staffRole = matchedMember?.role || 'member'
+                              const rawShared: string[] = Array.isArray(proj.shared_with) && proj.shared_with.length > 0
+                                ? proj.shared_with
+                                : (Array.isArray(proj.summary?.shared_with) ? proj.summary.shared_with : [])
+                              const hasAllShare = rawShared.some((u) => {
+                                const s = String(u || '').trim().toLowerCase()
+                                return s === 'all' || s === '*'
+                              })
+                              const sharedUsernames = hasAllShare
+                                ? []
+                                : Array.from(
+                                    new Set(
+                                      rawShared
+                                        .map((u) => {
+                                          const clean = String(u || '').trim()
+                                          if (!clean) return ''
+                                          const m = memberMap.get(clean.toLowerCase())
+                                          return m?.username || clean
+                                        })
+                                        .filter(Boolean),
+                                    ),
+                                  )
                               const { withGst, beforeGst } = resolveQuotationAmounts(proj)
 
                               const stNorm = String(proj.status || '').trim().toLowerCase()
@@ -760,6 +809,29 @@ export function ClientRelationsPage({
                                         </div>
                                       </div>
                                     </div>
+                                  </td>
+
+                                  {/* Shared With */}
+                                  <td>
+                                    {hasAllShare ? (
+                                      <span className="chip sm" style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontSize: '10.5px' }}>
+                                        👥 All Staff
+                                      </span>
+                                    ) : sharedUsernames.length > 0 ? (
+                                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                                        {sharedUsernames.map((uname) => (
+                                          <span
+                                            key={uname}
+                                            className="chip sm"
+                                            style={{ background: '#f0fdf4', color: '#15803d', borderColor: '#bbf7d0', fontSize: '10.5px' }}
+                                          >
+                                            @{uname}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    ) : (
+                                      <span className="tiny muted">Private (Not shared)</span>
+                                    )}
                                   </td>
 
                                   {/* Status */}

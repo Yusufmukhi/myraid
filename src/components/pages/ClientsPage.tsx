@@ -99,6 +99,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     extra_fields: QuotationExtraField[]
     include_full_proposal: boolean
     default_quotation_mode: 'set_wise' | 'unit_wise'
+    default_include_installation: boolean
     profit_margin_pct: number
     shared_with: string[]
   }>({
@@ -112,6 +113,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     extra_fields: [],
     include_full_proposal: false,
     default_quotation_mode: 'set_wise',
+    default_include_installation: true,
     profit_margin_pct: 25,
     shared_with: [],
   })
@@ -214,6 +216,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
       }),
       include_full_proposal: client.include_full_proposal === true,
       default_quotation_mode: client.default_quotation_mode === 'unit_wise' ? 'unit_wise' : 'set_wise',
+      default_include_installation: client.default_include_installation !== false,
       profit_margin_pct: client.profit_margin_pct !== undefined ? client.profit_margin_pct : 25,
       shared_with: Array.isArray(client.shared_with) ? client.shared_with : [],
     })
@@ -233,6 +236,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
       extra_fields: [],
       include_full_proposal: false,
       default_quotation_mode: 'set_wise',
+      default_include_installation: true,
       profit_margin_pct: 25,
       shared_with: [],
     })
@@ -338,6 +342,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
         })),
       include_full_proposal: Boolean(formData.include_full_proposal),
       default_quotation_mode: formData.default_quotation_mode === 'unit_wise' ? ('unit_wise' as const) : ('set_wise' as const),
+      default_include_installation: Boolean(formData.default_include_installation),
       profit_margin_pct: isOwnerOrAdmin
         ? formData.profit_margin_pct !== undefined
           ? formData.profit_margin_pct
@@ -397,6 +402,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
       formData.email ? `Email: ${formData.email}` : null,
       formData.kind_att ? `Kind Att: ${formData.kind_att}` : null,
       formData.contact ? `Contact: ${formData.contact}` : null,
+      `Installation Required: ${formData.default_include_installation ? 'Yes' : 'No'}`,
       `Technical Pages (3–5): ${formData.include_full_proposal ? 'Yes' : 'No'}`,
       ...contactLines,
       ...customLines,
@@ -1072,123 +1078,145 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
               </div>
             </div>
 
-            {/* Default PDF Technical Pages (Pages 3-5) Yes / No */}
+            {/* Minimal Client Defaults (Installation, Technical Pages, PDF Format) */}
             <div
               style={{
                 background: '#f8fafc',
-                border: '1px solid #cbd5e1',
+                border: '1px solid #e2e8f0',
                 borderRadius: '8px',
                 padding: '10px 12px',
                 display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '12px',
-                flexWrap: 'wrap',
+                flexDirection: 'column',
+                gap: '10px',
               }}
             >
-              <div>
-                <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f172a' }}>
-                  Technical Pages in PDF (Pages 3–5)
-                </div>
-                <div style={{ fontSize: '11px', color: '#64748b', marginTop: '1px' }}>
-                  If Yes, PDF shows technical specification pages (3–5) by default. If No, only Commercial &amp; Terms (1–2) show until toggled manually.
+              {/* Installation Required: Yes / No */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#0f172a' }}>
+                  Installation
+                </span>
+                <div style={{ display: 'inline-flex', background: '#e2e8f0', padding: '2px', borderRadius: '6px', gap: '2px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, default_include_installation: true })}
+                    style={{
+                      padding: '4px 14px',
+                      borderRadius: '5px',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: formData.default_include_installation ? '#0f172a' : 'transparent',
+                      color: formData.default_include_installation ? '#ffffff' : '#475569',
+                    }}
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, default_include_installation: false })}
+                    style={{
+                      padding: '4px 14px',
+                      borderRadius: '5px',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: !formData.default_include_installation ? '#0f172a' : 'transparent',
+                      color: !formData.default_include_installation ? '#ffffff' : '#475569',
+                    }}
+                  >
+                    No
+                  </button>
                 </div>
               </div>
-              <div style={{ display: 'inline-flex', background: '#e2e8f0', padding: '3px', borderRadius: '7px', gap: '3px' }}>
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, include_full_proposal: false })}
-                  style={{
-                    padding: '5px 14px',
-                    borderRadius: '5px',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    background: !formData.include_full_proposal ? '#ffffff' : 'transparent',
-                    color: !formData.include_full_proposal ? '#0f172a' : '#475569',
-                    boxShadow: !formData.include_full_proposal ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                  }}
-                >
-                  No
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, include_full_proposal: true })}
-                  style={{
-                    padding: '5px 14px',
-                    borderRadius: '5px',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    background: formData.include_full_proposal ? '#1d4ed8' : 'transparent',
-                    color: formData.include_full_proposal ? '#ffffff' : '#475569',
-                    boxShadow: formData.include_full_proposal ? '0 1px 2px rgba(29,78,216,0.25)' : 'none',
-                  }}
-                >
-                  Yes
-                </button>
-              </div>
-            </div>
 
-            {/* Default PDF Commercial Format: System / Set-Wise vs Individual / Unit-Wise */}
-            <div
-              style={{
-                background: '#f8fafc',
-                border: '1px solid #cbd5e1',
-                borderRadius: '8px',
-                padding: '10px 12px',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '12px',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f172a' }}>
-                  Default PDF Quotation Format
-                </div>
-                <div style={{ fontSize: '11px', color: '#64748b', marginTop: '1px' }}>
-                  Automatically sets System / Set-Wise or Individual / Unit-Wise when creating quotations for this client.
+              <div style={{ borderTop: '1px solid #e2e8f0' }} />
+
+              {/* Technical Pages in PDF (Pages 3-5) */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#0f172a' }}>
+                  Technical Pages in PDF (Pages 3–5)
+                </span>
+                <div style={{ display: 'inline-flex', background: '#e2e8f0', padding: '2px', borderRadius: '6px', gap: '2px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, include_full_proposal: false })}
+                    style={{
+                      padding: '4px 14px',
+                      borderRadius: '5px',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: !formData.include_full_proposal ? '#ffffff' : 'transparent',
+                      color: !formData.include_full_proposal ? '#0f172a' : '#475569',
+                      boxShadow: !formData.include_full_proposal ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                    }}
+                  >
+                    No
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, include_full_proposal: true })}
+                    style={{
+                      padding: '4px 14px',
+                      borderRadius: '5px',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: formData.include_full_proposal ? '#0f172a' : 'transparent',
+                      color: formData.include_full_proposal ? '#ffffff' : '#475569',
+                    }}
+                  >
+                    Yes
+                  </button>
                 </div>
               </div>
-              <div style={{ display: 'inline-flex', background: '#e2e8f0', padding: '3px', borderRadius: '7px', gap: '3px' }}>
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, default_quotation_mode: 'set_wise' })}
-                  style={{
-                    padding: '5px 12px',
-                    borderRadius: '5px',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    background: formData.default_quotation_mode === 'set_wise' ? '#ffffff' : 'transparent',
-                    color: formData.default_quotation_mode === 'set_wise' ? '#0f172a' : '#475569',
-                    boxShadow: formData.default_quotation_mode === 'set_wise' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                  }}
-                >
-                  System-Wise
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, default_quotation_mode: 'unit_wise' })}
-                  style={{
-                    padding: '5px 12px',
-                    borderRadius: '5px',
-                    border: 'none',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    background: formData.default_quotation_mode === 'unit_wise' ? '#1d4ed8' : 'transparent',
-                    color: formData.default_quotation_mode === 'unit_wise' ? '#ffffff' : '#475569',
-                    boxShadow: formData.default_quotation_mode === 'unit_wise' ? '0 1px 2px rgba(29,78,216,0.25)' : 'none',
-                  }}
-                >
-                  Individual (Unit-Wise)
-                </button>
+
+              <div style={{ borderTop: '1px solid #e2e8f0' }} />
+
+              {/* Default PDF Quotation Format */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#0f172a' }}>
+                  PDF Format
+                </span>
+                <div style={{ display: 'inline-flex', background: '#e2e8f0', padding: '2px', borderRadius: '6px', gap: '2px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, default_quotation_mode: 'set_wise' })}
+                    style={{
+                      padding: '4px 12px',
+                      borderRadius: '5px',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: formData.default_quotation_mode === 'set_wise' ? '#ffffff' : 'transparent',
+                      color: formData.default_quotation_mode === 'set_wise' ? '#0f172a' : '#475569',
+                      boxShadow: formData.default_quotation_mode === 'set_wise' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                    }}
+                  >
+                    System-Wise
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, default_quotation_mode: 'unit_wise' })}
+                    style={{
+                      padding: '4px 12px',
+                      borderRadius: '5px',
+                      border: 'none',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      background: formData.default_quotation_mode === 'unit_wise' ? '#0f172a' : 'transparent',
+                      color: formData.default_quotation_mode === 'unit_wise' ? '#ffffff' : '#475569',
+                    }}
+                  >
+                    Unit-Wise
+                  </button>
+                </div>
               </div>
             </div>
 

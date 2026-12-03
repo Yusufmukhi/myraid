@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, DashboardStats, Org, Project, Session } from '../../lib/api'
-import { inr, timeAgo } from '../../lib/format'
+import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { parseRevision } from '../../lib/revision'
 import { getRecentProjectsForUser, getUserRecentProjectIds } from '../../lib/userRecent'
 import { Icon, Spinner, useUI } from '../ui'
@@ -115,7 +115,7 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
     const createdByMe = (myProjects || []).filter(
       (p) => p.created_by === session.username || p.created_by === session.user_id
     )
-    const myTotalVal = createdByMe.reduce((sum, p) => sum + (Number(p.total) || 0), 0)
+    const myTotalVal = createdByMe.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0)
     const wonCount = createdByMe.filter(
       (p) => !p.is_archived && (p.status === 'won' || p.status === 'approved')
     ).length
@@ -168,7 +168,7 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
     let quotedVal = 0
 
     for (const p of filteredDashboardProjects) {
-      const val = Number(p.total) || 0
+      const val = resolveQuotationAmounts(p).withGst
       totalVal += val
       const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
       const isWon = !p.is_archived && (p.status === 'won' || p.status === 'approved')
@@ -759,8 +759,8 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
                         <td>
                           <span className="version-pill">v{p.template_version}</span>
                         </td>
-                        <td className="r font-bold text-green">
-                          {p.total ? inr(Number(p.total)) : '—'}
+                        <td className="r font-bold text-green" title="Total Incl. 18% GST">
+                          {resolveQuotationAmounts(p).withGst > 0 ? inr(resolveQuotationAmounts(p).withGst) : '—'}
                         </td>
                         <td className="r">
                           <button className="btn ghost sm" onClick={() => onOpenProject(p.id)} style={{ fontWeight: 600 }}>

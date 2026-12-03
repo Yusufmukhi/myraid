@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { api, Org, Project, Session } from '../../lib/api'
-import { inr } from '../../lib/format'
+import { inr, resolveQuotationAmounts } from '../../lib/format'
 import { cleanOverrides, summarize } from '../../lib/model'
 import { Workbook } from '../../lib/engine'
 import { Icon, Spinner, useUI } from '../ui'
@@ -92,8 +92,9 @@ export function ApprovalsPage({
         : 25
       const s = summarize(wb, profitVal, item.requested_pct)
       const prevDiscount = Number(p.summary?.discount_pct || p.inputs?.['__discount_pct'] || 0)
-      const finalSales = Array.isArray(updatedSystems) && updatedSystems.length > 1 && p.total
-        ? Math.round((p.total / Math.max(0.01, 1 - (prevDiscount / 100))) * (1 - (item.requested_pct / 100)))
+      const baseTotalWithGst = resolveQuotationAmounts(p).withGst
+      const finalSales = Array.isArray(updatedSystems) && updatedSystems.length > 1 && baseTotalWithGst > 0
+        ? Math.round((baseTotalWithGst / Math.max(0.01, 1 - (prevDiscount / 100))) * (1 - (item.requested_pct / 100)))
         : s.sales
       await api.projectUpdate(
         session.token,
@@ -156,8 +157,9 @@ export function ApprovalsPage({
         : 25
       const s = summarize(wb, profitVal, fallbackPct)
       const prevDiscount = Number(p.summary?.discount_pct || p.inputs?.['__discount_pct'] || 0)
-      const finalSales = Array.isArray(updatedSystems) && updatedSystems.length > 1 && p.total
-        ? Math.round((p.total / Math.max(0.01, 1 - (prevDiscount / 100))) * (1 - (fallbackPct / 100)))
+      const baseTotalWithGst = resolveQuotationAmounts(p).withGst
+      const finalSales = Array.isArray(updatedSystems) && updatedSystems.length > 1 && baseTotalWithGst > 0
+        ? Math.round((baseTotalWithGst / Math.max(0.01, 1 - (prevDiscount / 100))) * (1 - (fallbackPct / 100)))
         : s.sales
       await api.projectUpdate(
         session.token,
@@ -309,8 +311,8 @@ export function ApprovalsPage({
                         {item.requested_pct}%
                       </span>
                     </td>
-                    <td className="r font-mono font-bold text-green" style={{ verticalAlign: 'middle', fontSize: '14px' }}>
-                      {item.project.total ? inr(Number(item.project.total)) : '—'}
+                    <td className="r font-mono font-bold text-green" style={{ verticalAlign: 'middle', fontSize: '14px' }} title="Total Incl. 18% GST">
+                      {resolveQuotationAmounts(item.project).withGst > 0 ? inr(resolveQuotationAmounts(item.project).withGst) : '—'}
                     </td>
                     <td className="tiny muted" style={{ verticalAlign: 'middle' }}>
                       {new Date(item.requested_at).toLocaleDateString('en-IN', {

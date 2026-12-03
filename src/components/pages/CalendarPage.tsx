@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ActivityItem, api, Member, Org, Project, Session } from '../../lib/api'
 import { isQuotationSharedWithUser } from '../../lib/clientDirectory'
-import { inr } from '../../lib/format'
+import { inr, resolveQuotationAmounts } from '../../lib/format'
 import { getReminderCreator, toLocalDateKey } from '../../lib/userRecent'
 import { Icon, Spinner } from '../ui'
 
@@ -442,8 +442,8 @@ export function CalendarPage({ session, org, projects, onOpenProject, onRefreshP
                           </div>
                           {buyer && <div className="tiny muted">{buyer}</div>}
                           <div className="row between" style={{ marginTop: 6 }}>
-                            <span className="tiny font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>
-                              {p.total ? inr(Number(p.total)) : '—'}
+                            <span className="tiny font-mono" style={{ fontWeight: 700, color: '#0f172a' }} title="Total Incl. 18% GST">
+                              {resolveQuotationAmounts(p).withGst > 0 ? inr(resolveQuotationAmounts(p).withGst) : '—'}
                             </span>
                             <div className="row gap" style={{ gap: 8 }}>
                               {p.created_by && <span className="tiny muted">@{p.created_by}</span>}

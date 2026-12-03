@@ -487,12 +487,14 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         (cleanedSearchTerm ? savedClients.find((c) => fuzzyTextMatch(c.name, cleanedSearchTerm)) : undefined)
       if (cl) {
         const clientMargin = cl.profit_margin_pct !== undefined ? cl.profit_margin_pct : 25
+        const includeInstDefault = cl.default_include_installation !== undefined ? Boolean(cl.default_include_installation) : true
         const inheritedSharedWith = mergeClientSharedWith(cl.shared_with)
         initialSummary = {
           client_id: cl.id,
           profit_pct: clientMargin,
           include_full_proposal: cl.include_full_proposal !== undefined ? Boolean(cl.include_full_proposal) : false,
           quotation_mode: cl.default_quotation_mode === 'unit_wise' ? 'unit_wise' : 'set_wise',
+          include_installation: includeInstDefault,
           ...(inheritedSharedWith.length > 0 ? { shared_with: inheritedSharedWith } : {}),
           client_info: {
             buyer_name: cl.name,
@@ -506,6 +508,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           },
         }
         initialOverrides['__profit_pct'] = clientMargin
+        initialOverrides['__include_installation'] = includeInstDefault ? 1 : 0
       } else if (cleanedSearchTerm) {
         initialSummary = {
           client_info: {
@@ -514,6 +517,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         }
       }
       if (!initialSummary.systems) {
+        const defaultIncInst = initialSummary.include_installation !== undefined ? Boolean(initialSummary.include_installation) : true
         initialSummary.systems = [
           {
             id: '1',
@@ -522,7 +526,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             unit: 'SET',
             overrides: { ...initialOverrides },
             formulaOverrides: {},
-            includeInstallation: true,
+            includeInstallation: defaultIncInst,
             extraAmount: 0,
           },
         ]
@@ -1689,6 +1693,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 isAdminOrOwner={isAdminOrOwner}
                 session={session}
                 org={org}
+                projectId={currentProject.id}
+                projectName={currentProject.name}
                 onSave={() => saveProjectToServer(currentProject, true)}
                 hasUnsavedChanges={hasUnsavedChanges}
                 isSavingProject={isSavingProject}

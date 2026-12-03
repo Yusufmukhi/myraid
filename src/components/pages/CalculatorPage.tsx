@@ -18,6 +18,7 @@ import { fetchClientIp, getCachedClientIp } from '../../lib/clientInfo'
 import { getSavedClients, mergeClientSharedWith } from '../../lib/clientDirectory'
 
 import { Icon, Spinner, useUI } from '../ui'
+import { QuotationActivityModal } from '../ui/QuotationActivityModal'
 
 import {
 
@@ -614,6 +615,7 @@ export function CalculatorPage({
   const [projectNotes, setProjectNotes] = useState<string>(project.summary?.notes || '')
   const [reminder, setReminder] = useState<{ date: string; note: string; dismissed?: boolean; created_by?: string; created_by_id?: string } | null>(project.summary?.reminder || null)
   const [showReminderModal, setShowReminderModal] = useState(false)
+  const [showActivityLogModal, setShowActivityLogModal] = useState(false)
   const [reminderDateTimeInput, setReminderDateTimeInput] = useState<string>(() => {
     if (project.summary?.reminder?.date) {
       const d = new Date(project.summary.reminder.date)
@@ -4521,6 +4523,14 @@ export function CalculatorPage({
                 >
                   🔔 {reminder && !reminder.dismissed ? `${new Date(reminder.date).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' })}, ${new Date(reminder.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'Reminder'}
                 </button>
+                <button
+                  type="button"
+                  className="top-toolbar-btn"
+                  onClick={() => setShowActivityLogModal(true)}
+                  title="View activity log & change history for this quotation"
+                >
+                  📜 Activity
+                </button>
               </div>
 
               <div className="top-format-selector">
@@ -7808,6 +7818,15 @@ export function CalculatorPage({
           </div>
         </div>
       )}
+
+      <QuotationActivityModal
+        open={showActivityLogModal}
+        onClose={() => setShowActivityLogModal(false)}
+        session={session}
+        org={org}
+        projectId={project.id}
+        projectName={name || project.name}
+      />
 
       {/* Unsaved Leave Guard Modal */}
       {showUnsavedLeaveModal && (

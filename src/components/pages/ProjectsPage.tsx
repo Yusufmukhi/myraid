@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { api, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib/api'
 import { deleteProject } from '../../lib/permissions'
-import { inr, timeAgo } from '../../lib/format'
+import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { getSavedClients, isQuotationSharedWithUser } from '../../lib/clientDirectory'
 import { getReminderCreator, matchesDateRange } from '../../lib/userRecent'
 import {
@@ -348,11 +348,11 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
 
           const matchesContact = contactStrings.some((c) => c.includes(q))
 
-          // 3. Compile numeric / currency amount strings
-          const tot = Number(p.total) || 0
-          const beforeGst = Number(p.summary?.beforeGst) || 0
-          const sales = Number(p.summary?.sales) || 0
-          const grandTotal = Number(p.summary?.grandTotal) || 0
+          // 3. Compile numeric / currency amount strings (With 18% GST)
+          const tot = resolveQuotationAmounts(p).withGst
+          const beforeGst = resolveQuotationAmounts(p).beforeGst
+          const sales = tot
+          const grandTotal = tot
           const matchesAmount = [
             tot.toString(),
             Math.round(tot).toString(),
@@ -502,7 +502,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
       .sort((a, b) => {
         let cmp = 0
         if (sortBy === 'name') cmp = a.name.localeCompare(b.name)
-        else if (sortBy === 'total') cmp = (Number(a.total) || 0) - (Number(b.total) || 0)
+        else if (sortBy === 'total') cmp = resolveQuotationAmounts(a).withGst - resolveQuotationAmounts(b).withGst
         else if (sortBy === 'created_at') cmp = new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
         else cmp = new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime()
         return sortAsc ? cmp : -cmp
@@ -515,7 +515,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     return folders.sort((a, b) => {
       let cmp = 0
       if (sortBy === 'name') cmp = a.folderName.localeCompare(b.folderName)
-      else if (sortBy === 'total') cmp = (Number(a.latestRevision.total) || 0) - (Number(b.latestRevision.total) || 0)
+      else if (sortBy === 'total') cmp = resolveQuotationAmounts(a.latestRevision).withGst - resolveQuotationAmounts(b.latestRevision).withGst
       else if (sortBy === 'created_at') cmp = new Date(a.revisions[0].created_at).getTime() - new Date(b.revisions[0].created_at).getTime()
       else cmp = new Date(a.latestRevision.updated_at).getTime() - new Date(b.latestRevision.updated_at).getTime()
       return sortAsc ? cmp : -cmp
@@ -555,11 +555,11 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
       }
     }
     const totals = {
-      draft: groups.draft.reduce((sum, p) => sum + (Number(p.total) || 0), 0),
-      quoted: groups.quoted.reduce((sum, p) => sum + (Number(p.total) || 0), 0),
-      negotiating: groups.negotiating.reduce((sum, p) => sum + (Number(p.total) || 0), 0),
-      won: groups.won.reduce((sum, p) => sum + (Number(p.total) || 0), 0),
-      loss: groups.loss.reduce((sum, p) => sum + (Number(p.total) || 0), 0),
+      draft: groups.draft.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
+      quoted: groups.quoted.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
+      negotiating: groups.negotiating.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
+      won: groups.won.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
+      loss: groups.loss.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
     }
     const activePipelineTotal = totals.draft + totals.quoted + totals.negotiating
     return { groups, totals, activePipelineTotal }
@@ -1025,8 +1025,8 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
             )}
           </div>
         </td>
-        <td className="r font-bold text-green">
-          {p.total ? inr(Number(p.total)) : '—'}
+        <td className="r font-bold text-green" title="Total Incl. 18% GST">
+          {resolveQuotationAmounts(p).withGst > 0 ? inr(resolveQuotationAmounts(p).withGst) : '—'}
         </td>
         <td className="muted tiny">
           {p.created_by || 'Unknown'}
@@ -1731,8 +1731,8 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
 
                               {/* Quotation Amount & Badges */}
                               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px dashed #e2e8f0', paddingTop: 6 }}>
-                                <strong style={{ fontSize: '13.5px', color: '#16a34a' }}>
-                                  {p.total ? inr(Number(p.total)) : '—'}
+                                <strong style={{ fontSize: '13.5px', color: '#16a34a' }} title="Total Incl. 18% GST">
+                                  {resolveQuotationAmounts(p).withGst > 0 ? inr(resolveQuotationAmounts(p).withGst) : '—'}
                                 </strong>
                                 <div className="tiny text-muted">
                                   @{p.created_by || 'staff'}
@@ -1908,8 +1908,8 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
                             )}
                           </div>
                         </td>
-                        <td className="r font-bold text-green">
-                          {latest.total ? inr(Number(latest.total)) : '—'}
+                        <td className="r font-bold text-green" title="Total Incl. 18% GST">
+                          {resolveQuotationAmounts(latest).withGst > 0 ? inr(resolveQuotationAmounts(latest).withGst) : '—'}
                         </td>
                         <td className="muted tiny">
                           {latest.created_by || 'Unknown'}

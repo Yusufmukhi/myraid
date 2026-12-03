@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ActivityItem, api, Member, Org, Session } from '../../lib/api'
-import { inr, timeAgo } from '../../lib/format'
+import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { cleanDiffText } from '../../lib/revision'
 import { fetchClientIp, formatAuditDevice, formatAuditNetwork, getCachedClientIp } from '../../lib/clientInfo'
 import { matchesDateRange } from '../../lib/userRecent'
@@ -1264,7 +1264,7 @@ function extractLogChanges(
       }
     }
 
-    const displayTotal = item.details?.total ? inr(Number(item.details.total)) : proj?.total ? inr(Number(proj.total)) : null
+    const displayTotal = item.details?.total ? inr(resolveQuotationAmounts({ total: Number(item.details.total), summary: proj?.summary }).withGst) : proj ? inr(resolveQuotationAmounts(proj).withGst) : null
     return {
       sectionTitle: 'Quotation State',
       changes: [

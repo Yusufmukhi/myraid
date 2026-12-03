@@ -56,6 +56,7 @@ export interface SavedClient {
   profit_margin_pct?: number // Custom profit margin % set by Owner/Admin (hidden from staff)
   include_full_proposal?: boolean // Client-wise preference for 5-page technical proposal
   default_quotation_mode?: 'set_wise' | 'unit_wise' // Client default PDF presentation format
+  default_include_installation?: boolean // Client preference: Installation required (Yes / No)
   shared_with?: string[] // Staff usernames or ['all'] that owner has shared client with
   created_by?: string
   created_by_role?: string

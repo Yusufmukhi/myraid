@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { ActivityItem, api, Member, Org, Project, Session } from '../../lib/api'
-import { inr, timeAgo } from '../../lib/format'
+import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -165,7 +165,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
       let totalValue = 0
 
       for (const p of projArr) {
-        const val = Number(p.total) || 0
+        const val = resolveQuotationAmounts(p).withGst
         totalValue += val
         const stNorm = String(p.status || '').trim().toLowerCase()
         const isLoss = p.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
@@ -270,7 +270,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
     let totalActiveQuotedValue = 0
 
     for (const p of filteredProjects) {
-      const val = Number(p.total) || 0
+      const val = resolveQuotationAmounts(p).withGst
       totalQuotations++
       totalQuotedValue += val
 
@@ -719,7 +719,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                                 </div>
                               </td>
                               <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, fontSize: 14 }}>
-                                {inr(Number(p.total) || 0)}
+                                {inr(resolveQuotationAmounts(p).withGst)}
                               </td>
                               <td style={{ padding: '10px 14px', textAlign: 'center' }}>
                                 <span className={`status-pill status-${statusClass}`}>

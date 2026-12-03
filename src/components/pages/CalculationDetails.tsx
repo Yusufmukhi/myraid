@@ -6,6 +6,7 @@ import { filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../l
 import { exportWorkbookToXLSX } from '../../lib/excelExport'
 import { api, Org, Session } from '../../lib/api'
 import { Icon, NumField, useUI } from '../ui'
+import { QuotationActivityModal } from '../ui/QuotationActivityModal'
 
 interface Props {
   wb: Workbook
@@ -24,6 +25,8 @@ interface Props {
   isAdminOrOwner?: boolean
   session?: Session
   org?: Org
+  projectId?: string
+  projectName?: string
   initialWorkbookType?: 'actual' | 'c2c'
   hideWorkbookToggle?: boolean
   hideExcelDownload?: boolean
@@ -64,6 +67,8 @@ export function CalculationDetails({
   isAdminOrOwner = true,
   session,
   org,
+  projectId,
+  projectName,
   initialWorkbookType,
   hideWorkbookToggle,
   hideExcelDownload,
@@ -208,6 +213,7 @@ export function CalculationDetails({
   const [loadingSheets, setLoadingSheets] = useState(false)
   const [fetchError, setFetchError] = useState<string | null>(null)
   const [renderVer, setRenderVer] = useState(0)
+  const [showActivityModal, setShowActivityModal] = useState(false)
 
   // Fetch full 15 worksheets securely from server on demand for Owner/Admin
   useEffect(() => {
@@ -558,6 +564,17 @@ export function CalculationDetails({
               📥 Download Excel ({workbookType === 'c2c' ? 'C2C' : 'Actual'})
             </button>
           )}
+          {projectId && session?.token && org?.id && (
+            <button
+              type="button"
+              className="btn sm ghost"
+              onClick={() => setShowActivityModal(true)}
+              style={{ height: 28, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8, borderColor: '#cbd5e1', background: '#fff', color: '#0f172a' }}
+              title="View full activity log & edit history for this quotation"
+            >
+              📜 Activity Log
+            </button>
+          )}
           {onSave && (
             <button
               type="button"
@@ -839,6 +856,17 @@ export function CalculationDetails({
           })}
         </div>
       </div>
+
+      {projectId && session?.token && org?.id && (
+        <QuotationActivityModal
+          open={showActivityModal}
+          onClose={() => setShowActivityModal(false)}
+          session={session}
+          org={org}
+          projectId={projectId}
+          projectName={projectName}
+        />
+      )}
     </div>
   )
 }

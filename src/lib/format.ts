@@ -67,21 +67,40 @@ export function resolveQuotationAmounts(p: {
   const sumBeforeGst = Number(sum.beforeGst) || 0
   const sumSales = Number(sum.sales) || 0
   const sets: any[] = Array.isArray(sum.quotation_sets) ? sum.quotation_sets : []
-  const setsBeforeGst = sets.reduce((acc, q) => acc + (Number(q?.amount) || 0), 0)
-  const isMultiUnitOrSys = sets.length > 1 || (Number(sets[0]?.quantity) || 1) > 1
+  const sysList: any[] = Array.isArray(sum.systems) ? sum.systems : []
+  const setsBeforeGstFromSets = sets.reduce((acc, q) => acc + (Number(q?.amount) || 0), 0)
+  const setsBeforeGstFromSystems = sysList.reduce((acc, s) => {
+    const qty = Math.max(1, Number(s?.quantity) || 1)
+    const sb = Number(s?.summary?.beforeGst) || 0
+    return acc + sb * qty
+  }, 0)
+  const setsBeforeGst = setsBeforeGstFromSets > 0 ? setsBeforeGstFromSets : setsBeforeGstFromSystems
+  const isMultiUnitOrSys =
+    sets.length > 1 ||
+    sysList.length > 1 ||
+    (Number(sets[0]?.quantity ?? sysList[0]?.quantity) || 1) > 1
 
   let withGst = Math.round(pTotal)
 
   if (setsBeforeGst > 0) {
     const setsWithGst = Math.round(setsBeforeGst * 1.18)
-    // If project.total was stored before GST or omitted, recover from sets + 18% GST
-    if (pTotal <= 0 || Math.abs(pTotal - setsBeforeGst) <= Math.max(10, setsBeforeGst * 0.015)) {
+    // If project.total was stored before GST, omitted, or <= beforeGst, recover exact +18% GST
+    if (
+      pTotal <= 0 ||
+      pTotal <= setsBeforeGst * 1.05 ||
+      Math.abs(pTotal - setsBeforeGst) <= Math.max(10, setsBeforeGst * 0.015)
+    ) {
       withGst = setsWithGst
     } else if (isMultiUnitOrSys && sumSales > 0 && Math.abs(pTotal - sumSales) <= 15 && setsWithGst > sumSales * 1.12) {
       // Multi-system / multi-set quote whose project.total was mistakenly stored as 1 system's sales
       withGst = setsWithGst
     }
-  } else if (sumBeforeGst > 0 && pTotal > 0 && Math.abs(pTotal - sumBeforeGst) <= Math.max(10, sumBeforeGst * 0.015)) {
+  } else if (
+    sumBeforeGst > 0 &&
+    (pTotal <= 0 ||
+      pTotal <= sumBeforeGst * 1.05 ||
+      Math.abs(pTotal - sumBeforeGst) <= Math.max(10, sumBeforeGst * 0.015))
+  ) {
     withGst = sumSales > sumBeforeGst * 1.1 ? Math.round(sumSales) : Math.round(sumBeforeGst * 1.18)
   } else if (pTotal <= 0 && sumSales > 0) {
     withGst = Math.round(sumSales)
