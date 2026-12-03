@@ -1258,6 +1258,8 @@ export function CalculatorPage({
     const nextSystems = [...updated, newSys]
     setSystems(nextSystems)
     setActiveSystemIdx(nextIdx)
+    setServerQuote(null)
+    setOverrides(cleanOverridesForNewSys)
     toast(`Created independent Matrix for SYSTEM ${nextChar}!`)
   }
 
@@ -2113,16 +2115,76 @@ export function CalculatorPage({
         sysSummary = summary
         sysBreakdown = calcBreakdown
       } else if (srvSys?.summary || (!isAdminOrOwner && sys.summary && Number(sys.summary.beforeGst || sys.summary.sales || 0) > 0)) {
-        // Use authoritative server-calculated (or saved) summary for non-active systems instead of local masked clientWorkbook
+        // Use authoritative server-calculated (or saved) summary for non-active systems,
+        // while keeping logistics, profit %, discount %, and this system's own WB dimensions synced live.
         const baseSum = srvSys?.summary || sys.summary
-        sysSummary = {
-          ...baseSum,
-          transport: baseSum.transport ?? sysTransport,
-          accommodation: baseSum.accommodation ?? sysAccommodation,
+        const liveInst = sysIncInst ? (baseSum.rawInstallation ?? baseSum.installation ?? 0) : 0
+        const sysModelsQtySum = baseSum.models?.reduce((a: number, m: any) => a + m.qty, 0) || 1
+        const isMaskedStaff = !isAdminOrOwner && baseSum.costBase === undefined && baseSum.sales !== undefined
+        if (isMaskedStaff) {
+          sysSummary = {
+            ...baseSum,
+            transport: sysTransport,
+            accommodation: sysAccommodation,
+          }
+        } else {
+          const effCostBase = (baseSum.subtotal || 0) + liveInst + sysTransport + sysAccommodation + sysExtra * sysModelsQtySum
+          const effProfitPct = profitPct !== undefined && !isNaN(profitPct) ? profitPct : (baseSum.profitPct || 25)
+          const effDiscountPct = discountPct !== undefined && !isNaN(discountPct) ? discountPct : (baseSum.discountPct || 0)
+          const effProfitAmt = effCostBase * (effProfitPct / 100)
+          const effSubWithProfit = effCostBase + effProfitAmt
+          const effDiscountAmt = effSubWithProfit * (effDiscountPct / 100)
+          const effBeforeGst = effSubWithProfit - effDiscountAmt
+          const effGst = effBeforeGst * 0.18
+          const effSales = Math.round(effBeforeGst + effGst)
+          sysSummary = {
+            ...baseSum,
+            installation: liveInst,
+            transport: sysTransport,
+            accommodation: sysAccommodation,
+            extraAmount: sysExtra,
+            costBase: effCostBase,
+            profitPct: effProfitPct,
+            profitAmount: effProfitAmt,
+            subtotalWithProfit: effSubWithProfit,
+            discountPct: effDiscountPct,
+            discountAmount: effDiscountAmt,
+            beforeGst: effBeforeGst,
+            gst: effGst,
+            sales: effSales,
+          }
         }
-        sysBreakdown = (!isAdminOrOwner && sys.breakdown?.rows?.length)
-          ? sys.breakdown
-          : computeUnitWiseBreakdown(
+
+        const resolveSystemDimensions = (code: string, prevDim?: string): string | undefined => {
+          const rawW = Number(sysOv['Total cal!D3'] ?? wb.num('Total cal', 'D3'))
+          const rawHt = Number(sysOv['Total cal!C3'] ?? wb.num('Total cal', 'C3'))
+          const rawCols = Number(sysOv['Total cal!B3'] ?? wb.num('Total cal', 'B3'))
+          const dCell = code === 'SFMU' ? 'Total cal!E7' : code === 'SFFU' ? 'Total cal!E11' : (code === 'DFMU-D' || code === 'DFFU-D') ? 'Total cal!E19' : code === 'DFFU' ? 'Total cal!E15' : 'Total cal!E3'
+          const defaultD = (code === 'SFMU' || code === 'SFFU') ? 475 : 900
+          const rawD = Number(sysOv[dCell] ?? sysOv['Total cal!E3'] ?? wb.num('Total cal', dCell.split('!')[1]) ?? defaultD)
+          const w = rawW >= 500 ? rawW : undefined
+          const ht = rawHt >= 500 ? rawHt : undefined
+          const d = rawD >= 200 ? rawD : defaultD
+          const cols = rawCols > 0 ? rawCols : undefined
+          if (w && ht && cols) {
+            return `${ht} (HT) X ${w} (W)X ${d} (D) MM ${cols} Compartments`
+          }
+          return prevDim
+        }
+
+        if (!isAdminOrOwner && sys.breakdown?.rows?.length) {
+          sysBreakdown = {
+            ...sys.breakdown,
+            rows: sys.breakdown.rows.map((r: any) => ({
+              ...r,
+              dimensions: resolveSystemDimensions(r.model_code, r.dimensions) || r.dimensions,
+            })),
+          }
+        } else {
+          wb.setFormulaOverrides({ ...templateFormulaOverrides, ...sysFO })
+          wb.setOverrides(sysOv)
+          try {
+            sysBreakdown = computeUnitWiseBreakdown(
               sysSummary,
               wb,
               sysIncInst,
@@ -2131,26 +2193,34 @@ export function CalculatorPage({
               sysBodies || undefined,
               sysExtra,
             )
+          } finally {
+            wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
+            wb.setOverrides(overrides)
+          }
+        }
       } else {
         wb.setFormulaOverrides({ ...templateFormulaOverrides, ...sysFO })
         wb.setOverrides(sysOv)
-        const baseSum = summarize(wb, profitPct, discountPct, sysIncInst, sysExtra)
-        sysSummary = {
-          ...baseSum,
-          transport: sysTransport,
-          accommodation: sysAccommodation,
+        try {
+          const baseSum = summarize(wb, profitPct, discountPct, sysIncInst, sysExtra)
+          sysSummary = {
+            ...baseSum,
+            transport: sysTransport,
+            accommodation: sysAccommodation,
+          }
+          sysBreakdown = computeUnitWiseBreakdown(
+            sysSummary,
+            wb,
+            sysIncInst,
+            profitPct,
+            discountPct,
+            sysBodies || undefined,
+            sysExtra,
+          )
+        } finally {
+          wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
+          wb.setOverrides(overrides)
         }
-        sysBreakdown = computeUnitWiseBreakdown(
-          sysSummary,
-          wb,
-          sysIncInst,
-          profitPct,
-          discountPct,
-          sysBodies || undefined,
-          sysExtra,
-        )
-        wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
-        wb.setOverrides(overrides)
       }
 
       const rate = Math.round(srvSys?.rate ?? sysBreakdown?.finalBeforeGst ?? sysSummary?.beforeGst ?? 0)
@@ -3354,7 +3424,16 @@ export function CalculatorPage({
             sysOv['__extra_amount'] = sysExtra
             sysOv['__include_installation'] = sysIncInst ? 1 : 0
 
-            const sysSum = compiled?.summary || summary
+            const entryFormulaOverrides = { ...tplFormulas, ...(isCurrent ? formulaOverrides : (sys.formulaOverrides || {})) }
+            let sysSum = compiled?.summary
+            if (!sysSum || !isCurrent) {
+              const perSetTrans = Math.round(allocatedTransport / sysQty)
+              const perSetAcc = Math.round(allocatedAccommodation / sysQty)
+              const wbPerSetOv = { ...sysOv, 'Total cal!N24': perSetTrans, 'Total cal!N25': perSetAcc }
+              wbToExport.setFormulaOverrides(entryFormulaOverrides)
+              wbToExport.setOverrides(wbPerSetOv)
+              sysSum = summarize(wbToExport, effProfitPct, effDiscountPct, sysIncInst, sysExtra)
+            }
             const sysBeforeGst = compiled?.amount || Math.round((sysSum?.beforeGst || 0) * sysQty)
             const sysPreDisc = compiled?.pre_discount_amount || Math.round((sysSum?.subtotalWithProfit || sysSum?.beforeGst || 0) * sysQty)
             const sysProfitAmt = Math.round((sysSum?.profitAmount ?? ((sysSum?.beforeGst || 0) - (sysSum?.costBase || 0))) * sysQty)
@@ -3364,7 +3443,7 @@ export function CalculatorPage({
               bay: compiled?.bay || sys.bay || 3,
               setsQty: sysQty,
               overrides: sysOv,
-              formulaOverrides: { ...tplFormulas, ...(isCurrent ? formulaOverrides : (sys.formulaOverrides || {})) },
+              formulaOverrides: entryFormulaOverrides,
               profitPct: effProfitPct,
               discountPct: effDiscountPct,
               includeInstallation: sysIncInst,

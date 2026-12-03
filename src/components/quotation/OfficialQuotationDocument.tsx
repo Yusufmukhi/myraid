@@ -2459,15 +2459,27 @@ export function OfficialQuotationDocument({
             : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0)),
         pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
         pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0))),
-        items: s.items && s.items.length > 0 ? s.items : breakdownResult.rows.map((r, rIdx) => ({
-          id: String(rIdx + 1),
-          model_name: r.model_name,
-          model_code: r.model_code,
-          dimensions: r.dimensions,
-          unit_qty: r.qty,
-          rate: r.unit_rate_with_profit,
-          amount: r.total_price_with_profit,
-        })),
+        items: s.items && s.items.length > 0 ? s.items : breakdownResult.rows.map((r, rIdx) => {
+          const sysOv = s.overrides || {}
+          const ovW = Number(sysOv['Total cal!D3'])
+          const ovHt = Number(sysOv['Total cal!C3'])
+          const ovCols = Number(sysOv['Total cal!B3'])
+          const dKey = r.model_code === 'SFMU' ? 'Total cal!E7' : r.model_code === 'SFFU' ? 'Total cal!E11' : (r.model_code === 'DFMU-D' || r.model_code === 'DFFU-D') ? 'Total cal!E19' : r.model_code === 'DFFU' ? 'Total cal!E15' : 'Total cal!E3'
+          const defaultD = (r.model_code === 'SFMU' || r.model_code === 'SFFU') ? 475 : 900
+          const ovD = Number(sysOv[dKey] ?? sysOv['Total cal!E3'] ?? defaultD)
+          const itemDims = (ovW >= 500 || ovHt >= 500 || ovCols > 0)
+            ? `${ovHt >= 500 ? ovHt : 2200} (HT) X ${ovW >= 500 ? ovW : 1830} (W)X ${ovD >= 200 ? ovD : defaultD} (D) MM ${ovCols > 0 ? ovCols : 5} Compartments`
+            : r.dimensions
+          return {
+            id: String(rIdx + 1),
+            model_name: r.model_name,
+            model_code: r.model_code,
+            dimensions: itemDims,
+            unit_qty: r.qty,
+            rate: r.unit_rate_with_profit,
+            amount: r.total_price_with_profit,
+          }
+        }),
       }))
       setSets((prev) => {
         if (hasReorderedSetsRef.current && prev.length === normalized.length) {
@@ -2980,6 +2992,7 @@ export function OfficialQuotationDocument({
   }, [project.summary?.red_specs, sets.length, allSystemsHaveDoubleDrive, hasDoubleDrive, allTracksIdentical, projectTrackCount, wb, project.inputs])
 
   const [redSpecs, setRedSpecs] = useState<string[]>(defaultRedSpecs)
+  const [customRedSpecDraft, setCustomRedSpecDraft] = useState('')
 
   useEffect(() => {
     setRedSpecs(defaultRedSpecs)
@@ -4060,9 +4073,6 @@ export function OfficialQuotationDocument({
                       <th className="th-qty resizable-th" style={{ width: `${goodsColWidths.qty}px` }}>
                         Quantity
                       </th>
-                      <th className="th-set resizable-th" style={{ width: `${goodsColWidths.set}px` }}>
-                        Unit
-                      </th>
                       <th className="th-rate resizable-th" style={{ width: `${goodsColWidths.rate}px` }}>
                         Rate
                       </th>
@@ -4164,9 +4174,6 @@ export function OfficialQuotationDocument({
                             </td>
                             <td className="td-qty text-center font-bold" style={{ verticalAlign: 'middle', fontSize: '10.5px' }}>
                               {qtyVal}
-                            </td>
-                            <td className="td-set text-center font-bold" style={{ verticalAlign: 'middle', fontSize: '10px', textTransform: 'uppercase' }}>
-                              {row.unit || 'NOS'}
                             </td>
                             <td className="td-rate text-center font-mono" style={{ textAlign: 'center', verticalAlign: 'middle', fontWeight: 600, fontSize: '10.5px' }}>
                               {rateVal.toLocaleString('en-IN', {
@@ -4564,13 +4571,13 @@ export function OfficialQuotationDocument({
                             ))}
                           </div>
                         </td>
-                        <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>TOTAL</td>
+                        <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>TOTAL</td>
                         <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{(hasDiscount ? totalBeforeDiscount : subtotal).toFixed(2)}</td>
                       </tr>
                       {hasDiscount && (
                         <>
                           <tr className="summary-split-row discount-summary-row">
-                            <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle', color: '#dc2626' }}>
+                            <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle', color: '#dc2626' }}>
                               DISCOUNT ({Number(effectiveDiscountPct.toFixed(2))}%)
                             </td>
                             <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle', color: '#dc2626' }}>
@@ -4578,7 +4585,7 @@ export function OfficialQuotationDocument({
                             </td>
                           </tr>
                           <tr className="summary-split-row after-discount-row">
-                            <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle', background: '#f8fafc' }}>
+                            <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle', background: '#f8fafc' }}>
                               AFTER DISCOUNT
                             </td>
                             <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle', background: '#f8fafc' }}>
@@ -4588,15 +4595,15 @@ export function OfficialQuotationDocument({
                         </>
                       )}
                       <tr className="summary-split-row">
-                        <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GST 18%</td>
+                        <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GST 18%</td>
                         <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{gst18.toFixed(2)}</td>
                       </tr>
                       <tr className="summary-split-row">
-                        <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>ROUND OFF</td>
+                        <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>ROUND OFF</td>
                         <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{Math.abs(Number(roundOff)) > 0.001 ? roundOff : ''}</td>
                       </tr>
                       <tr className="summary-split-row grand-total-row">
-                        <td colSpan={!isManualGoodsMode && effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label grand text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GRAND TOTAL</td>
+                        <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label grand text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GRAND TOTAL</td>
                         <td className="td-sum-val grand text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{grandTotal.toFixed(2)}</td>
                       </tr>
                     </>
@@ -5963,7 +5970,7 @@ export function OfficialQuotationDocument({
                                 />
                               </div>
 
-                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1.2fr', gap: '6px' }}>
+                              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
                                 <div>
                                   <label className="tiny muted font-bold">Qty</label>
                                   <input
@@ -5977,20 +5984,6 @@ export function OfficialQuotationDocument({
                                       setManualGoodsRows((prev) =>
                                         prev.map((r, i) => (i === idx ? { ...r, quantity: isNaN(val) ? 0 : Math.max(0, val) } : r)),
                                       )
-                                    }}
-                                  />
-                                </div>
-                                <div>
-                                  <label className="tiny muted font-bold">Unit</label>
-                                  <input
-                                    type="text"
-                                    list="manual-unit-presets"
-                                    className="option-input-field"
-                                    placeholder="NOS"
-                                    value={row.unit}
-                                    onChange={(e) => {
-                                      const val = e.target.value
-                                      setManualGoodsRows((prev) => prev.map((r, i) => (i === idx ? { ...r, unit: val } : r)))
                                     }}
                                   />
                                 </div>
@@ -6021,15 +6014,6 @@ export function OfficialQuotationDocument({
                             </div>
                           )
                         })}
-                        <datalist id="manual-unit-presets">
-                          <option value="NOS" />
-                          <option value="SET" />
-                          <option value="LOT" />
-                          <option value="KG" />
-                          <option value="RMT" />
-                          <option value="UNIT" />
-                          <option value="SQFT" />
-                        </datalist>
                       </div>
                     </div>
                   )}
@@ -6443,7 +6427,67 @@ export function OfficialQuotationDocument({
                             </button>
                           )
                         })}
+
+                        <button
+                          type="button"
+                          className={`option-pill ${redSpecs.some((s) => s.toUpperCase().includes('POWDER COAT')) ? 'active' : ''}`}
+                          onClick={() => {
+                            setRedSpecs((prev) => {
+                              const hasPowder = prev.some((s) => s.toUpperCase().includes('POWDER COAT'))
+                              if (hasPowder) {
+                                return prev.filter((s) => !s.toUpperCase().includes('POWDER COAT'))
+                              }
+                              const hsnIdx = prev.findIndex((s) => s.toUpperCase().includes('HSN'))
+                              if (hsnIdx >= 0) {
+                                const copy = [...prev]
+                                copy.splice(hsnIdx, 0, 'POWDER COATED')
+                                return copy
+                              }
+                              return [...prev, 'POWDER COATED']
+                            })
+                          }}
+                          style={{ fontSize: '10px', padding: '3px 8px' }}
+                          title="Toggle Powder Coating line in Description of Goods (Red Specs)"
+                        >
+                          {redSpecs.some((s) => s.toUpperCase().includes('POWDER COAT')) ? '✓ Powder Coated' : '+ Powder Coating'}
+                        </button>
                       </div>
+                    </div>
+
+                    {/* Quick Add Custom Red Spec Input */}
+                    <div style={{ display: 'flex', gap: '4px', marginBottom: '8px' }}>
+                      <input
+                        type="text"
+                        className="option-input-field"
+                        placeholder="Add custom red spec (e.g. POWDER COATED RAL 7035)"
+                        value={customRedSpecDraft}
+                        onChange={(e) => setCustomRedSpecDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            const trimmed = customRedSpecDraft.trim().toUpperCase()
+                            if (trimmed) {
+                              setRedSpecs((prev) => [...prev, trimmed])
+                              setCustomRedSpecDraft('')
+                            }
+                          }
+                        }}
+                        style={{ flex: 1, fontSize: '11px', padding: '4px 7px', borderColor: '#fca5a5' }}
+                      />
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        onClick={() => {
+                          const trimmed = customRedSpecDraft.trim().toUpperCase()
+                          if (trimmed) {
+                            setRedSpecs((prev) => [...prev, trimmed])
+                            setCustomRedSpecDraft('')
+                          }
+                        }}
+                        style={{ fontSize: '11px', color: '#b91c1c', borderColor: '#fca5a5', padding: '0 8px' }}
+                      >
+                        + Add
+                      </button>
                     </div>
 
                     {/* Editable Specification Lines */}

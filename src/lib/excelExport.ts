@@ -1115,6 +1115,24 @@ export function exportMultiSystemWorkbookToXLSX(
   const firstSysRow = masterRows.length + 1 // 1-based Excel row
   let totalCombinedSets = 0
   let totalCombinedBodiesAll = 0
+  let grandExWorks = 0
+  let grandInst = 0
+  let grandTrans = 0
+  let grandAcc = 0
+  let grandExtraTotal = 0
+  let grandCostBase = 0
+  let grandProfitAmt = 0
+  let grandWithProfit = 0
+  let grandDiscAmt = 0
+  let grandNetBeforeGst = 0
+  let grandGstAmt = 0
+  let grandInclGst = 0
+  let grandSpWt = 0
+  let grandTrWt = 0
+  let grandTotWt = 0
+  let grandMachWt = 0
+  let grandPcAmt = 0
+  let grandLabAmt = 0
 
   systemSheetsMeta.forEach(({ sys, idx, tcTab }) => {
     const excelRow = masterRows.length + 1
@@ -1149,6 +1167,25 @@ export function exportMultiSystemWorkbookToXLSX(
     const machWt = (sys.summary?.weightWithMachine || 0) * setsQty
     const pcAmt = (sys.summary?.powderTotal || 0) * setsQty
     const labAmt = (sys.summary?.labourSubtotal || 0) * setsQty
+
+    grandExWorks += exWorks
+    grandInst += inst
+    grandTrans += trans
+    grandAcc += acc
+    grandExtraTotal += extraTotal
+    grandCostBase += costBase
+    grandProfitAmt += profitAmt
+    grandWithProfit += withProfit
+    grandDiscAmt += discAmt
+    grandNetBeforeGst += netBeforeGst
+    grandGstAmt += gstAmt
+    grandInclGst += inclGst
+    grandSpWt += spWt
+    grandTrWt += trWt
+    grandTotWt += totWt
+    grandMachWt += machWt
+    grandPcAmt += pcAmt
+    grandLabAmt += labAmt
 
     const rIdx = masterRows.length
     masterRows.push([
@@ -1228,8 +1265,8 @@ export function exportMultiSystemWorkbookToXLSX(
 
   masterRows.push([
     '', 'TOTAL (ALL SYSTEMS)', '', totalCombinedSets, '', '', totalCombinedBodiesAll,
-    0, 0, 0, 0, 0, 0, globalOptions.profitPct, 0, '', 0, globalOptions.discountPct, 0, '', 0, 0, 0,
-    0, 0, 0, 0, 0, 0,
+    grandExWorks, grandInst, grandTrans, grandAcc, grandExtraTotal, grandCostBase, globalOptions.profitPct, grandProfitAmt, '', grandWithProfit, globalOptions.discountPct, grandDiscAmt, '', grandNetBeforeGst, grandGstAmt, grandInclGst,
+    grandSpWt, grandTrWt, grandTotWt, grandMachWt, grandPcAmt, grandLabAmt,
   ])
   const sumCols: Array<[number, string, string?]> = [
     [3, 'D'], [6, 'G'], [7, 'H', cellMoneyFmt], [8, 'I', cellMoneyFmt], [9, 'J', cellMoneyFmt],
@@ -1259,23 +1296,23 @@ export function exportMultiSystemWorkbookToXLSX(
 
   // Section 2: Commercial Grand Totals Block
   masterRows.push(['CONSOLIDATED COMMERCIAL SUMMARY (QUOTATION TOTALS)'])
-  const summaryPairs: Array<[string, string, string]> = [
-    ['Total Ex-Works (All Systems & Sets)', `H${totalExcelRow}`, cellMoneyFmt],
-    ['Total Installation Charges', `I${totalExcelRow}`, cellMoneyFmt],
-    ['Total Transportation Charges', `J${totalExcelRow}`, cellMoneyFmt],
-    ['Total Accommodation Charges', `K${totalExcelRow}`, cellMoneyFmt],
-    ['Total Extra Charges', `L${totalExcelRow}`, cellMoneyFmt],
-    ['Total Direct Cost Base', `M${totalExcelRow}`, cellMoneyFmt],
-    [`Profit (${globalOptions.profitPct}%)`, `O${totalExcelRow}`, cellMoneyFmt],
-    ['Subtotal With Profit (Before Discount)', `Q${totalExcelRow}`, cellMoneyFmt],
-    [`Discount (${globalOptions.discountPct}%)`, `S${totalExcelRow}`, cellMoneyFmt],
-    ['Net Quotation Total (Before GST)', `U${totalExcelRow}`, cellMoneyFmt],
-    ['GST @ 18%', `V${totalExcelRow}`, cellMoneyFmt],
-    ['GRAND TOTAL (INCL. 18% GST)', `W${totalExcelRow}`, cellMoneyFmt],
+  const summaryPairs: Array<[string, string, string, number]> = [
+    ['Total Ex-Works (All Systems & Sets)', `H${totalExcelRow}`, cellMoneyFmt, grandExWorks],
+    ['Total Installation Charges', `I${totalExcelRow}`, cellMoneyFmt, grandInst],
+    ['Total Transportation Charges', `J${totalExcelRow}`, cellMoneyFmt, grandTrans],
+    ['Total Accommodation Charges', `K${totalExcelRow}`, cellMoneyFmt, grandAcc],
+    ['Total Extra Charges', `L${totalExcelRow}`, cellMoneyFmt, grandExtraTotal],
+    ['Total Direct Cost Base', `M${totalExcelRow}`, cellMoneyFmt, grandCostBase],
+    [`Profit (${globalOptions.profitPct}%)`, `O${totalExcelRow}`, cellMoneyFmt, grandProfitAmt],
+    ['Subtotal With Profit (Before Discount)', `Q${totalExcelRow}`, cellMoneyFmt, grandWithProfit],
+    [`Discount (${globalOptions.discountPct}%)`, `S${totalExcelRow}`, cellMoneyFmt, grandDiscAmt],
+    ['Net Quotation Total (Before GST)', `U${totalExcelRow}`, cellMoneyFmt, grandNetBeforeGst],
+    ['GST @ 18%', `V${totalExcelRow}`, cellMoneyFmt, grandGstAmt],
+    ['GRAND TOTAL (INCL. 18% GST)', `W${totalExcelRow}`, cellMoneyFmt, grandInclGst],
   ]
-  summaryPairs.forEach(([label, formulaExpr, fmt], idx) => {
+  summaryPairs.forEach(([label, formulaExpr, fmt, cachedVal], idx) => {
     const rIdx = masterRows.length
-    masterRows.push([label, null, 0])
+    masterRows.push([label, null, cachedVal])
     masterFormulas.push({ r: rIdx, c: 2, f: formulaExpr, fmt })
     const isGrand = idx === summaryPairs.length - 1
     masterStyles.push({

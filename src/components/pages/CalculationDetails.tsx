@@ -98,45 +98,47 @@ export function CalculationDetails({
 
   const selectedSys = systems && systems[currentSystemIdx] ? systems[currentSystemIdx] : null
 
+  const activeSysIdxProp = typeof activeSystemIndex === 'number' && activeSystemIndex >= 0 ? activeSystemIndex : 0
+
   const effectiveSysOverrides = useMemo(() => {
-    if (currentSystemIdx === 0) {
+    if (currentSystemIdx === activeSysIdxProp) {
       return { ...(selectedSys?.overrides || {}), ...overrides }
     }
     if (selectedSys && selectedSys.overrides && Object.keys(selectedSys.overrides).length > 0) {
       return selectedSys.overrides
     }
     return {}
-  }, [selectedSys, currentSystemIdx, overrides])
+  }, [selectedSys, currentSystemIdx, activeSysIdxProp, overrides])
 
   const effectiveSysFormulaOverrides = useMemo(() => {
-    if (currentSystemIdx === 0) {
+    if (currentSystemIdx === activeSysIdxProp) {
       return { ...(selectedSys?.formulaOverrides || {}), ...formulaOverrides }
     }
     if (selectedSys && selectedSys.formulaOverrides && Object.keys(selectedSys.formulaOverrides).length > 0) {
       return selectedSys.formulaOverrides
     }
     return {}
-  }, [selectedSys, currentSystemIdx, formulaOverrides])
+  }, [selectedSys, currentSystemIdx, activeSysIdxProp, formulaOverrides])
 
   const effectiveSysC2COverrides = useMemo(() => {
-    if (currentSystemIdx === 0) {
+    if (currentSystemIdx === activeSysIdxProp) {
       return { ...(selectedSys?.c2c_overrides || {}), ...c2cOverrides }
     }
     if (selectedSys && selectedSys.c2c_overrides) {
       return selectedSys.c2c_overrides
     }
     return {}
-  }, [selectedSys, currentSystemIdx, c2cOverrides])
+  }, [selectedSys, currentSystemIdx, activeSysIdxProp, c2cOverrides])
 
   const effectiveSysC2CFormulaOverrides = useMemo(() => {
-    if (currentSystemIdx === 0) {
+    if (currentSystemIdx === activeSysIdxProp) {
       return { ...(selectedSys?.c2c_formula_overrides || {}), ...c2cFormulaOverrides }
     }
     if (selectedSys && selectedSys.c2c_formula_overrides) {
       return selectedSys.c2c_formula_overrides
     }
     return {}
-  }, [selectedSys, currentSystemIdx, c2cFormulaOverrides])
+  }, [selectedSys, currentSystemIdx, activeSysIdxProp, c2cFormulaOverrides])
 
   const handleApplyInput = (key: string, value: number | null | undefined, targetWorkbook: 'actual' | 'c2c' = 'actual') => {
     const targetWb = targetWorkbook === 'c2c'
@@ -315,12 +317,16 @@ export function CalculationDetails({
 
       const sysQty = Math.max(1, Number(activeSys?.quantity) || 1)
       const subtotalBeforeGst = activeWb.num('Total cal', 'N27') || 0
-      const profitPctVal = effectiveSysOverrides['__profit_pct'] !== undefined
-        ? Number(effectiveSysOverrides['__profit_pct'])
-        : (activeWb.num('Total cal', 'C26') || 25)
+      const profitPctVal = effectiveSysOverrides['Total cal!C26'] !== undefined
+        ? Number(effectiveSysOverrides['Total cal!C26'])
+        : (effectiveSysOverrides['__profit_pct'] !== undefined
+          ? Number(effectiveSysOverrides['__profit_pct'])
+          : (overrides['Total cal!C26'] !== undefined
+            ? Number(overrides['Total cal!C26'])
+            : (overrides['__profit_pct'] !== undefined ? Number(overrides['__profit_pct']) : (activeWb.num('Total cal', 'C26') || 25))))
       const discountPctVal = effectiveSysOverrides['__discount_pct'] !== undefined
         ? Number(effectiveSysOverrides['__discount_pct'])
-        : 0
+        : (overrides['__discount_pct'] !== undefined ? Number(overrides['__discount_pct']) : 0)
       const includeInstVal = effectiveSysOverrides['__include_installation'] !== undefined
         ? Number(effectiveSysOverrides['__include_installation']) !== 0
         : (activeSys?.includeInstallation !== false)

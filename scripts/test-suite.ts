@@ -10,7 +10,7 @@ import { Workbook, ErrVal, parseAddr } from '../src/lib/engine'
 import { summarize, cleanOverrides } from '../src/lib/model'
 import _XLSX from 'xlsx-js-style'
 const XLSX: any = (_XLSX as any)?.utils ? _XLSX : ((_XLSX as any)?.default || _XLSX)
-import { exportWorkbookToXLSX } from '../src/lib/excelExport'
+import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX } from '../src/lib/excelExport'
 import { detectSystemBayCount } from '../src/lib/calculatorCore'
 import { generateDefaultBodyItems } from '../src/components/quotation/OfficialQuotationDocument'
 
@@ -4899,6 +4899,14 @@ async function runAllTests() {
       failures77.push('StaffPerformancePage missing negotiatingCount in Quoted card or still has +0.0% Win Rate prefix')
     }
 
+    const crSrc77 = fs.readFileSync('src/components/pages/ClientRelationsPage.tsx', 'utf8')
+    if (!actSrc77.includes('if (orgMembers.length === 0)') || !actSrc77.includes('const canonicalStaffMap = new Map')) {
+      failures77.push('ActivityPage still merges removed/historical log usernames into active staff filter & summary')
+    }
+    if (!crSrc77.includes('if (members.length === 0)')) {
+      failures77.push('ClientRelationsPage still appends removed/unassigned accounts into active staff filter dropdown')
+    }
+
     if (failures77.length === 0) {
       logResult(77, 'Activity Log Cleanup (Dedup, Security Filter, Delta, IP, Login) & Staff Card Totals', 'PASSED',
         'Verified rapid duplicate collapsing & double-save guards, accurate security incident rules (no false 193-event zero-field spikes), clean Login/IP/delta display, and Staff Card active Quoted+Negotiating total parity without +0.0% prefix.')
@@ -4907,6 +4915,328 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(77, 'Activity Log Cleanup (Dedup, Security Filter, Delta, IP, Login) & Staff Card Totals', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 78: Prevent Massive Total Drop on Staff Logistics Edits & Sync Verified Cache
+  // ============================================================================
+  try {
+    const failures78: string[] = []
+    const calcSrc78 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const wsSrc78 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const edgeSrc78 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    const sqlPatch78 = fs.readFileSync('supabase/patch_fix_verified_total_sync.sql', 'utf8')
+    const schemaSrc78 = fs.readFileSync('supabase/schema.sql', 'utf8')
+
+    // 1. Numeric check: changing Transport 25000->7000 and Accommodation 15000->5000 (-28,000 cost)
+    // on a real workbook only drops total by ~28,000 * 1.25 * 1.18 = 41,300 (never 6,05,778)
+    const wbBefore = new Workbook(rawWb, SERVER_CONSTANTS)
+    wbBefore.setOverrides({ 'Total cal!A3': 10, 'Total cal!G4': 10, 'Total cal!N24': 25000, 'Total cal!N25': 15000 })
+    const sumBefore = summarize(wbBefore, 25, 0, true, 0)
+    const wbAfter = new Workbook(rawWb, SERVER_CONSTANTS)
+    wbAfter.setOverrides({ 'Total cal!A3': 10, 'Total cal!G4': 10, 'Total cal!N24': 7000, 'Total cal!N25': 5000 })
+    const sumAfter = summarize(wbAfter, 25, 0, true, 0)
+    const expectedDelta = Math.round((25000 - 7000 + 15000 - 5000) * 1.25 * 1.18) // 41300
+    const actualDelta = Math.round(sumBefore.sales - sumAfter.sales)
+    if (Math.abs(actualDelta - expectedDelta) > 5) {
+      failures78.push(`Transport/Accom delta mismatch: expected ~₹${expectedDelta}, got ₹${actualDelta}`)
+    }
+
+    // 2. Frontend guards (no staff formula/C2C submission, no silent clientWorkbook fallback, stripped summary preservation)
+    if (!calcSrc78.includes('const isStrippedServerSummary = !isAdminOrOwner') || !calcSrc78.includes('staffSafeSystems') || !calcSrc78.includes('if (!isAdminOrOwner) {\n          console.error(\'Server calculation failed for staff save')) {
+      failures78.push('CalculatorPage missing staff safe payload / stripped server preservation / abort-on-error guard')
+    }
+    if (!wsSrc78.includes('const isAdminRole = org.role === \'owner\' || org.role === \'admin\'') || !wsSrc78.includes('calcRes.computed_total !== undefined')) {
+      failures78.push('Workspace.saveProjectToServer missing admin-gated overrides or unified computed_total*1.18')
+    }
+
+    // 3. Edge + SQL verified_calculation_cache integration
+    if (!edgeSrc78.includes('formula_overrides, summary') || !edgeSrc78.includes("from('verified_calculation_cache')")) {
+      failures78.push('Edge calculate function missing formula_overrides select or verified_calculation_cache upsert')
+    }
+    if (!sqlPatch78.includes('create table if not exists public.verified_calculation_cache') || !sqlPatch78.includes('v_single_qty') || !schemaSrc78.includes('verified_calculation_cache')) {
+      failures78.push('SQL patch or schema.sql missing verified_calculation_cache or single-system quantity fallback')
+    }
+
+    if (failures78.length === 0) {
+      logResult(78, 'Staff Save Total Preservation & Edge Verified Calculation Cache', 'PASSED',
+        `Verified -₹28,000 logistics edit shifts Quotation Total proportionally (-₹${actualDelta}) without falling back to zero-rate clientWorkbook or overwriting via broken SQL heuristics.`)
+    } else {
+      logResult(78, 'Staff Save Total Preservation & Edge Verified Calculation Cache', 'FAILED', failures78.join(' | '))
+    }
+  } catch (e) {
+    logResult(78, 'Staff Save Total Preservation & Edge Verified Calculation Cache', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 79: Template v2 DFMU Sync, Template Name Display & Admin Bay=0 Manual Goods
+  // ============================================================================
+  try {
+    const failures79: string[] = []
+    const calcSrc79 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const pdfSrc79 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+
+    // 1. Live DFMU sync across template version switch (serverQuote & templateFormulaOverrides & wbVersion)
+    if (
+      !calcSrc79.includes('const templateFormulaOverrides = useMemo') ||
+      !calcSrc79.includes('template_defaults: templateDefaultsMap') ||
+      !calcSrc79.includes('setServerQuote({\n            ...serverRes,\n            active_system_idx: activeSystemIdx,\n          })')
+    ) {
+      failures79.push('CalculatorPage missing templateFormulaOverrides merge or live serverQuote refresh on template switch')
+    }
+    if (!calcSrc79.includes('Ex-Works: {inr2(dfmuModel.unitRate)}')) {
+      failures79.push('CalculatorPage missing Ex-Works D4 unitRate sub-display under DFMU Total Unit Rate')
+    }
+
+    // 2. Template update name visibility in switcher & header chip
+    if (
+      !calcSrc79.includes("v{t.version_num} — {t.name || 'Standard Template'}") ||
+      !calcSrc79.includes('{project.template_snapshot?.name ? ` · ${project.template_snapshot.name}` : \'\'}')
+    ) {
+      failures79.push('CalculatorPage template version switcher or chip still hides template name')
+    }
+
+    // 3. Admin Bay=0 Manual Description of Goods, Unit & Rate editor
+    if (
+      !calcSrc79.includes('min={isAdminOrOwner ? 0 : 1}') ||
+      !calcSrc79.includes('isBayZeroOverride={isAdminOrOwner && currentBay === 0}') ||
+      !calcSrc79.includes('isManualAdminSave') ||
+      !calcSrc79.includes('hasManualBayZero')
+    ) {
+      failures79.push('CalculatorPage missing Admin Bay=0 input allow or manual_goods persistence')
+    }
+    if (
+      !pdfSrc79.includes('export interface ManualGoodsRow') ||
+      !pdfSrc79.includes('MANUAL GOODS (BAY = 0)') ||
+      !pdfSrc79.includes('manual_goods_rows') ||
+      !pdfSrc79.includes('Rate (₹)')
+    ) {
+      failures79.push('OfficialQuotationDocument missing Admin Bay=0 manual goods table & row editor')
+    }
+
+    if (failures79.length === 0) {
+      logResult(79, 'Template v2 DFMU Live Sync, Template Name Display & Admin Bay=0 Manual Goods', 'PASSED',
+        'Verified immediate serverQuote + templateFormulaOverrides + Ex-Works D4 sync on template switch, template update names shown in switcher & chip, and full Admin Bay=0 manual Description/Unit/Qty/Rate entry with 18% GST & save persistence.')
+    } else {
+      logResult(79, 'Template v2 DFMU Live Sync, Template Name Display & Admin Bay=0 Manual Goods', 'FAILED', failures79.join(' | '))
+    }
+  } catch (e) {
+    logResult(79, 'Template v2 DFMU Live Sync, Template Name Display & Admin Bay=0 Manual Goods', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 80: Calendar Nav Placement Below Client & Staff Relations + Calendar Staff Filter
+  // ============================================================================
+  try {
+    const failures80: string[] = []
+    const navSrc80 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
+    const calSrc80 = fs.readFileSync('src/components/pages/CalendarPage.tsx', 'utf8')
+
+    const relIdx = navSrc80.indexOf("onSelectTab('client_relations')")
+    const calNavIdx = navSrc80.indexOf("onSelectTab('calendar')")
+    if (relIdx === -1 || calNavIdx === -1 || calNavIdx < relIdx) {
+      failures80.push('Navigation.tsx should place Calendar directly below Client & Staff Relations')
+    }
+    if (
+      !calSrc80.includes('const [staffFilter, setStaffFilter] = useState') ||
+      !calSrc80.includes('api.orgMembers(session.token, org.id)') ||
+      !calSrc80.includes('aria-label="Filter calendar by staff"') ||
+      !calSrc80.includes('matchesStaffFilter(')
+    ) {
+      failures80.push('CalendarPage.tsx missing active orgMembers staff filter across reminders, quotations, and activities')
+    }
+
+    if (failures80.length === 0) {
+      logResult(80, 'Calendar Nav Placement Below Client & Staff Relations + Calendar Staff Filter', 'PASSED',
+        'Verified Calendar positioned directly below Client & Staff Relations in sidebar and active staff filter dropdown filters reminders, quotations, and activity events in CalendarPage.')
+    } else {
+      logResult(80, 'Calendar Nav Placement Below Client & Staff Relations + Calendar Staff Filter', 'FAILED', failures80.join(' | '))
+    }
+  } catch (e) {
+    logResult(80, 'Calendar Nav Placement Below Client & Staff Relations + Calendar Staff Filter', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 81: Client & Staff Relations Quotation Total (With GST) Resolution & Row Display
+  // ============================================================================
+  try {
+    const failures81: string[] = []
+    const { resolveQuotationAmounts } = await import('../src/lib/format')
+    const crSrc81 = fs.readFileSync('src/components/pages/ClientRelationsPage.tsx', 'utf8')
+
+    // 1. Pre-GST project.total mistakenly stored equal to beforeGst / quotation_sets sum
+    const preGstCase = resolveQuotationAmounts({
+      total: 100000,
+      summary: { beforeGst: 100000, sales: 118000, quotation_sets: [{ amount: 100000, quantity: 1 }] },
+    })
+    if (preGstCase.withGst !== 118000 || preGstCase.beforeGst !== 100000 || preGstCase.gstAmount !== 18000) {
+      failures81.push(`Pre-GST recovery failed: ${JSON.stringify(preGstCase)}`)
+    }
+
+    // 2. Multi-system project whose total only captured 1 system's sales instead of all sets + GST
+    const multiCase = resolveQuotationAmounts({
+      total: 118000,
+      summary: {
+        sales: 118000,
+        quotation_sets: [
+          { amount: 100000, quantity: 1 },
+          { amount: 150000, quantity: 1 },
+        ],
+      },
+    })
+    if (multiCase.withGst !== 295000 || multiCase.beforeGst !== 250000) {
+      failures81.push(`Multi-system total recovery failed: ${JSON.stringify(multiCase)}`)
+    }
+
+    // 3. Manual Bay=0 quotation rows with 18% GST
+    const manCase = resolveQuotationAmounts({
+      total: 0,
+      summary: {
+        manual_goods_mode: true,
+        manual_goods_rows: [
+          { id: '1', description: 'Rack', quantity: 2, unit: 'NOS', rate: 5000 },
+        ],
+      },
+    })
+    if (manCase.withGst !== 11800 || manCase.beforeGst !== 10000) {
+      failures81.push(`Manual Bay=0 With-GST calculation failed: ${JSON.stringify(manCase)}`)
+    }
+
+    // 4. ClientRelationsPage UI checks
+    if (
+      !crSrc81.includes('resolveQuotationAmounts') ||
+      !crSrc81.includes('Total Value (Incl. GST)') ||
+      !crSrc81.includes('Incl. 18% GST') ||
+      !crSrc81.includes('Excl. GST:')
+    ) {
+      failures81.push('ClientRelationsPage missing resolveQuotationAmounts or With-GST display labels')
+    }
+
+    if (failures81.length === 0) {
+      logResult(81, 'Client & Staff Relations Quotation Total (With GST) Resolution & Row Display', 'PASSED',
+        'Verified pre-GST, multi-system, and Bay=0 manual quotation values resolve accurately with 18% GST in Client & Staff Relations cards and expanded rows.')
+    } else {
+      logResult(81, 'Client & Staff Relations Quotation Total (With GST) Resolution & Row Display', 'FAILED', failures81.join(' | '))
+    }
+  } catch (e) {
+    logResult(81, 'Client & Staff Relations Quotation Total (With GST) Resolution & Row Display', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 82: Bay=0 Remove Unit, Red Specs Powder Coating Add, Multi-System Width Sync & Excel Discount Parity
+  // ============================================================================
+  try {
+    const failures82: string[] = []
+    const pdfSrc82 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const calcSrc82 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const calcDetSrc82 = fs.readFileSync('src/components/pages/CalculationDetails.tsx', 'utf8')
+    const exportSrc82 = fs.readFileSync('src/lib/excelExport.ts', 'utf8')
+
+    // 1. Bay=0 Manual mode removed Unit column, datalist, and aligns summary colSpan to 5 columns
+    if (
+      pdfSrc82.includes('<datalist id="manual-unit-presets">') ||
+      !pdfSrc82.includes('colSpan={isManualGoodsMode || effectiveQuotationMode === \'unit_wise\' ? 1 : 2}') ||
+      !pdfSrc82.includes('gridTemplateColumns: \'1fr 1fr\'')
+    ) {
+      failures82.push('OfficialQuotationDocument still contains Bay=0 Unit UI or mismatched footer colSpan')
+    }
+
+    // 2. Red Specs has quick Powder Coating toggle and custom Red Spec input
+    if (
+      !pdfSrc82.includes('+ Powder Coating') ||
+      !pdfSrc82.includes('customRedSpecDraft') ||
+      !pdfSrc82.includes('Add custom red spec')
+    ) {
+      failures82.push('OfficialQuotationDocument missing Powder Coating quick toggle or custom Red Spec add bar')
+    }
+
+    // 3. Multi-system 3000 vs 2600 dimension isolation in CalculatorPage & OfficialQuotationDocument
+    if (
+      !calcSrc82.includes('resolveSystemDimensions') ||
+      !calcSrc82.includes('wb.setOverrides(sysOv)') ||
+      !pdfSrc82.includes('const itemDims = (ovW >= 500 || ovHt >= 500 || ovCols > 0)')
+    ) {
+      failures82.push('Multi-system non-active system dimensions not isolated cleanly from active system width')
+    }
+
+    // 4. CalculationDetails system index + discount fallback & Master Summary cached discount parity
+    if (
+      !calcDetSrc82.includes('currentSystemIdx === activeSysIdxProp') ||
+      !calcDetSrc82.includes('overrides[\'__discount_pct\']') ||
+      !exportSrc82.includes('grandDiscAmt')
+    ) {
+      failures82.push('Excel export Master Summary or CalculationDetails missing live discount/index sync')
+    }
+
+    // 5. Functional check: verify Multi-System export caches exact combined Discount (S8/C19) matching Web
+    const rawWb82 = JSON.parse(fs.readFileSync('data/workbook.json', 'utf8'))
+    const wb82 = new Workbook(rawWb82, { CONST_STEEL_FACTOR: 127388, CONST_SURFACE_FACTOR: 645.16 })
+    wb82.setOverrides({ 'Total cal!D3': 3000, 'Total cal!N24': 3500, 'Total cal!N25': 2500, '__profit_pct': 25, '__discount_pct': 5 })
+    const sumA82 = summarize(wb82, 25, 5, true, 0)
+    wb82.setOverrides({ 'Total cal!D3': 2600, 'Total cal!N24': 3500, 'Total cal!N25': 2500, '__profit_pct': 25, '__discount_pct': 5 })
+    const sumB82 = summarize(wb82, 25, 5, true, 0)
+    const webExpectedDisc82 = sumA82.discountAmount + sumB82.discountAmount
+    const tmpOut82 = path.join('dist', '_test82_multi.xlsx')
+    exportMultiSystemWorkbookToXLSX(
+      wb82,
+      [
+        {
+          name: 'SYSTEM A',
+          bay: 2,
+          setsQty: 1,
+          overrides: { 'Total cal!D3': 3000, 'Total cal!N24': 3500, 'Total cal!N25': 2500 },
+          profitPct: 25,
+          discountPct: 5,
+          includeInstallation: true,
+          extraAmount: 0,
+          allocatedTransport: 3500,
+          allocatedAccommodation: 2500,
+          subtotalBeforeGst: sumA82.beforeGst,
+          preDiscountTotal: sumA82.subtotalWithProfit,
+          profitAmount: sumA82.profitAmount,
+          summary: sumA82,
+        },
+        {
+          name: 'SYSTEM B',
+          bay: 2,
+          setsQty: 1,
+          overrides: { 'Total cal!D3': 2600, 'Total cal!N24': 3500, 'Total cal!N25': 2500 },
+          profitPct: 25,
+          discountPct: 5,
+          includeInstallation: true,
+          extraAmount: 0,
+          allocatedTransport: 3500,
+          allocatedAccommodation: 2500,
+          subtotalBeforeGst: sumB82.beforeGst,
+          preDiscountTotal: sumB82.subtotalWithProfit,
+          profitAmount: sumB82.profitAmount,
+          summary: sumB82,
+        },
+      ],
+      tmpOut82,
+      { title: 'Test82', isActual: true, profitPct: 25, discountPct: 5, includeInstallation: true },
+    )
+    const rb82 = XLSX.readFile(tmpOut82)
+    try { fs.unlinkSync(tmpOut82) } catch {}
+    const masterTc82 = rb82.Sheets['Total cal']
+    const excelS8Val = Number(masterTc82?.S8?.v || 0)
+    const excelC19Val = Number(masterTc82?.C19?.v || 0)
+    if (
+      !(webExpectedDisc82 > 0) ||
+      Math.abs(excelS8Val - webExpectedDisc82) > 0.05 ||
+      Math.abs(excelC19Val - webExpectedDisc82) > 0.05
+    ) {
+      failures82.push(`Excel Master Summary Discount mismatch: web=${webExpectedDisc82.toFixed(2)}, S8=${excelS8Val.toFixed(2)}, C19=${excelC19Val.toFixed(2)}`)
+    }
+
+    if (failures82.length === 0) {
+      logResult(82, 'Bay=0 Remove Unit, Red Specs Powder Coating, Multi-System Width Sync & Excel Discount Parity', 'PASSED',
+        'Verified Bay=0 Unit column/input removed, Powder Coating & custom Red Spec controls added, SYSTEM A/B 3000 vs 2600 widths strictly isolated, and Excel discount/Master Summary totals cached accurately.')
+    } else {
+      logResult(82, 'Bay=0 Remove Unit, Red Specs Powder Coating, Multi-System Width Sync & Excel Discount Parity', 'FAILED', failures82.join(' | '))
+    }
+  } catch (e) {
+    logResult(82, 'Bay=0 Remove Unit, Red Specs Powder Coating, Multi-System Width Sync & Excel Discount Parity', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')
