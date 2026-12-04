@@ -16,6 +16,7 @@ interface Props {
   onSelectSystem?: (idx: number) => void
   overrides?: Overrides
   formulaOverrides?: Record<string, string>
+  templateFormulaOverrides?: Record<string, string>
   c2cOverrides?: Overrides
   c2cFormulaOverrides?: Record<string, string>
   setInput: (key: string, value: number | null | undefined, targetWorkbook?: 'actual' | 'c2c') => void
@@ -58,6 +59,7 @@ export function CalculationDetails({
   onSelectSystem,
   overrides = {},
   formulaOverrides = {},
+  templateFormulaOverrides,
   c2cOverrides = {},
   c2cFormulaOverrides = {},
   setInput,
@@ -231,12 +233,16 @@ export function CalculationDetails({
         const act = new Workbook(res.actual_workbook, res.named_constants)
         const c2c = new Workbook(res.c2c_workbook, res.named_constants)
         const tplDefs = wb.getTemplateDefaults()
-        const mergedActualFormulas = { ...wb.getFormulaOverrides(), ...effectiveSysFormulaOverrides }
+        const c2cTplDefs = c2cWb ? c2cWb.getTemplateDefaults() : {}
+        const baseTplFormulas = templateFormulaOverrides !== undefined
+          ? templateFormulaOverrides
+          : (currentSystemIdx === 0 || !systems || systems.length <= 1 ? wb.getFormulaOverrides() : {})
+        const mergedActualFormulas = { ...baseTplFormulas, ...effectiveSysFormulaOverrides }
         act.setTemplateDefaults(tplDefs)
         act.setOverrides(effectiveSysOverrides)
         act.setFormulaOverrides(mergedActualFormulas)
-        c2c.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs))
-        c2c.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides), ...effectiveSysC2COverrides })
+        c2c.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs, c2cTplDefs))
+        c2c.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides, c2cTplDefs), ...effectiveSysC2COverrides })
         c2c.setFormulaOverrides({ ...mergedActualFormulas, ...effectiveSysC2CFormulaOverrides })
         setServerWb({ actual: act, c2c })
         if (res.metadata) setServerMeta(res.metadata)
@@ -257,29 +263,34 @@ export function CalculationDetails({
   // Synchronize overrides & template defaults across all 15 sheets into active server workbooks
   useEffect(() => {
     const tplDefs = wb.getTemplateDefaults()
-    const mergedActualFormulas = { ...wb.getFormulaOverrides(), ...effectiveSysFormulaOverrides }
+    const c2cTplDefs = c2cWb ? c2cWb.getTemplateDefaults() : {}
+    const baseTplFormulas = templateFormulaOverrides !== undefined
+      ? templateFormulaOverrides
+      : (currentSystemIdx === 0 || !systems || systems.length <= 1 ? wb.getFormulaOverrides() : {})
+    const mergedActualFormulas = { ...baseTplFormulas, ...effectiveSysFormulaOverrides }
     if (serverWb) {
       serverWb.actual.setTemplateDefaults(tplDefs)
       serverWb.actual.setOverrides(effectiveSysOverrides)
       serverWb.actual.setFormulaOverrides(mergedActualFormulas)
-      serverWb.c2c.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs))
-      serverWb.c2c.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides), ...effectiveSysC2COverrides })
+      serverWb.c2c.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs, c2cTplDefs))
+      serverWb.c2c.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides, c2cTplDefs), ...effectiveSysC2COverrides })
       serverWb.c2c.setFormulaOverrides({ ...mergedActualFormulas, ...effectiveSysC2CFormulaOverrides })
       setRenderVer((v) => v + 1)
     } else {
       wb.setOverrides(effectiveSysOverrides)
       wb.setFormulaOverrides(mergedActualFormulas)
       if (c2cWb) {
-        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs))
-        c2cWb.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides), ...effectiveSysC2COverrides })
+        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs, c2cTplDefs))
+        c2cWb.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides, c2cTplDefs), ...effectiveSysC2COverrides })
         c2cWb.setFormulaOverrides({ ...mergedActualFormulas, ...effectiveSysC2CFormulaOverrides })
       }
       setRenderVer((v) => v + 1)
     }
-  }, [serverWb, effectiveSysOverrides, effectiveSysFormulaOverrides, effectiveSysC2COverrides, effectiveSysC2CFormulaOverrides, wb, c2cWb])
+  }, [serverWb, effectiveSysOverrides, effectiveSysFormulaOverrides, effectiveSysC2COverrides, effectiveSysC2CFormulaOverrides, templateFormulaOverrides, currentSystemIdx, systems, wb, c2cWb])
 
+  const c2cTplDefsRef = c2cWb ? c2cWb.getTemplateDefaults() : {}
   const activeOverrides = workbookType === 'c2c'
-    ? { ...filterCutToCutOverrides(effectiveSysOverrides), ...effectiveSysC2COverrides }
+    ? { ...filterCutToCutOverrides(effectiveSysOverrides, c2cTplDefsRef), ...effectiveSysC2COverrides }
     : effectiveSysOverrides
 
   const activeFormulaOverrides = workbookType === 'c2c'
@@ -310,7 +321,7 @@ export function CalculationDetails({
     const ratio = c2cWeight > 0 ? (total / c2cWeight) : 0
 
     return { profit, total, ratio, costBase: c2cCostBase, labour: c2cLabour, steelWeight: c2cWeight, actualBeforeGst }
-  }, [serverWb, wb, c2cWb, effectiveSysOverrides, effectiveSysC2COverrides])
+  }, [serverWb, wb, c2cWb, renderVer, effectiveSysOverrides, effectiveSysFormulaOverrides, effectiveSysC2COverrides, effectiveSysC2CFormulaOverrides])
 
   const handleDownloadExcel = () => {
     try {
@@ -320,6 +331,22 @@ export function CalculationDetails({
       const fileName = isC2C
         ? `${sysName}_Cut_to_Cut_Analysis.xlsx`
         : `${sysName}_Quotation_Actual.xlsx`
+
+      const tplDefs = wb.getTemplateDefaults()
+      const c2cTplDefs = c2cWb ? c2cWb.getTemplateDefaults() : {}
+      const baseTplFormulas = templateFormulaOverrides !== undefined
+        ? templateFormulaOverrides
+        : (currentSystemIdx === 0 || !systems || systems.length <= 1 ? wb.getFormulaOverrides() : {})
+      const mergedActualFormulas = { ...baseTplFormulas, ...effectiveSysFormulaOverrides }
+      if (isC2C) {
+        activeWb.setTemplateDefaults(filterCutToCutTemplateDefaults(tplDefs, c2cTplDefs))
+        activeWb.setOverrides({ ...filterCutToCutOverrides(effectiveSysOverrides, c2cTplDefs), ...effectiveSysC2COverrides })
+        activeWb.setFormulaOverrides({ ...mergedActualFormulas, ...effectiveSysC2CFormulaOverrides })
+      } else {
+        activeWb.setTemplateDefaults(tplDefs)
+        activeWb.setOverrides(effectiveSysOverrides)
+        activeWb.setFormulaOverrides(mergedActualFormulas)
+      }
 
       const sysQty = Math.max(1, Number(activeSys?.quantity) || 1)
       const subtotalBeforeGst = activeWb.num('Total cal', 'N27') || 0
@@ -561,7 +588,7 @@ export function CalculationDetails({
               style={{ height: 28, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8, borderColor: '#cbd5e1', background: '#fff', color: '#0f172a' }}
               title={`Download ${workbookType === 'c2c' ? 'Cut-to-Cut' : 'Actual Quotation'} Excel spreadsheet (.xlsx)`}
             >
-              📥 Download Excel ({workbookType === 'c2c' ? 'C2C' : 'Actual'})
+              📥 Download Excel ({systems && systems.length > 1 ? `${systems[currentSystemIdx]?.name || `SYSTEM ${String.fromCharCode(65 + currentSystemIdx)}`} · ` : ''}{workbookType === 'c2c' ? 'C2C' : 'Actual'})
             </button>
           )}
           {projectId && session?.token && org?.id && (

@@ -17,7 +17,7 @@ import c2cData from '../lib/clientWorkbook_c2c.json'
 import { api, Member, Org, Project, Session, Template } from '../lib/api'
 import { DEFAULT_NAMED_CONSTANTS, Overrides, SheetData, Workbook } from '../lib/engine'
 import { inr, timeAgo } from '../lib/format'
-import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
+import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
 import { buildOfficialQtnNo, formatInitialProjectName, formatPdfDate, getFiscalYear, parseRevision } from '../lib/revision'
 import { detectMultiSystemChanges } from '../lib/auditDiff'
 import { cleanCopiedText, fuzzyTextMatch } from '../lib/cleanText'
@@ -678,9 +678,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     const applyTpl = async () => {
       let defs: Record<string, number | null> = {}
       let tplFormulas: Record<string, string> = {}
+      let c2cDefs: Record<string, number | null> = {}
+      let c2cTplFormulas: Record<string, string> = {}
       if (currentProject.template_snapshot?.definition) {
         defs = extractTemplateDefaults(currentProject.template_snapshot.definition)
         tplFormulas = extractTemplateFormulaOverrides(currentProject.template_snapshot.definition)
+        c2cDefs = extractC2CTemplateDefaults(currentProject.template_snapshot.definition)
+        c2cTplFormulas = extractC2CTemplateFormulaOverrides(currentProject.template_snapshot.definition)
       } else {
         try {
           const list = await api.templateList(session.token, org.id)
@@ -688,6 +692,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           if (matching?.definition) {
             defs = extractTemplateDefaults(matching.definition)
             tplFormulas = extractTemplateFormulaOverrides(matching.definition)
+            c2cDefs = extractC2CTemplateDefaults(matching.definition)
+            c2cTplFormulas = extractC2CTemplateFormulaOverrides(matching.definition)
           }
         } catch {
           // ignore
@@ -698,9 +704,9 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         baseWb.setTemplateDefaults(defs)
         baseWb.setFormulaOverrides(mergedFormulas)
         baseWb.setOverrides(currentProject.inputs || {})
-        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(defs))
-        c2cWb.setFormulaOverrides({ ...mergedFormulas, ...(currentProject.summary?.c2c_formula_overrides || {}) })
-        c2cWb.setOverrides({ ...filterCutToCutOverrides(currentProject.inputs || {}), ...(currentProject.summary?.c2c_overrides || {}) })
+        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(defs, c2cDefs))
+        c2cWb.setFormulaOverrides({ ...tplFormulas, ...c2cTplFormulas, ...(currentProject.formula_overrides || {}), ...(currentProject.summary?.c2c_formula_overrides || {}) })
+        c2cWb.setOverrides({ ...filterCutToCutOverrides(currentProject.inputs || {}, c2cDefs), ...(currentProject.summary?.c2c_overrides || {}) })
       }
     }
     applyTpl()
@@ -1700,31 +1706,66 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           )}
 
           {tab === 'details' && isAdminOrOwner && (
-            currentProject ? (
-              <CalculationDetails
-                wb={baseWb}
-                c2cWb={c2cWb}
-                systems={currentProject.summary?.systems}
-                activeSystemIndex={detailsSystemIdx}
-                onSelectSystem={(idx) => setDetailsSystemIdx(idx)}
-                overrides={currentProject.inputs}
-                formulaOverrides={currentProject.formula_overrides}
-                c2cOverrides={currentProject.summary?.c2c_overrides}
-                c2cFormulaOverrides={currentProject.summary?.c2c_formula_overrides}
-                setInput={handleSetInput}
-                setFormulaOverride={handleSetFormulaOverride}
-                onSystemInput={handleSetSystemInput}
-                onSystemFormulaOverride={handleSetSystemFormulaOverride}
-                isAdminOrOwner={isAdminOrOwner}
-                session={session}
-                org={org}
-                projectId={currentProject.id}
-                projectName={currentProject.name}
-                onSave={() => saveProjectToServer(currentProject, true)}
-                hasUnsavedChanges={hasUnsavedChanges}
-                isSavingProject={isSavingProject}
-              />
-            ) : (
+            currentProject ? (() => {
+              const detailSystems = currentProject.summary?.systems
+              const safeDetailIdx = Array.isArray(detailSystems) && detailSystems.length > 0
+                ? Math.min(Math.max(0, detailsSystemIdx), detailSystems.length - 1)
+                : 0
+              const activeDetailSys = Array.isArray(detailSystems) ? detailSystems[safeDetailIdx] : undefined
+              const sharedGlobalOv: Overrides = {}
+              for (const k of ['Total cal!N24', 'Total cal!N25', 'Total cal!B49', '__profit_pct', '__discount_pct', '__include_installation']) {
+                if (currentProject.inputs?.[k] !== undefined) sharedGlobalOv[k] = currentProject.inputs[k]
+              }
+              const detailOverrides = activeDetailSys
+                ? (safeDetailIdx === 0
+                    ? { ...(activeDetailSys.overrides || {}), ...(currentProject.inputs || {}) }
+                    : { ...sharedGlobalOv, ...(activeDetailSys.overrides || {}) })
+                : (currentProject.inputs || {})
+              const detailFormulaOverrides = activeDetailSys
+                ? (safeDetailIdx === 0
+                    ? { ...(activeDetailSys.formulaOverrides || {}), ...(currentProject.formula_overrides || {}) }
+                    : (activeDetailSys.formulaOverrides || {}))
+                : (currentProject.formula_overrides || {})
+              const detailC2COverrides = activeDetailSys
+                ? (safeDetailIdx === 0
+                    ? { ...(activeDetailSys.c2c_overrides || {}), ...(currentProject.summary?.c2c_overrides || {}) }
+                    : (activeDetailSys.c2c_overrides || {}))
+                : (currentProject.summary?.c2c_overrides || {})
+              const detailC2CFormulaOverrides = activeDetailSys
+                ? (safeDetailIdx === 0
+                    ? { ...(activeDetailSys.c2c_formula_overrides || {}), ...(currentProject.summary?.c2c_formula_overrides || {}) }
+                    : (activeDetailSys.c2c_formula_overrides || {}))
+                : (currentProject.summary?.c2c_formula_overrides || {})
+              const tplFormulaMap = currentProject.template_snapshot?.definition
+                ? extractTemplateFormulaOverrides(currentProject.template_snapshot.definition)
+                : undefined
+              return (
+                <CalculationDetails
+                  wb={baseWb}
+                  c2cWb={c2cWb}
+                  systems={detailSystems}
+                  activeSystemIndex={safeDetailIdx}
+                  onSelectSystem={(idx) => setDetailsSystemIdx(idx)}
+                  overrides={detailOverrides}
+                  formulaOverrides={detailFormulaOverrides}
+                  templateFormulaOverrides={tplFormulaMap}
+                  c2cOverrides={detailC2COverrides}
+                  c2cFormulaOverrides={detailC2CFormulaOverrides}
+                  setInput={handleSetInput}
+                  setFormulaOverride={handleSetFormulaOverride}
+                  onSystemInput={handleSetSystemInput}
+                  onSystemFormulaOverride={handleSetSystemFormulaOverride}
+                  isAdminOrOwner={isAdminOrOwner}
+                  session={session}
+                  org={org}
+                  projectId={currentProject.id}
+                  projectName={currentProject.name}
+                  onSave={() => saveProjectToServer(currentProject, true)}
+                  hasUnsavedChanges={hasUnsavedChanges}
+                  isSavingProject={isSavingProject}
+                />
+              )
+            })() : (
               <div style={{ padding: '40px 20px', textAlign: 'center', color: '#64748b' }}>
                 Please select or create a project first to view calculation sheets.
               </div>

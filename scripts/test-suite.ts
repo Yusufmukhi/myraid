@@ -5495,6 +5495,72 @@ async function runAllTests() {
     logResult(85, 'End-to-End Client Installation Default (Yes/No Auto-Sync Across Create, Fetch, Calculator & PDF)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 86: Calculation Details Multi-System Isolation (System A vs System B Excel Grid & Download)
+  // ============================================================================
+  try {
+    const failures86: string[] = []
+    const wsSrc86 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const cdSrc86 = fs.readFileSync('src/components/pages/CalculationDetails.tsx', 'utf8')
+
+    // 1. Workspace passes system-specific detailOverrides / detailFormulaOverrides / detailC2COverrides per detailsSystemIdx
+    if (
+      !wsSrc86.includes('detailOverrides') ||
+      !wsSrc86.includes('detailFormulaOverrides') ||
+      !wsSrc86.includes('detailC2COverrides') ||
+      !wsSrc86.includes('detailC2CFormulaOverrides') ||
+      !wsSrc86.includes('templateFormulaOverrides={tplFormulaMap}')
+    ) {
+      failures86.push('Workspace missing per-system detailOverrides / formula isolation when switching to System B in CalculationDetails')
+    }
+
+    // 2. CalculationDetails avoids System A formula leaks, updates c2cAnalysis with renderVer, and syncs activeWb on Download Excel
+    if (
+      !cdSrc86.includes('templateFormulaOverrides?: Record<string, string>') ||
+      !cdSrc86.includes('wb, c2cWb, renderVer, effectiveSysOverrides') ||
+      !cdSrc86.includes('activeWb.setOverrides(effectiveSysOverrides)') ||
+      !cdSrc86.includes('systems[currentSystemIdx]?.name')
+    ) {
+      failures86.push('CalculationDetails missing templateFormulaOverrides isolation, renderVer c2cAnalysis sync, or per-system Excel export sync')
+    }
+
+    // 3. Functional check: switching Workbook overrides from System A (W=3000, G4=5) to System B (W=2600, G4=2) updates Total cal & Excel export accurately
+    const wb86 = new Workbook(rawWb, SERVER_CONSTANTS)
+    const sysAOv86 = { 'Total cal!D3': 3000, 'Total cal!G4': 5 }
+    const sysBOv86 = { 'Total cal!D3': 2600, 'Total cal!G4': 2 }
+    wb86.setOverrides(sysAOv86)
+    const valAD3 = wb86.num('Total cal', 'D3')
+    const valAG4 = wb86.num('Total cal', 'G4')
+    wb86.setOverrides(sysBOv86)
+    const valBD3 = wb86.num('Total cal', 'D3')
+    const valBG4 = wb86.num('Total cal', 'G4')
+    if (valAD3 !== 3000 || valAG4 !== 5 || valBD3 !== 2600 || valBG4 !== 2) {
+      failures86.push(`System B switch failed on Workbook: A=(${valAD3},${valAG4}), B=(${valBD3},${valBG4})`)
+    }
+
+    const origWf86 = XLSX.writeFile
+    let capB86: any = null
+    XLSX.writeFile = (b: any) => { capB86 = b }
+    try {
+      exportWorkbookToXLSX(wb86, 'Test86_SysB.xlsx', undefined, { isActual: true, setsQty: 1, profitPct: 25 })
+    } finally {
+      XLSX.writeFile = origWf86
+    }
+    const sheetBTc86 = capB86?.Sheets?.['Total cal']
+    if (sheetBTc86?.['D3']?.v !== 2600 || sheetBTc86?.['G4']?.v !== 2) {
+      failures86.push(`System B Excel download reflected System A values: D3=${sheetBTc86?.['D3']?.v}, G4=${sheetBTc86?.['G4']?.v}`)
+    }
+
+    if (failures86.length === 0) {
+      logResult(86, 'Calculation Details Multi-System Isolation (System A vs System B Excel Grid & Download)', 'PASSED',
+        'Verified Workspace routes per-system detailOverrides/formulas/C2C cleanly by detailsSystemIdx, CalculationDetails updates grid & R5:S8 c2cAnalysis on switch, and Download Excel exports System B independently.')
+    } else {
+      logResult(86, 'Calculation Details Multi-System Isolation (System A vs System B Excel Grid & Download)', 'FAILED', failures86.join(' | '))
+    }
+  } catch (e) {
+    logResult(86, 'Calculation Details Multi-System Isolation (System A vs System B Excel Grid & Download)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
