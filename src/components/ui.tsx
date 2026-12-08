@@ -41,6 +41,7 @@ export const Icon = {
   shield: P('M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'),
   lock: P('M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z'),
   clock: P('M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z'),
+  download: P('M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3'),
 }
 
 export function Spinner({ size = 16 }: { size?: number }) {

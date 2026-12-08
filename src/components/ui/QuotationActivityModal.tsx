@@ -25,6 +25,9 @@ function formatActionLabel(action: string): { label: string; bg: string; color: 
   if (a.includes('discount') || a.includes('approv')) {
     return { label: 'Approval', bg: '#fffbeb', color: '#b45309', border: '#fde68a' }
   }
+  if (a === 'pdf_downloaded' || a === 'excel_downloaded' || a.includes('download')) {
+    return { label: a.includes('excel') ? 'Excel Download' : 'PDF Download', bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' }
+  }
   if (a.includes('pdf') || a.includes('quotation')) {
     return { label: 'PDF Edit', bg: '#fdf4ff', color: '#7e22ce', border: '#e9d5ff' }
   }
@@ -188,11 +191,20 @@ export function QuotationActivityModal({
                 const actorKey = String(item.user_name || item.details?.actor || 'System')
                 const actorDisplay = memberNameMap.get(actorKey.toLowerCase()) || actorKey
                 const noteText = item.details?.note ? cleanDiffText(String(item.details.note)) : ''
-                const changesArr: string[] = Array.isArray(item.details?.changes)
+                const downloadDetails: string[] = []
+                if (item.action === 'pdf_downloaded' || item.action === 'excel_downloaded') {
+                  if (item.details?.what) downloadDetails.push(`Downloaded: ${item.details.what}`)
+                  if (item.details?.file_name) downloadDetails.push(`File: ${item.details.file_name}`)
+                  if (item.details?.buyer_name) downloadDetails.push(`Buyer: ${item.details.buyer_name}`)
+                  if (item.details?.method) downloadDetails.push(`Method: ${String(item.details.method).replace(/_/g, ' ')}`)
+                }
+                const changesArr: string[] = Array.isArray(item.details?.changes) && item.details.changes.length > 0
                   ? item.details.changes.map((c: any) => cleanDiffText(String(c)))
-                  : noteText
-                    ? noteText.split(';').map((s) => s.trim()).filter(Boolean)
-                    : []
+                  : downloadDetails.length > 0
+                    ? downloadDetails
+                    : noteText
+                      ? noteText.split(';').map((s) => s.trim()).filter(Boolean)
+                      : []
                 const rawTotal = item.details?.total !== undefined ? Number(item.details.total) : 0
                 const resolvedTotal = rawTotal > 0
                   ? resolveQuotationAmounts({ total: rawTotal, summary: item.details?.summary }).withGst

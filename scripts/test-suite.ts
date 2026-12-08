@@ -5689,6 +5689,48 @@ async function runAllTests() {
     logResult(88, '2-System Quotation Per-System Track Display & Legacy Saved Sets Enrichment', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 89: Activity Log Download Tracking (Who Downloaded What: PDF, WhatsApp PDF, Actual/C2C Excel)
+  // ============================================================================
+  try {
+    const failures89: string[] = []
+    const apiSrc89 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const actSrc89 = fs.readFileSync('src/components/pages/ActivityPage.tsx', 'utf8')
+    const calcSrc89 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const detSrc89 = fs.readFileSync('src/components/pages/CalculationDetails.tsx', 'utf8')
+    const pdfSrc89 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const modalSrc89 = fs.readFileSync('src/components/ui/QuotationActivityModal.tsx', 'utf8')
+    const dashSrc89 = fs.readFileSync('src/components/pages/Dashboard.tsx', 'utf8')
+
+    if (!apiSrc89.includes('logDownloadActivity') || !apiSrc89.includes('excel_downloaded') || !apiSrc89.includes('pdf_downloaded')) {
+      failures89.push('api.logDownloadActivity helper missing')
+    }
+    if (!pdfSrc89.includes("method: 'direct_download'") || !pdfSrc89.includes("method: 'whatsapp_share'") || !pdfSrc89.includes("method: 'whatsapp_download'") || !pdfSrc89.includes("method: 'print_dialog'")) {
+      failures89.push('OfficialQuotationDocument missing download activity logging across direct, WhatsApp, or print paths')
+    }
+    if (!calcSrc89.includes('All-Systems Actual Quotation Excel (.xlsx)') || !calcSrc89.includes('All-Systems Cut-to-Cut (C2C) Excel (.xlsx)')) {
+      failures89.push('CalculatorPage missing Excel download activity logging')
+    }
+    if (!detSrc89.includes("source: 'calculation_details'") || !detSrc89.includes("excelType: 'c2c'") || !detSrc89.includes("excelType: 'actual'")) {
+      failures89.push('CalculationDetails missing Excel download activity logging')
+    }
+    if (!actSrc89.includes('__downloads__') || !actSrc89.includes('excel_downloaded') || !actSrc89.includes('Downloaded Item:')) {
+      failures89.push('ActivityPage missing download event filter, excel_downloaded meta, or what/file detail formatting')
+    }
+    if (!modalSrc89.includes('Excel Download') || !dashSrc89.includes('excel_downloaded')) {
+      failures89.push('QuotationActivityModal or Dashboard missing download action labels')
+    }
+
+    if (failures89.length === 0) {
+      logResult(89, 'Activity Log Download Tracking (Who Downloaded What: PDF, WhatsApp PDF, Actual/C2C Excel)', 'PASSED',
+        'Verified unified logDownloadActivity wired across Quotation PDF (Direct/Print/WhatsApp), Calculator Actual/C2C Excel, Calculation Details Excel, ActivityPage filters/badges/details, QuotationActivityModal, and Dashboard.')
+    } else {
+      logResult(89, 'Activity Log Download Tracking (Who Downloaded What: PDF, WhatsApp PDF, Actual/C2C Excel)', 'FAILED', failures89.join(' | '))
+    }
+  } catch (e) {
+    logResult(89, 'Activity Log Download Tracking (Who Downloaded What: PDF, WhatsApp PDF, Actual/C2C Excel)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -227,7 +227,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
         entry.created++
       } else if (action.includes('update') || action.includes('save') || action.includes('calc') || action.includes('revise')) {
         entry.updated++
-      } else if (action.includes('share') || action.includes('pdf')) {
+      } else if (action.includes('share') || action.includes('pdf') || action.includes('download')) {
         entry.shared++
       }
 
@@ -260,6 +260,8 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
 
       if (filterAction === 'security_alerts') {
         if (!checkSecurityIncident(item, ownerUsername, adminAndOwnerUsernames).isIncident) return false
+      } else if (filterAction === '__downloads__') {
+        if (item.action !== 'pdf_downloaded' && item.action !== 'excel_downloaded') return false
       } else if (filterAction !== 'all' && item.action !== filterAction) {
         return false
       }
@@ -280,7 +282,12 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
         const userMatch = item.user_name?.toLowerCase().includes(q)
         const nameMatch = item.details?.name?.toLowerCase().includes(q)
         const actionMatch = item.action?.toLowerCase().includes(q)
-        return userMatch || nameMatch || actionMatch
+        const whatMatch = item.details?.what?.toLowerCase().includes(q)
+        const fileMatch = item.details?.file_name?.toLowerCase().includes(q)
+        const buyerMatch = (item.details?.buyer_name || item.details?.client_name || '').toLowerCase().includes(q)
+        const qtnMatch = item.details?.qtn_no?.toLowerCase().includes(q)
+        const sysMatch = item.details?.system_name?.toLowerCase().includes(q)
+        return Boolean(userMatch || nameMatch || actionMatch || whatMatch || fileMatch || buyerMatch || qtnMatch || sysMatch)
       }
       return true
     })
@@ -561,7 +568,9 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                 {securityAlertsCount > 0 && <option value="security_alerts">Security Incidents ({securityAlertsCount})</option>}
                 <option value="project_created">Created</option>
                 <option value="project_updated">Saved / Updated</option>
+                <option value="__downloads__">All Downloads (PDF &amp; Excel)</option>
                 <option value="pdf_downloaded">PDF Downloaded</option>
+                <option value="excel_downloaded">Excel Downloaded</option>
                 <option value="project_duplicated">Revised / Copied</option>
                 <option value="project_recalculated">Recalculated</option>
                 <option value="template_published">Template Published</option>
@@ -700,6 +709,28 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                               >
                                 {item.details.name}
                               </button>
+                            )}
+                            {(item.action === 'pdf_downloaded' || item.action === 'excel_downloaded') && (
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  padding: '1px 7px',
+                                  borderRadius: 999,
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  background: item.action === 'excel_downloaded' ? '#eef2ff' : '#ecfdf5',
+                                  color: item.action === 'excel_downloaded' ? '#3730a3' : '#065f46',
+                                  border: `1px solid ${item.action === 'excel_downloaded' ? '#c7d2fe' : '#a7f3d0'}`,
+                                }}
+                                title={item.details?.file_name || item.details?.what}
+                              >
+                                {item.details?.what ||
+                                  (item.action === 'excel_downloaded'
+                                    ? (item.details?.excel_type === 'c2c' ? 'Cut-to-Cut Excel (.xlsx)' : 'Actual Excel (.xlsx)')
+                                    : 'Quotation PDF')}
+                              </span>
                             )}
                             {!extracted.isInformational && changeCount > 0 && (
                               <span className="clean-change-count">
@@ -972,6 +1003,8 @@ function getActionIcon(action: string) {
     case 'project_created':
       return Icon.plus
     case 'pdf_downloaded':
+    case 'excel_downloaded':
+      return Icon.download
     case 'pdf_saved':
       return Icon.fileText
     case 'project_updated':
@@ -1008,6 +1041,7 @@ function getActionShortTag(action: string): string {
   switch (action) {
     case 'project_created': return 'Created'
     case 'pdf_downloaded': return 'PDF Download'
+    case 'excel_downloaded': return 'Excel Download'
     case 'pdf_saved': return 'Edit PDF'
     case 'project_updated': return 'Saved'
     case 'project_duplicated': return 'Revised'
@@ -1037,7 +1071,9 @@ function getActionMeta(action: string): { badgeClass: string; label: string } {
     case 'project_created':
       return { badgeClass: 'badge-green', label: 'created project' }
     case 'pdf_downloaded':
-      return { badgeClass: 'badge-emerald', label: 'downloaded PDF quotation' }
+      return { badgeClass: 'badge-emerald', label: 'downloaded' }
+    case 'excel_downloaded':
+      return { badgeClass: 'badge-indigo', label: 'downloaded' }
     case 'pdf_saved':
       return { badgeClass: 'badge-blue', label: 'saved quotation details' }
     case 'project_updated':
@@ -1366,17 +1402,40 @@ function extractLogChanges(
     }
   }
 
-  if (item.action === 'pdf_downloaded' || item.action === 'pdf_saved') {
+  if (item.action === 'pdf_downloaded' || item.action === 'excel_downloaded' || item.action === 'pdf_saved') {
     const list: string[] = []
-    if (item.details?.file_name) list.push(`PDF File: “${item.details.file_name}.pdf”`)
+    if (item.details?.what) list.push(`Downloaded Item: ${item.details.what}`)
+    if (item.details?.file_name) {
+      const fn = String(item.details.file_name)
+      const ext = item.action === 'excel_downloaded' ? '.xlsx' : '.pdf'
+      const withExt = fn.toLowerCase().endsWith(ext) ? fn : `${fn}${ext}`
+      list.push(`${item.action === 'excel_downloaded' ? 'Excel' : 'PDF'} File: “${withExt}”`)
+    }
+    if (item.details?.system_name) list.push(`System Scope: ${item.details.system_name}`)
+    if (item.details?.source) {
+      const srcLabel =
+        item.details.source === 'calculation_details'
+          ? 'Calculation Details Sheet'
+          : item.details.source === 'calculator'
+            ? 'Calculator Header'
+            : 'Official Quotation PDF'
+      list.push(`Downloaded From: ${srcLabel}`)
+    }
     if (item.details?.buyer_name) list.push(`Client / Buyer: ${item.details.buyer_name}`)
     if (item.details?.qtn_no) list.push(`Quotation No: ${item.details.qtn_no}`)
     if (item.details?.total) list.push(`Quotation Total: ₹${Math.round(Number(item.details.total)).toLocaleString('en-IN')}`)
     if (item.details?.mode) list.push(`Quotation Layout: ${String(item.details.mode).replace('_', ' ').toUpperCase()}`)
     if (item.details?.method === 'print_dialog') list.push('Method: Browser Print / Save as PDF')
+    else if (item.details?.method === 'whatsapp_share' || item.details?.method === 'whatsapp_download') list.push('Method: WhatsApp Share & Download')
+    else if (item.details?.method === 'direct_download') list.push('Method: Direct PDF Download')
     return {
-      sectionTitle: item.action === 'pdf_downloaded' ? 'PDF Generation & Download' : 'Quotation Details Saved',
-      changes: list.length > 0 ? list : ['Quotation PDF event recorded'],
+      sectionTitle:
+        item.action === 'excel_downloaded'
+          ? 'Excel Workbook Download'
+          : item.action === 'pdf_downloaded'
+            ? 'PDF Generation & Download'
+            : 'Quotation Details Saved',
+      changes: list.length > 0 ? list : [item.action === 'excel_downloaded' ? 'Excel download recorded' : 'Quotation PDF event recorded'],
     }
   }
 

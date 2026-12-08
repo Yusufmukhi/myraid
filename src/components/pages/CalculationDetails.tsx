@@ -386,6 +386,16 @@ export function CalculationDetails({
           includeInstallation: includeInstVal,
           extraAmount: extraAmtVal,
         })
+        api.logDownloadActivity(session?.token, org?.id, {
+          kind: 'excel',
+          what: `Cut-to-Cut (C2C) Excel · ${activeSys?.name || `SYSTEM ${String.fromCharCode(65 + currentSystemIdx)}`}`,
+          fileName,
+          projectId,
+          projectName: projectName || activeSys?.name || 'Calculation Details',
+          excelType: 'c2c',
+          systemName: activeSys?.name || `SYSTEM ${String.fromCharCode(65 + currentSystemIdx)}`,
+          source: 'calculation_details',
+        })
         toast('Cut-to-Cut Excel spreadsheet downloaded successfully!', 'ok')
       } else {
         const profitAmt = activeWb.num('Total cal', 'N26') || 0
@@ -398,6 +408,16 @@ export function CalculationDetails({
           discountPct: discountPctVal,
           includeInstallation: includeInstVal,
           extraAmount: extraAmtVal,
+        })
+        api.logDownloadActivity(session?.token, org?.id, {
+          kind: 'excel',
+          what: `Actual Excel · ${activeSys?.name || `SYSTEM ${String.fromCharCode(65 + currentSystemIdx)}`}`,
+          fileName,
+          projectId,
+          projectName: projectName || activeSys?.name || 'Calculation Details',
+          excelType: 'actual',
+          systemName: activeSys?.name || `SYSTEM ${String.fromCharCode(65 + currentSystemIdx)}`,
+          source: 'calculation_details',
         })
         toast('Actual Quotation Excel spreadsheet downloaded successfully!', 'ok')
       }

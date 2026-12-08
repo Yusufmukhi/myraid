@@ -3329,17 +3329,25 @@ export function OfficialQuotationDocument({
       }
 
       // Record in Activity Log
-      const token = tokenStore.get()
-      if (token && effectiveOrgId) {
-        api.logActivity(token, effectiveOrgId, 'pdf_downloaded', {
-          name: project.name,
-          file_name: generated.fileName,
-          buyer_name: clientInfo.buyer_name || 'Direct Buyer',
-          qtn_no: clientInfo.qtn_no || '',
-          total: grandTotal,
-          mode: effectiveQuotationMode,
-        }, project.id).catch(() => {})
-      }
+      const modeLabel =
+        effectiveQuotationMode === 'unit_breakdown'
+          ? 'Unit Breakdown'
+          : effectiveQuotationMode === 'unit_wise'
+            ? 'Unit-Wise'
+            : 'Set-Wise'
+      api.logDownloadActivity(tokenStore.get(), effectiveOrgId, {
+        kind: 'pdf',
+        what: `Quotation PDF (${modeLabel})`,
+        fileName: generated.fileName,
+        projectId: project.id,
+        projectName: project.name,
+        buyerName: clientInfo.buyer_name || 'Direct Buyer',
+        qtnNo: clientInfo.qtn_no || '',
+        total: grandTotal,
+        mode: effectiveQuotationMode,
+        method: 'direct_download',
+        source: 'quotation_pdf',
+      })
     } catch (e) {
       console.warn('Direct PDF download failed, falling back to print dialog:', e)
       handlePrint()
@@ -3395,6 +3403,19 @@ export function OfficialQuotationDocument({
               files: [pdfFile],
               title: `${fileName}.pdf`,
             })
+            api.logDownloadActivity(tokenStore.get(), effectiveOrgId, {
+              kind: 'pdf',
+              what: 'Quotation PDF (WhatsApp Share)',
+              fileName,
+              projectId: project.id,
+              projectName: project.name,
+              buyerName: clientInfo.buyer_name || 'Direct Buyer',
+              qtnNo: clientInfo.qtn_no || '',
+              total: grandTotal,
+              mode: effectiveQuotationMode,
+              method: 'whatsapp_share',
+              source: 'quotation_pdf',
+            })
             toast('Quotation PDF sent directly to WhatsApp!', 'ok')
             return
           }
@@ -3410,6 +3431,19 @@ export function OfficialQuotationDocument({
       // 2. Direct Mobile App Launch (whatsapp://) vs Desktop (WhatsApp Web)
       // Save PDF file to device so user has the downloaded file
       pdf.save(`${fileName}.pdf`)
+      api.logDownloadActivity(tokenStore.get(), effectiveOrgId, {
+        kind: 'pdf',
+        what: 'Quotation PDF (WhatsApp Share)',
+        fileName,
+        projectId: project.id,
+        projectName: project.name,
+        buyerName: clientInfo.buyer_name || 'Direct Buyer',
+        qtnNo: clientInfo.qtn_no || '',
+        total: grandTotal,
+        mode: effectiveQuotationMode,
+        method: 'whatsapp_download',
+        source: 'quotation_pdf',
+      })
 
       if (isMobileDevice) {
         // Direct WhatsApp native application URL scheme
@@ -3449,18 +3483,25 @@ export function OfficialQuotationDocument({
       window.print()
 
       // Record in Activity Log
-      const token = tokenStore.get()
-      if (token && effectiveOrgId) {
-        api.logActivity(token, effectiveOrgId, 'pdf_downloaded', {
-          name: project.name,
-          file_name: fileName,
-          buyer_name: clientInfo.buyer_name || 'Direct Buyer',
-          qtn_no: clientInfo.qtn_no || '',
-          total: grandTotal,
-          mode: effectiveQuotationMode,
-          method: 'print_dialog',
-        }, project.id).catch(() => {})
-      }
+      const modeLabel =
+        effectiveQuotationMode === 'unit_breakdown'
+          ? 'Unit Breakdown'
+          : effectiveQuotationMode === 'unit_wise'
+            ? 'Unit-Wise'
+            : 'Set-Wise'
+      api.logDownloadActivity(tokenStore.get(), effectiveOrgId, {
+        kind: 'pdf',
+        what: `Quotation PDF (${modeLabel} · Print / Save as PDF)`,
+        fileName,
+        projectId: project.id,
+        projectName: project.name,
+        buyerName: clientInfo.buyer_name || 'Direct Buyer',
+        qtnNo: clientInfo.qtn_no || '',
+        total: grandTotal,
+        mode: effectiveQuotationMode,
+        method: 'print_dialog',
+        source: 'quotation_pdf',
+      })
 
       setTimeout(() => {
         document.title = prevTitle

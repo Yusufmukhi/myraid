@@ -806,9 +806,10 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
                           </span>
                           <span className="act-time muted tiny" style={{ whiteSpace: 'nowrap' }}>{timeAgo(act.created_at)}</span>
                         </div>
-                        {(act.details?.total || act.details?.buyer_name || act.details?.template_version) && (
+                        {(act.details?.what || act.details?.total || act.details?.buyer_name || act.details?.template_version) && (
                           <div className="tiny muted" style={{ marginTop: 2 }}>
                             {[
+                              act.details?.what,
                               act.details?.buyer_name,
                               act.details?.total ? inr(Number(act.details.total)) : null,
                               act.details?.template_version ? `v${act.details.template_version}` : null,
@@ -852,6 +853,8 @@ function formatAction(action: string) {
       return 'deleted'
     case 'pdf_downloaded':
       return 'downloaded PDF'
+    case 'excel_downloaded':
+      return 'downloaded Excel'
     case 'pdf_saved':
       return 'saved PDF details'
     case 'template.published':

@@ -3531,6 +3531,19 @@ export function CalculatorPage({
             wb.setOverrides(overrides)
             wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
           }
+          api.logDownloadActivity(session?.token, org?.id, {
+            kind: 'excel',
+            what: 'All-Systems Actual Quotation Excel (.xlsx)',
+            fileName,
+            projectId: project.id,
+            projectName: name || project.name,
+            buyerName: project.summary?.client_info?.buyer_name || clientNameStr || undefined,
+            qtnNo: qtnNoStr || undefined,
+            total: allSystemsTotals.sales || summary.sales,
+            excelType: 'actual',
+            systemName: `All ${systems.length} Systems`,
+            source: 'calculator',
+          })
           toast('Consolidated Multi-System Actual Excel downloaded successfully!', 'ok')
         } else {
           // Apply actual quotation inputs & formula overrides
@@ -3592,6 +3605,19 @@ export function CalculatorPage({
             wb.setOverrides(overrides)
             wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
           }
+          api.logDownloadActivity(session?.token, org?.id, {
+            kind: 'excel',
+            what: 'Actual Quotation Excel (.xlsx)',
+            fileName,
+            projectId: project.id,
+            projectName: name || project.name,
+            buyerName: project.summary?.client_info?.buyer_name || clientNameStr || undefined,
+            qtnNo: qtnNoStr || undefined,
+            total: Math.round((summary.sales || 0) * activeSysQty),
+            excelType: 'actual',
+            systemName: systems[activeSystemIdx]?.name || 'SYSTEM A',
+            source: 'calculator',
+          })
           toast('Actual Quotation Excel spreadsheet downloaded successfully!', 'ok')
         }
       }
@@ -3745,6 +3771,19 @@ export function CalculatorPage({
             discountPct: effDiscountPct,
             includeInstallation,
           })
+          api.logDownloadActivity(session?.token, org?.id, {
+            kind: 'excel',
+            what: 'All-Systems Cut-to-Cut (C2C) Excel (.xlsx)',
+            fileName,
+            projectId: project.id,
+            projectName: name || project.name,
+            buyerName: project.summary?.client_info?.buyer_name || clientNameStr || undefined,
+            qtnNo: qtnNoStr || undefined,
+            total: allSystemsTotals.sales || summary.sales,
+            excelType: 'c2c',
+            systemName: `All ${systems.length} Systems`,
+            source: 'calculator',
+          })
           toast('Consolidated Multi-System Cut-to-Cut Excel downloaded successfully!', 'ok')
         } else {
           // Apply cut-to-cut inputs & formula overrides
@@ -3821,6 +3860,19 @@ export function CalculatorPage({
           })
           wbToExport.setOverrides(prevOv)
           wbToExport.setFormulaOverrides(prevFO)
+          api.logDownloadActivity(session?.token, org?.id, {
+            kind: 'excel',
+            what: 'Cut-to-Cut (C2C) Excel (.xlsx)',
+            fileName,
+            projectId: project.id,
+            projectName: name || project.name,
+            buyerName: project.summary?.client_info?.buyer_name || clientNameStr || undefined,
+            qtnNo: qtnNoStr || undefined,
+            total: Math.round((summary.sales || 0) * activeSysQty),
+            excelType: 'c2c',
+            systemName: systems[activeSystemIdx]?.name || 'SYSTEM A',
+            source: 'calculator',
+          })
           toast('Cut-to-Cut Excel spreadsheet downloaded successfully!', 'ok')
         }
       }

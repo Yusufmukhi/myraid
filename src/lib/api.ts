@@ -609,6 +609,51 @@ export const api = {
       p_action: action,
       p_details: details || {},
     }),
+  logDownloadActivity: (
+    token: string | null | undefined,
+    orgId: string | null | undefined,
+    payload: {
+      kind: 'pdf' | 'excel'
+      what: string
+      fileName: string
+      projectId?: string
+      projectName?: string
+      buyerName?: string
+      qtnNo?: string
+      total?: number
+      mode?: string
+      method?: string
+      excelType?: 'actual' | 'c2c'
+      systemName?: string
+      source?: string
+    },
+  ) => {
+    if (!token || !orgId) return Promise.resolve({ success: false })
+    const ext = payload.kind === 'excel' ? '.xlsx' : '.pdf'
+    const normalizedFileName = payload.fileName.toLowerCase().endsWith(ext)
+      ? payload.fileName
+      : `${payload.fileName}${ext}`
+    return rpc<{ success: boolean }>('log_activity_event', {
+      p_token: token,
+      p_org: orgId,
+      p_project: payload.projectId || null,
+      p_action: payload.kind === 'excel' ? 'excel_downloaded' : 'pdf_downloaded',
+      p_details: {
+        name: payload.projectName || normalizedFileName,
+        what: payload.what,
+        file_name: normalizedFileName,
+        format: payload.kind === 'excel' ? 'Excel' : 'PDF',
+        ...(payload.buyerName ? { buyer_name: payload.buyerName } : {}),
+        ...(payload.qtnNo ? { qtn_no: payload.qtnNo } : {}),
+        ...(payload.total !== undefined && payload.total > 0 ? { total: payload.total } : {}),
+        ...(payload.mode ? { mode: payload.mode } : {}),
+        ...(payload.method ? { method: payload.method } : {}),
+        ...(payload.excelType ? { excel_type: payload.excelType } : {}),
+        ...(payload.systemName ? { system_name: payload.systemName } : {}),
+        ...(payload.source ? { source: payload.source } : {}),
+      },
+    }).catch(() => ({ success: false }))
+  },
   activityList: (token: string, org: string, limit = 50) =>
     rpc<ActivityItem[]>('activity_list', { p_token: token, p_org: org, p_limit: limit }),
   dashboardStats: (token: string, org: string) =>
