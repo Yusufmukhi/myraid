@@ -779,6 +779,41 @@ export function getDisplayModelName(it: { model_code?: string; model_name?: stri
 }
 
 /**
+ * Resolves the track count for a system/quotation set across saved `track_count`,
+ * matching system `Total cal!I3` overrides, set `Total cal!I3` overrides,
+ * primary project inputs, or the base template/workbook default.
+ */
+export function resolveSetTrackCount(
+  setObj: any,
+  idx: number,
+  systems?: any[],
+  primaryInputs?: Record<string, any>,
+  fallbackDefault = 2,
+): number {
+  const sysList = Array.isArray(systems) ? systems : []
+  const sysObj =
+    sysList.find((sys: any) => sys?.id !== undefined && setObj?.id !== undefined && String(sys.id) === String(setObj.id)) ??
+    sysList[idx]
+  if (setObj?.track_count && Number(setObj.track_count) > 0) return Math.round(Number(setObj.track_count))
+  if (sysObj?.overrides?.['Total cal!I3'] !== undefined && sysObj?.overrides?.['Total cal!I3'] !== null) {
+    const val = Number(sysObj.overrides['Total cal!I3'])
+    if (val > 0) return Math.round(val)
+  }
+  if (sysObj?.track_count && Number(sysObj.track_count) > 0) return Math.round(Number(sysObj.track_count))
+  if (setObj?.overrides?.['Total cal!I3'] !== undefined && setObj?.overrides?.['Total cal!I3'] !== null) {
+    const val = Number(setObj.overrides['Total cal!I3'])
+    if (val > 0) return Math.round(val)
+  }
+  const isPrimarySystem = sysObj ? (sysList.length === 0 || sysObj === sysList[0]) : idx === 0
+  if (isPrimarySystem && primaryInputs?.['Total cal!I3'] !== undefined && primaryInputs?.['Total cal!I3'] !== null) {
+    const val = Number(primaryInputs['Total cal!I3'])
+    if (val > 0) return Math.round(val)
+  }
+  const fb = Number(fallbackDefault)
+  return fb > 0 ? Math.round(fb) : 2
+}
+
+/**
  * Generates default red specification notes for the goods table on Page 1.
  * - Width >= 3000 mm: includes "DOUBLE DRIVE WITH REDUCTION WHEEL" (user deduction/reduction default)
  * - Track count: includes "{trackCount} TRACKS" (from Total cal!I3 or default 2 TRACKS)
@@ -2969,28 +3004,12 @@ export function OfficialQuotationDocument({
   }, [wb, project.inputs, baseTrackDefault])
 
   const getSystemTrackCount = (s: any, sIdx: number): number => {
-    if (s.track_count && Number(s.track_count) > 0) return Math.round(Number(s.track_count))
-    const sysObj = project.summary?.systems?.[sIdx]
-    if (sysObj?.track_count && Number(sysObj.track_count) > 0) return Math.round(Number(sysObj.track_count))
-    if (sysObj?.overrides?.['Total cal!I3'] !== undefined && sysObj?.overrides?.['Total cal!I3'] !== null) {
-      const val = Number(sysObj.overrides['Total cal!I3'])
-      if (val > 0) return Math.round(val)
+    const resolved = resolveSetTrackCount(s, sIdx, project.summary?.systems, project.inputs, baseTrackDefault)
+    if (sIdx === 0 && sets.length <= 1 && wb && !s?.track_count && !s?.overrides?.['Total cal!I3'] && !project.inputs?.['Total cal!I3']) {
+      const val = wb.num('Total cal', 'I3')
+      if (val && val > 0) return Math.round(val)
     }
-    if (s.overrides?.['Total cal!I3'] !== undefined && s.overrides?.['Total cal!I3'] !== null) {
-      const val = Number(s.overrides['Total cal!I3'])
-      if (val > 0) return Math.round(val)
-    }
-    if (sIdx === 0) {
-      if (project.inputs?.['Total cal!I3'] !== undefined && project.inputs?.['Total cal!I3'] !== null) {
-        const val = Number(project.inputs['Total cal!I3'])
-        if (val > 0) return Math.round(val)
-      }
-      if (sets.length <= 1 && wb) {
-        const val = wb.num('Total cal', 'I3')
-        if (val && val > 0) return Math.round(val)
-      }
-    }
-    return baseTrackDefault || 2
+    return resolved
   }
 
   const systemHasDoubleDrive = (s: any): boolean => {
@@ -3005,11 +3024,6 @@ export function OfficialQuotationDocument({
     return sets.map((s, idx) => getSystemTrackCount(s, idx))
   }, [sets, project.summary?.systems, wb, project.inputs, baseTrackDefault])
 
-  const allTracksIdentical = useMemo(() => {
-    if (sets.length <= 1) return true
-    return allSystemsTrackCounts.every((tc) => tc === allSystemsTrackCounts[0])
-  }, [sets.length, allSystemsTrackCounts])
-
   const allSystemsHaveDoubleDrive = useMemo(() => {
     if (sets.length <= 1) return hasDoubleDrive
     return sets.every((s) => systemHasDoubleDrive(s))
@@ -3017,27 +3031,35 @@ export function OfficialQuotationDocument({
 
   // Initial red specifications: preserved from saved quotation summary or generated from dimensions and tracks
   const defaultRedSpecs = useMemo<string[]>(() => {
-    const perSystemDiffTracks = sets.length > 1 && !allTracksIdentical
+    const perSystemTracks = sets.length > 1
     const perSystemOnlyDoubleDrive = sets.length > 1 && !allSystemsHaveDoubleDrive
+    const singleTrackCount = allSystemsTrackCounts[0] || projectTrackCount
     if (project.summary?.red_specs && Array.isArray(project.summary.red_specs) && project.summary.red_specs.length > 0) {
-      // When systems differ in track count or double drive, show those specs cleanly under each respective system instead of conflicting bottom lines
-      return project.summary.red_specs.filter((line: string) => {
-        const upper = String(line || '').trim().toUpperCase()
-        if (perSystemDiffTracks && /^\d+\s+TRACKS?$/.test(upper)) return false
-        if (perSystemOnlyDoubleDrive && upper.includes('DOUBLE DRIVE WITH REDUCTION WHEEL')) return false
-        return true
-      })
+      // In multi-system quotes, show tracks under each system; when double drive differs across systems, show under each qualifying system
+      return project.summary.red_specs
+        .filter((line: string) => {
+          const upper = String(line || '').trim().toUpperCase()
+          if (perSystemTracks && /^\d+\s+TRACKS?$/.test(upper)) return false
+          if (perSystemOnlyDoubleDrive && upper.includes('DOUBLE DRIVE WITH REDUCTION WHEEL')) return false
+          return true
+        })
+        .map((line: string) => {
+          const upper = String(line || '').trim().toUpperCase()
+          if (!perSystemTracks && /^\d+\s+TRACKS?$/.test(upper)) {
+            return `${singleTrackCount} ${singleTrackCount === 1 ? 'TRACK' : 'TRACKS'}`
+          }
+          return line
+        })
     }
     // Only show DOUBLE DRIVE in shared bottom specs if single system or all systems have double drive.
     // If only specific systems have double drive, it is shown in red under that specific system only.
     const effWidth = (sets.length > 1 ? allSystemsHaveDoubleDrive : hasDoubleDrive) ? 3000 : 1830
 
-    // Only show track count in shared bottom specs if single system or all systems have the SAME track count.
-    // If track counts differ, track count is displayed in red under each specific system only.
-    const trackToShow = perSystemDiffTracks ? 0 : (allSystemsTrackCounts[0] || projectTrackCount)
+    // In multi-system quotes (2+ systems), each system clearly displays its own track count under the system rows.
+    const trackToShow = perSystemTracks ? 0 : singleTrackCount
 
     return generateDefaultRedSpecs(effWidth, trackToShow, wb, project.inputs)
-  }, [project.summary?.red_specs, sets.length, allSystemsHaveDoubleDrive, hasDoubleDrive, allTracksIdentical, allSystemsTrackCounts, projectTrackCount, wb, project.inputs])
+  }, [project.summary?.red_specs, sets.length, allSystemsHaveDoubleDrive, hasDoubleDrive, allSystemsTrackCounts, projectTrackCount, wb, project.inputs])
 
   const [redSpecs, setRedSpecs] = useState<string[]>(defaultRedSpecs)
   const [customRedSpecDraft, setCustomRedSpecDraft] = useState('')
@@ -4274,7 +4296,7 @@ export function OfficialQuotationDocument({
                             const sysDoubleDrive = systemHasDoubleDrive(s)
                             const showSysDoubleDrive = sets.length > 1 && sysDoubleDrive && !allSystemsHaveDoubleDrive
                             const sysTrack = allSystemsTrackCounts[sIdx] || projectTrackCount || 2
-                            const showSysTrack = sets.length > 1 && !allTracksIdentical
+                            const showSysTrack = sets.length > 1
 
                             const sysNotes: string[] = []
                             if (showSysDoubleDrive) {
@@ -4430,7 +4452,7 @@ export function OfficialQuotationDocument({
                         const sysDoubleDrive = systemHasDoubleDrive(s)
                         const showSysDoubleDrive = sets.length > 1 && sysDoubleDrive && !allSystemsHaveDoubleDrive
                         const sysTrack = allSystemsTrackCounts[sIdx] || projectTrackCount || 2
-                        const showSysTrack = sets.length > 1 && !allTracksIdentical
+                        const showSysTrack = sets.length > 1
 
                         const sysNotes: string[] = []
                         if (showSysDoubleDrive) {
@@ -6648,7 +6670,7 @@ export function OfficialQuotationDocument({
                         className="btn ghost xs"
                         onClick={() => {
                           const effWidth = (sets.length > 1 ? allSystemsHaveDoubleDrive : hasDoubleDrive) ? 3000 : 1830
-                          const trackToShow = (sets.length > 1 && !allTracksIdentical) ? 0 : (allSystemsTrackCounts[0] || projectTrackCount)
+                          const trackToShow = sets.length > 1 ? 0 : (allSystemsTrackCounts[0] || projectTrackCount)
                           setRedSpecs(generateDefaultRedSpecs(effWidth, trackToShow, wb, project.inputs))
                           toast('Reset goods specifications to smart defaults')
                         }}

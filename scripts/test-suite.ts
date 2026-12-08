@@ -5610,12 +5610,14 @@ async function runAllTests() {
       failures87.push('Supabase schema or patch_client_referral_source.sql missing referral_source column/upsert')
     }
 
-    // 3. Multi-system Track Count resolution (e.g. 3 systems: 3 tracks, 3 tracks, 2 tracks)
+    // 3. Multi-system Track Count resolution (2+ systems show tracks cleanly under every system)
     if (
       !calcSrc87.includes('baseTrackDefault') ||
       !calcSrc87.includes('track_count: sysTrackCount') ||
+      !calcSrc87.includes('resolveSetTrackCount') ||
       !pdfSrc87.includes('baseTrackDefault') ||
-      !pdfSrc87.includes('perSystemDiffTracks') ||
+      !pdfSrc87.includes('perSystemTracks') ||
+      !pdfSrc87.includes('const showSysTrack = sets.length > 1') ||
       !pdfSrc87.includes('/^\\d+\\s+TRACKS?$/')
     ) {
       failures87.push('CalculatorPage or OfficialQuotationDocument missing isolated per-system track_count resolution')
@@ -5631,12 +5633,60 @@ async function runAllTests() {
 
     if (failures87.length === 0) {
       logResult(87, 'Client Referral / Lead Source & Multi-System Per-System Track Labels (3, 3, 2 Tracks)', 'PASSED',
-        'Verified referral_source across ClientsPage, ClientRelationsPage, PDF quick-add, local cache & SQL, and isolated per-system track counts so mixed systems show 3 TRACKS / 2 TRACKS under each system like Reduction Wheel.')
+        'Verified referral_source across ClientsPage, ClientRelationsPage, PDF quick-add, local cache & SQL, and isolated per-system track counts so multi-system quotes show track counts under each system.')
     } else {
       logResult(87, 'Client Referral / Lead Source & Multi-System Per-System Track Labels (3, 3, 2 Tracks)', 'FAILED', failures87.join(' | '))
     }
   } catch (e) {
     logResult(87, 'Client Referral / Lead Source & Multi-System Per-System Track Labels (3, 3, 2 Tracks)', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 88: 2-System Quotation Per-System Track Resolution (Live, Legacy DB Sets & Identical Tracks)
+  // ============================================================================
+  try {
+    const failures88: string[] = []
+    const { resolveSetTrackCount, generateDefaultRedSpecs } = await import('../src/components/quotation/OfficialQuotationDocument')
+    const calcSrc88 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const pdfSrc88 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+
+    // 1. Legacy 2-system quotation_sets without `track_count`, resolved via matching systems by id (even if reordered)
+    const systemsTwoDiff = [
+      { id: 'sys-a', name: 'SYSTEM A', overrides: { 'Total cal!I3': 3 } },
+      { id: 'sys-b', name: 'SYSTEM B', overrides: {} }, // cleanOverrides deleted I3=2
+    ]
+    const legacySetsReordered = [
+      { id: 'sys-b', system_title: 'SYSTEM B' },
+      { id: 'sys-a', system_title: 'SYSTEM A' },
+    ]
+    const tB = resolveSetTrackCount(legacySetsReordered[0], 0, systemsTwoDiff, systemsTwoDiff[0].overrides, 2)
+    const tA = resolveSetTrackCount(legacySetsReordered[1], 1, systemsTwoDiff, systemsTwoDiff[0].overrides, 2)
+    if (tB !== 2 || tA !== 3) {
+      failures88.push(`Expected reordered 2-system track counts B=2, A=3; got B=${tB}, A=${tA}`)
+    }
+
+    // 2. When 2+ systems are present, bottom red specs omit standalone track line so per-system tracks show under each system without duplication
+    const multiRedSpecs = generateDefaultRedSpecs(1830, 0)
+    if (multiRedSpecs.some((s) => /TRACK/i.test(s))) {
+      failures88.push(`Expected multi-system bottom red specs to omit standalone TRACK line, got ${JSON.stringify(multiRedSpecs)}`)
+    }
+
+    // 3. compiledSets in CalculatorPage must not keep stale sys.track_count when rawSysI3 resets to baseTrackDefault (2)
+    if (calcSrc88.includes('rawSysI3 ?? sys.track_count')) {
+      failures88.push('CalculatorPage compiledSets still falls back to stale sys.track_count instead of baseTrackDefault')
+    }
+    if (!pdfSrc88.includes('const showSysTrack = sets.length > 1')) {
+      failures88.push('OfficialQuotationDocument showSysTrack is not enabled for all multi-system (2+ system) quotations')
+    }
+
+    if (failures88.length === 0) {
+      logResult(88, '2-System Quotation Per-System Track Display & Legacy Saved Sets Enrichment', 'PASSED',
+        'Verified 2-system quotations display per-system track labels under every system (differing or identical tracks), match legacy quotation_sets to systems by ID, and reset cleanly to baseTrackDefault.')
+    } else {
+      logResult(88, '2-System Quotation Per-System Track Display & Legacy Saved Sets Enrichment', 'FAILED', failures88.join(' | '))
+    }
+  } catch (e) {
+    logResult(88, '2-System Quotation Per-System Track Display & Legacy Saved Sets Enrichment', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

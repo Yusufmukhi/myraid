@@ -42,6 +42,8 @@ import {
 
   getSetBayCount,
 
+  resolveSetTrackCount,
+
 } from '../quotation/OfficialQuotationDocument'
 
 import {
@@ -1299,13 +1301,14 @@ export function CalculatorPage({
     const cleanOverridesForDup = idxToDup === activeSystemIdx ? { ...currentFull } : { ...(source.overrides || {}) }
     delete cleanOverridesForDup['__extra_amount']
 
-    const cloned = {
+    const cloned: any = {
       ...source,
       id: String(Date.now()),
       name: `SYSTEM ${nextChar}`,
       overrides: cleanOverridesForDup,
       extraAmount: 0,
     }
+    delete cloned.track_count
 
     const updated = systems.map((sys, idx) =>
 
@@ -1320,6 +1323,10 @@ export function CalculatorPage({
     setSystems([...updated, cloned])
 
     setActiveSystemIdx(systems.length)
+
+    setServerQuote(null)
+
+    setOverrides(cleanOverridesForDup)
 
     toast(`Duplicated into ${cloned.name} Matrix!`)
 
@@ -2139,7 +2146,7 @@ export function CalculatorPage({
       const sysA3 = Number(isCurrent ? (overrides['Total cal!A3'] ?? sysOv['Total cal!A3']) : sysOv['Total cal!A3'])
       const sysD3 = Number(isCurrent ? (overrides['Total cal!D3'] ?? sysOv['Total cal!D3']) : sysOv['Total cal!D3'])
       const rawSysI3 = isCurrent ? (overrides['Total cal!I3'] ?? sysOv['Total cal!I3']) : sysOv['Total cal!I3']
-      const sysTrackCount = Math.max(1, Math.round(Number(rawSysI3 ?? sys.track_count ?? baseTrackDefault) || 2))
+      const sysTrackCount = Math.max(1, Math.round(Number(rawSysI3 ?? baseTrackDefault) || 2))
       const sysBay = (sysA3 && sysA3 > 0)
         ? Math.max(1, Math.round(sysA3 / 2))
         : (isCurrent && bayInput && Number(bayInput) > 0 ? Number(bayInput) : (sys.bay ?? detectSystemBayCount(sys, sysOv) ?? (sysD3 && sysD3 > 0 ? Math.max(1, Math.round(sysD3 / 915)) : 4)))
@@ -8121,8 +8128,27 @@ export function CalculatorPage({
         const savedQuotationMode: 'set_wise' | 'unit_wise' | 'unit_breakdown' =
           savedSumObj.quotation_mode || (!dirty ? quotationMode : 'set_wise')
 
+        const savedBaseTrackDefault = Number(wb.getTemplateDefaults()['Total cal!I3'] ?? wb.raw('Total cal', 2, 8) ?? 2) || 2
+        const savedSystemsArr: any[] = Array.isArray(savedSumObj.systems) ? savedSumObj.systems : []
         const savedSets = (Array.isArray(savedSumObj.quotation_sets) && savedSumObj.quotation_sets.length > 0)
-          ? savedSumObj.quotation_sets
+          ? savedSumObj.quotation_sets.map((s: any, idx: number) => {
+              const liveMatch = !dirty
+                ? (compiledSets.find((cs: any) => cs?.id !== undefined && s?.id !== undefined && String(cs.id) === String(s.id)) ?? compiledSets[idx])
+                : undefined
+              const sysMatch =
+                savedSystemsArr.find((sys: any) => sys?.id !== undefined && s?.id !== undefined && String(sys.id) === String(s.id)) ??
+                savedSystemsArr[idx]
+              const resolvedTrack = liveMatch?.track_count
+                ? Math.max(1, Math.round(Number(liveMatch.track_count) || 2))
+                : resolveSetTrackCount(s, idx, savedSystemsArr, savedInputs, savedBaseTrackDefault)
+              return {
+                ...s,
+                track_count: resolvedTrack,
+                ...(s?.overrides || sysMatch?.overrides
+                  ? { overrides: { ...(sysMatch?.overrides || {}), ...(s?.overrides || {}) } }
+                  : {}),
+              }
+            })
           : (!dirty ? compiledSets : [])
 
         const savedCombinedBodies = savedSumObj.total_combined_bodies ?? (savedSets.length > 0 ? undefined : (!dirty ? totalCombinedBodies : savedSummary.bodies))
