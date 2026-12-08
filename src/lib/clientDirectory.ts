@@ -57,6 +57,7 @@ export interface SavedClient {
   include_full_proposal?: boolean // Client-wise preference for 5-page technical proposal
   default_quotation_mode?: 'set_wise' | 'unit_wise' // Client default PDF presentation format
   default_include_installation?: boolean // Client preference: Installation required (Yes / No)
+  referral_source?: string // Where the client came from (referral / lead source)
   shared_with?: string[] // Staff usernames or ['all'] that owner has shared client with
   created_by?: string
   created_by_role?: string
@@ -114,6 +115,7 @@ interface LocalClientPref {
   default_include_installation?: boolean
   include_full_proposal?: boolean
   default_quotation_mode?: 'set_wise' | 'unit_wise'
+  referral_source?: string
 }
 
 function getPrefsStorageKey(orgId?: string): string {
@@ -131,7 +133,7 @@ function readLocalClientPrefs(orgId?: string): Record<string, LocalClientPref> {
   }
 }
 
-function recordLocalClientPref(client: Pick<SavedClient, 'id' | 'name' | 'default_include_installation' | 'include_full_proposal' | 'default_quotation_mode'>, orgId?: string): void {
+function recordLocalClientPref(client: Pick<SavedClient, 'id' | 'name' | 'default_include_installation' | 'include_full_proposal' | 'default_quotation_mode' | 'referral_source'>, orgId?: string): void {
   const pref: LocalClientPref = {}
   if (client.default_include_installation !== undefined) {
     pref.default_include_installation = Boolean(client.default_include_installation)
@@ -141,6 +143,9 @@ function recordLocalClientPref(client: Pick<SavedClient, 'id' | 'name' | 'defaul
   }
   if (client.default_quotation_mode === 'unit_wise' || client.default_quotation_mode === 'set_wise') {
     pref.default_quotation_mode = client.default_quotation_mode
+  }
+  if (client.referral_source !== undefined) {
+    pref.referral_source = client.referral_source
   }
   if (Object.keys(pref).length === 0) return
 
@@ -425,6 +430,10 @@ export async function fetchClientsFromSupabase(token?: string, orgId?: string): 
             c.default_quotation_mode === 'unit_wise' || c.default_quotation_mode === 'set_wise'
               ? c.default_quotation_mode
               : (pref?.default_quotation_mode || prev?.default_quotation_mode),
+          referral_source:
+            c.referral_source !== undefined && c.referral_source !== null
+              ? String(c.referral_source)
+              : (pref?.referral_source !== undefined ? pref.referral_source : prev?.referral_source),
         }
       })
       const key = getStorageKey(orgId)

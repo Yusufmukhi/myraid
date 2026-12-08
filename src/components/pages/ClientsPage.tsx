@@ -101,6 +101,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     include_full_proposal: boolean
     default_quotation_mode: 'set_wise' | 'unit_wise'
     default_include_installation: boolean
+    referral_source: string
     profit_margin_pct: number
     shared_with: string[]
   }>({
@@ -115,6 +116,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     include_full_proposal: false,
     default_quotation_mode: 'set_wise',
     default_include_installation: true,
+    referral_source: '',
     profit_margin_pct: 25,
     shared_with: [],
   })
@@ -152,6 +154,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
         (c.address || '').toLowerCase().includes(q) ||
         (c.contact || '').toLowerCase().includes(q) ||
         (c.email || '').toLowerCase().includes(q) ||
+        (c.referral_source || '').toLowerCase().includes(q) ||
         (c.contacts || []).some(
           (cp) => cp.name.toLowerCase().includes(q) || cp.phone.toLowerCase().includes(q),
         ) ||
@@ -218,6 +221,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
       include_full_proposal: client.include_full_proposal === true,
       default_quotation_mode: client.default_quotation_mode === 'unit_wise' ? 'unit_wise' : 'set_wise',
       default_include_installation: client.default_include_installation !== false,
+      referral_source: client.referral_source || '',
       profit_margin_pct: client.profit_margin_pct !== undefined ? client.profit_margin_pct : 25,
       shared_with: Array.isArray(client.shared_with) ? client.shared_with : [],
     })
@@ -238,6 +242,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
       include_full_proposal: false,
       default_quotation_mode: 'set_wise',
       default_include_installation: true,
+      referral_source: '',
       profit_margin_pct: 25,
       shared_with: [],
     })
@@ -344,6 +349,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
       include_full_proposal: Boolean(formData.include_full_proposal),
       default_quotation_mode: formData.default_quotation_mode === 'unit_wise' ? ('unit_wise' as const) : ('set_wise' as const),
       default_include_installation: Boolean(formData.default_include_installation),
+      referral_source: (formData.referral_source || '').trim(),
       profit_margin_pct: isOwnerOrAdmin
         ? formData.profit_margin_pct !== undefined
           ? formData.profit_margin_pct
@@ -419,6 +425,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
       formData.email ? `Email: ${formData.email}` : null,
       formData.kind_att ? `Kind Att: ${formData.kind_att}` : null,
       formData.contact ? `Contact: ${formData.contact}` : null,
+      formData.referral_source ? `Referral Source: ${formData.referral_source}` : null,
       `Installation Required: ${formData.default_include_installation ? 'Yes' : 'No'}`,
       `Technical Pages (3–5): ${formData.include_full_proposal ? 'Yes' : 'No'}`,
       ...contactLines,
@@ -707,6 +714,24 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
                           </div>
                         ) : (
                           <div style={{ fontSize: '10.5px', color: '#94a3b8', marginTop: '1px' }}>No GSTIN</div>
+                        )}
+                        {client.referral_source && (
+                          <div
+                            style={{
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              color: '#6b21a8',
+                              background: '#faf5ff',
+                              border: '1px solid #e9d5ff',
+                              borderRadius: '999px',
+                              padding: '1px 7px',
+                              display: 'inline-block',
+                              marginTop: '3px',
+                            }}
+                            title="Referral / Lead Source"
+                          >
+                            Source: {client.referral_source}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1107,6 +1132,45 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   style={{ height: '34px', padding: '0 10px', width: '100%' }}
                 />
+              </div>
+            </div>
+
+            {/* Minimal Client Referral / Lead Source */}
+            <div>
+              <label className="tiny font-bold muted" style={{ display: 'block', marginBottom: '3px' }}>
+                Referral / Where did the client come from?
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. IndiaMART, Google, Existing Client, Referred by Mr. ..."
+                className="option-input-field"
+                value={formData.referral_source}
+                onChange={(e) => setFormData({ ...formData, referral_source: e.target.value })}
+                style={{ height: '34px', padding: '0 10px', width: '100%' }}
+              />
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '5px' }}>
+                {['IndiaMART', 'Google', 'Justdial', 'Existing Client', 'Reference', 'Architect / Consultant', 'Direct Inquiry'].map((preset) => {
+                  const active = formData.referral_source.trim().toLowerCase() === preset.toLowerCase()
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setFormData({ ...formData, referral_source: active ? '' : preset })}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        fontSize: '10.5px',
+                        fontWeight: 600,
+                        border: active ? '1px solid #0f172a' : '1px solid #cbd5e1',
+                        background: active ? '#0f172a' : '#f8fafc',
+                        color: active ? '#ffffff' : '#475569',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {preset}
+                    </button>
+                  )
+                })}
               </div>
             </div>
 

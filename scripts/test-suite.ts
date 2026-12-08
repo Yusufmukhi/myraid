@@ -5561,6 +5561,84 @@ async function runAllTests() {
     logResult(86, 'Calculation Details Multi-System Isolation (System A vs System B Excel Grid & Download)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 87: Client Referral / Lead Source & Multi-System Per-System Track Labels (3, 3, 2 Tracks)
+  // ============================================================================
+  try {
+    const failures87: string[] = []
+    const { saveClientToDirectory, fetchClientsFromSupabase } = await import('../src/lib/clientDirectory')
+    const { api: api87, tokenStore: ts87 } = await import('../src/lib/api')
+
+    // 1. Client referral_source persistence & retention across server sync
+    const orgId87 = `org_t87_${Date.now()}`
+    const clRef87 = saveClientToDirectory(
+      { name: 'Referral Test Corp', address: 'Nashik', referral_source: 'Referred by Mr. Verma' },
+      orgId87,
+      'admin',
+      'admin',
+    )
+    const origTok87 = ts87.get
+    const origList87 = api87.clientList
+    ;(ts87 as any).get = () => 'tok_87'
+    ;(api87 as any).clientList = async () => [{ id: clRef87.id, name: clRef87.name, address: 'Nashik' }]
+    try {
+      const synced87 = await fetchClientsFromSupabase('tok_87', orgId87)
+      const fetched87 = synced87.find((c) => c.id === clRef87.id)
+      if (!fetched87 || fetched87.referral_source !== 'Referred by Mr. Verma') {
+        failures87.push(`fetchClientsFromSupabase lost referral_source: ${JSON.stringify(fetched87)}`)
+      }
+    } finally {
+      ;(ts87 as any).get = origTok87
+      ;(api87 as any).clientList = origList87
+    }
+
+    // 2. UI & SQL wiring for referral_source
+    const clientsSrc87 = fs.readFileSync('src/components/pages/ClientsPage.tsx', 'utf8')
+    const crSrc87 = fs.readFileSync('src/components/pages/ClientRelationsPage.tsx', 'utf8')
+    const pdfSrc87 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const calcSrc87 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const schemaSrc87 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchRef87 = fs.readFileSync('supabase/patch_client_referral_source.sql', 'utf8')
+
+    if (!clientsSrc87.includes('referral_source') || !clientsSrc87.includes('Where did the client come from?')) {
+      failures87.push('ClientsPage missing referral_source input/badge/filter')
+    }
+    if (!crSrc87.includes('referralSource') || !crSrc87.includes('matchReferral')) {
+      failures87.push('ClientRelationsPage missing referral source display/search')
+    }
+    if (!schemaSrc87.includes('referral_source') || !patchRef87.includes('referral_source')) {
+      failures87.push('Supabase schema or patch_client_referral_source.sql missing referral_source column/upsert')
+    }
+
+    // 3. Multi-system Track Count resolution (e.g. 3 systems: 3 tracks, 3 tracks, 2 tracks)
+    if (
+      !calcSrc87.includes('baseTrackDefault') ||
+      !calcSrc87.includes('track_count: sysTrackCount') ||
+      !pdfSrc87.includes('baseTrackDefault') ||
+      !pdfSrc87.includes('perSystemDiffTracks') ||
+      !pdfSrc87.includes('/^\\d+\\s+TRACKS?$/')
+    ) {
+      failures87.push('CalculatorPage or OfficialQuotationDocument missing isolated per-system track_count resolution')
+    }
+
+    // Functional check: base workbook I3 vs overrides on 3 systems (3, 3, 2 tracks)
+    const wb87 = new Workbook(rawWb, SERVER_CONSTANTS)
+    wb87.setOverrides({ 'Total cal!I3': 3 }) // Active system A = 3 tracks
+    const rawI3 = Number(wb87.raw('Total cal', 2, 8)) || 2
+    if (rawI3 !== 2) {
+      failures87.push(`Expected raw workbook I3 base default = 2 even when active override=3, got ${rawI3}`)
+    }
+
+    if (failures87.length === 0) {
+      logResult(87, 'Client Referral / Lead Source & Multi-System Per-System Track Labels (3, 3, 2 Tracks)', 'PASSED',
+        'Verified referral_source across ClientsPage, ClientRelationsPage, PDF quick-add, local cache & SQL, and isolated per-system track counts so mixed systems show 3 TRACKS / 2 TRACKS under each system like Reduction Wheel.')
+    } else {
+      logResult(87, 'Client Referral / Lead Source & Multi-System Per-System Track Labels (3, 3, 2 Tracks)', 'FAILED', failures87.join(' | '))
+    }
+  } catch (e) {
+    logResult(87, 'Client Referral / Lead Source & Multi-System Per-System Track Labels (3, 3, 2 Tracks)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

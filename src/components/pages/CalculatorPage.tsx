@@ -2110,6 +2110,7 @@ export function CalculatorPage({
     const projectTransport = (overrides['Total cal!N24'] !== undefined ? Number(overrides['Total cal!N24']) : (wb.num('Total cal', 'N24') || 0))
     const projectAccommodation = (overrides['Total cal!N25'] !== undefined ? Number(overrides['Total cal!N25']) : (wb.num('Total cal', 'N25') || 0))
     const labourPerBody = (overrides['Total cal!B49'] !== undefined ? Number(overrides['Total cal!B49']) : (wb.num('Total cal', 'B49') || 300))
+    const baseTrackDefault = Number(wb.getTemplateDefaults()['Total cal!I3'] ?? wb.raw('Total cal', 2, 8) ?? 2) || 2
 
     return liveSystems.map((sys, idx) => {
       const isCurrent = idx === activeSystemIdx
@@ -2137,6 +2138,8 @@ export function CalculatorPage({
       const sysBodies = sysBodiesInfo.singleSetBodies
       const sysA3 = Number(isCurrent ? (overrides['Total cal!A3'] ?? sysOv['Total cal!A3']) : sysOv['Total cal!A3'])
       const sysD3 = Number(isCurrent ? (overrides['Total cal!D3'] ?? sysOv['Total cal!D3']) : sysOv['Total cal!D3'])
+      const rawSysI3 = isCurrent ? (overrides['Total cal!I3'] ?? sysOv['Total cal!I3']) : sysOv['Total cal!I3']
+      const sysTrackCount = Math.max(1, Math.round(Number(rawSysI3 ?? sys.track_count ?? baseTrackDefault) || 2))
       const sysBay = (sysA3 && sysA3 > 0)
         ? Math.max(1, Math.round(sysA3 / 2))
         : (isCurrent && bayInput && Number(bayInput) > 0 ? Number(bayInput) : (sys.bay ?? detectSystemBayCount(sys, sysOv) ?? (sysD3 && sysD3 > 0 ? Math.max(1, Math.round(sysD3 / 915)) : 4)))
@@ -2287,6 +2290,7 @@ export function CalculatorPage({
         pre_discount_amount: preDiscAmount,
         bay: sysBay,
         bay_count: sysBay,
+        track_count: sysTrackCount,
         overrides: sysOv,
         summary: sysSummary,
         breakdown: sysBreakdown,

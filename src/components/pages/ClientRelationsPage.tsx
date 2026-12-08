@@ -32,6 +32,7 @@ interface ClientGroup {
   contactPerson: string
   phone: string
   email: string
+  referralSource?: string
   rawClient?: SavedClient
   projects: Project[]
   staffList: StaffQuotationCount[]
@@ -134,6 +135,7 @@ export function ClientRelationsPage({
           contactPerson: sc.kind_att || sc.contacts?.[0]?.name || '',
           phone: sc.contact || sc.contacts?.[0]?.phone || '',
           email: sc.email || sc.contacts?.[0]?.email || '',
+          referralSource: sc.referral_source || '',
           rawClient: sc,
           projects: [],
           staffList: [],
@@ -262,13 +264,14 @@ export function ClientRelationsPage({
         const matchGst = g.gst.toLowerCase().includes(q)
         const matchContact = g.contactPerson.toLowerCase().includes(q)
         const matchPhone = g.phone.toLowerCase().includes(q)
+        const matchReferral = (g.referralSource || g.rawClient?.referral_source || '').toLowerCase().includes(q)
         const matchStaff = g.staffList.some(
           (s) =>
             s.staffUsername.toLowerCase().includes(q) ||
             s.displayName.toLowerCase().includes(q)
         )
         const matchProject = g.projects.some((p) => p.name.toLowerCase().includes(q))
-        return matchName || matchGst || matchContact || matchPhone || matchStaff || matchProject
+        return matchName || matchGst || matchContact || matchPhone || matchReferral || matchStaff || matchProject
       }
 
       return true
@@ -573,6 +576,21 @@ export function ClientRelationsPage({
                         {group.gst && (
                           <span className="cr-gst-tag">
                             GST: {group.gst}
+                          </span>
+                        )}
+                        {(group.referralSource || group.rawClient?.referral_source) && (
+                          <span
+                            className="chip sm"
+                            style={{
+                              background: '#faf5ff',
+                              color: '#6b21a8',
+                              border: '1px solid #e9d5ff',
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                            }}
+                            title="Client Referral / Lead Source"
+                          >
+                            Source: {group.referralSource || group.rawClient?.referral_source}
                           </span>
                         )}
                       </div>

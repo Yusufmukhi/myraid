@@ -1712,6 +1712,7 @@ export function OfficialQuotationDocument({
     kind_att: string
     contact: string
     email: string
+    referral_source: string
     default_include_installation: boolean
   }>({
     name: '',
@@ -1720,6 +1721,7 @@ export function OfficialQuotationDocument({
     kind_att: '',
     contact: '',
     email: '',
+    referral_source: '',
     default_include_installation: true,
   })
 
@@ -1825,6 +1827,7 @@ export function OfficialQuotationDocument({
           include_full_proposal: includeFullProposal,
           default_quotation_mode: existingClient?.default_quotation_mode,
           default_include_installation: includeInstallation,
+          referral_source: existingClient?.referral_source,
         },
         effectiveOrgId,
         username || 'staff',
@@ -1864,6 +1867,7 @@ export function OfficialQuotationDocument({
           include_full_proposal: includeFullProposal,
           default_quotation_mode: existingDirClient?.default_quotation_mode,
           default_include_installation: includeInstallation,
+          referral_source: existingDirClient?.referral_source,
         },
         effectiveOrgId,
         username || 'staff',
@@ -1960,6 +1964,7 @@ export function OfficialQuotationDocument({
         kind_att: '',
         contact: '',
         email: '',
+        referral_source: '',
         default_include_installation: true,
       })
 
@@ -2937,9 +2942,22 @@ export function OfficialQuotationDocument({
     })
   }, [wb, project.inputs, effectiveQuotationMode, sets, lineItems])
 
-  // Track Count derived from Total cal!I3 or inputs (defaults to 2)
+  // Base track default from template or workbook raw cell (NOT active system's live override)
+  const baseTrackDefault = useMemo(() => {
+    const tplVal = wb?.getTemplateDefaults?.()?.['Total cal!I3']
+    if (tplVal !== undefined && tplVal !== null && Number(tplVal) > 0) {
+      return Math.round(Number(tplVal))
+    }
+    const rawVal = wb?.raw?.('Total cal', 2, 8)
+    if (typeof rawVal === 'number' && rawVal > 0) {
+      return Math.round(rawVal)
+    }
+    return 2
+  }, [wb])
+
+  // Track Count derived from Total cal!I3 or inputs (defaults to baseTrackDefault / 2)
   const projectTrackCount = useMemo(() => {
-    let tc = 2
+    let tc = baseTrackDefault
     if (wb) {
       const val = wb.num('Total cal', 'I3')
       if (val && val > 0) tc = Math.round(val)
@@ -2948,30 +2966,31 @@ export function OfficialQuotationDocument({
       if (val && val > 0) tc = Math.round(val)
     }
     return tc
-  }, [wb, project.inputs])
+  }, [wb, project.inputs, baseTrackDefault])
 
   const getSystemTrackCount = (s: any, sIdx: number): number => {
-    if (s.track_count && Number(s.track_count) > 0) return Number(s.track_count)
+    if (s.track_count && Number(s.track_count) > 0) return Math.round(Number(s.track_count))
     const sysObj = project.summary?.systems?.[sIdx]
-    if (sysObj?.overrides?.['Total cal!I3']) {
+    if (sysObj?.track_count && Number(sysObj.track_count) > 0) return Math.round(Number(sysObj.track_count))
+    if (sysObj?.overrides?.['Total cal!I3'] !== undefined && sysObj?.overrides?.['Total cal!I3'] !== null) {
       const val = Number(sysObj.overrides['Total cal!I3'])
       if (val > 0) return Math.round(val)
     }
-    if (s.overrides?.['Total cal!I3']) {
+    if (s.overrides?.['Total cal!I3'] !== undefined && s.overrides?.['Total cal!I3'] !== null) {
       const val = Number(s.overrides['Total cal!I3'])
       if (val > 0) return Math.round(val)
     }
     if (sIdx === 0) {
-      if (wb) {
-        const val = wb.num('Total cal', 'I3')
-        if (val && val > 0) return Math.round(val)
-      }
-      if (project.inputs?.['Total cal!I3']) {
+      if (project.inputs?.['Total cal!I3'] !== undefined && project.inputs?.['Total cal!I3'] !== null) {
         const val = Number(project.inputs['Total cal!I3'])
         if (val > 0) return Math.round(val)
       }
+      if (sets.length <= 1 && wb) {
+        const val = wb.num('Total cal', 'I3')
+        if (val && val > 0) return Math.round(val)
+      }
     }
-    return projectTrackCount || 2
+    return baseTrackDefault || 2
   }
 
   const systemHasDoubleDrive = (s: any): boolean => {
@@ -2984,7 +3003,7 @@ export function OfficialQuotationDocument({
 
   const allSystemsTrackCounts = useMemo(() => {
     return sets.map((s, idx) => getSystemTrackCount(s, idx))
-  }, [sets, project.summary?.systems, wb, project.inputs, projectTrackCount])
+  }, [sets, project.summary?.systems, wb, project.inputs, baseTrackDefault])
 
   const allTracksIdentical = useMemo(() => {
     if (sets.length <= 1) return true
@@ -2998,8 +3017,16 @@ export function OfficialQuotationDocument({
 
   // Initial red specifications: preserved from saved quotation summary or generated from dimensions and tracks
   const defaultRedSpecs = useMemo<string[]>(() => {
+    const perSystemDiffTracks = sets.length > 1 && !allTracksIdentical
+    const perSystemOnlyDoubleDrive = sets.length > 1 && !allSystemsHaveDoubleDrive
     if (project.summary?.red_specs && Array.isArray(project.summary.red_specs) && project.summary.red_specs.length > 0) {
-      return project.summary.red_specs
+      // When systems differ in track count or double drive, show those specs cleanly under each respective system instead of conflicting bottom lines
+      return project.summary.red_specs.filter((line: string) => {
+        const upper = String(line || '').trim().toUpperCase()
+        if (perSystemDiffTracks && /^\d+\s+TRACKS?$/.test(upper)) return false
+        if (perSystemOnlyDoubleDrive && upper.includes('DOUBLE DRIVE WITH REDUCTION WHEEL')) return false
+        return true
+      })
     }
     // Only show DOUBLE DRIVE in shared bottom specs if single system or all systems have double drive.
     // If only specific systems have double drive, it is shown in red under that specific system only.
@@ -3007,10 +3034,10 @@ export function OfficialQuotationDocument({
 
     // Only show track count in shared bottom specs if single system or all systems have the SAME track count.
     // If track counts differ, track count is displayed in red under each specific system only.
-    const trackToShow = (sets.length > 1 && !allTracksIdentical) ? 0 : projectTrackCount
+    const trackToShow = perSystemDiffTracks ? 0 : (allSystemsTrackCounts[0] || projectTrackCount)
 
     return generateDefaultRedSpecs(effWidth, trackToShow, wb, project.inputs)
-  }, [project.summary?.red_specs, sets.length, allSystemsHaveDoubleDrive, hasDoubleDrive, allTracksIdentical, projectTrackCount, wb, project.inputs])
+  }, [project.summary?.red_specs, sets.length, allSystemsHaveDoubleDrive, hasDoubleDrive, allTracksIdentical, allSystemsTrackCounts, projectTrackCount, wb, project.inputs])
 
   const [redSpecs, setRedSpecs] = useState<string[]>(defaultRedSpecs)
   const [customRedSpecDraft, setCustomRedSpecDraft] = useState('')
@@ -6620,8 +6647,9 @@ export function OfficialQuotationDocument({
                         type="button"
                         className="btn ghost xs"
                         onClick={() => {
-                          const effWidth = hasDoubleDrive ? 3000 : 1830
-                          setRedSpecs(generateDefaultRedSpecs(effWidth, projectTrackCount, wb, project.inputs))
+                          const effWidth = (sets.length > 1 ? allSystemsHaveDoubleDrive : hasDoubleDrive) ? 3000 : 1830
+                          const trackToShow = (sets.length > 1 && !allTracksIdentical) ? 0 : (allSystemsTrackCounts[0] || projectTrackCount)
+                          setRedSpecs(generateDefaultRedSpecs(effWidth, trackToShow, wb, project.inputs))
                           toast('Reset goods specifications to smart defaults')
                         }}
                         style={{ fontSize: '10.5px', color: '#64748b' }}
@@ -9118,6 +9146,16 @@ export function OfficialQuotationDocument({
                     onChange={(e) => setNewClientData({ ...newClientData, contact: e.target.value })}
                   />
                 </div>
+              </div>
+              <div>
+                <label className="tiny font-bold muted">Referral / Lead Source</label>
+                <input
+                  type="text"
+                  className="option-input-field"
+                  placeholder="e.g. IndiaMART, Google, Existing Client, Reference..."
+                  value={newClientData.referral_source}
+                  onChange={(e) => setNewClientData({ ...newClientData, referral_source: e.target.value })}
+                />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: '4px' }}>
                 <span className="tiny font-bold muted">Installation</span>
