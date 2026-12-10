@@ -30,7 +30,12 @@ export class ErrorBoundary extends Component<Props, State> {
   handleReset = () => {
     try {
       localStorage.removeItem('examcalc.token')
+      localStorage.removeItem('examcalc.remember')
+      localStorage.removeItem('examcalc.token_exp')
+      localStorage.removeItem('examcalc.orgs_cache')
+      localStorage.removeItem('apollo_last_active')
       sessionStorage.removeItem('examcalc.token')
+      sessionStorage.removeItem('examcalc.token_exp')
     } catch {
       /* ignore */
     }

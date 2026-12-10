@@ -162,18 +162,26 @@ export interface DashboardStats {
 const TOKEN_KEY = 'examcalc.token'
 const REMEMBER_KEY = 'examcalc.remember'
 const EXPIRY_KEY = 'examcalc.token_exp'
+const SESSION_MAX_AGE_MS = 12 * 3600 * 1000
 
 export const tokenStore = {
   get(): string | null {
     try {
-      // 1. Session storage (highest precedence, expires when browser tab closes)
+      // 1. Session storage (highest precedence, expires when browser tab closes or after 12h)
       const sess = sessionStorage.getItem(TOKEN_KEY)
-      if (sess) return sess
+      if (sess) {
+        const sessExp = Number(sessionStorage.getItem(EXPIRY_KEY) || '0')
+        if (sessExp && Date.now() > sessExp) {
+          this.clear()
+          return null
+        }
+        return sess
+      }
 
       // 2. Local storage if Remember Me was selected with valid expiry
       if (localStorage.getItem(REMEMBER_KEY) === 'true') {
         const exp = Number(localStorage.getItem(EXPIRY_KEY) || '0')
-        if (exp && Date.now() > exp) {
+        if (!exp || Date.now() > exp) {
           this.clear()
           return null
         }
@@ -186,11 +194,13 @@ export const tokenStore = {
   },
   set(t: string, remember = false) {
     try {
+      const exp = String(Date.now() + SESSION_MAX_AGE_MS)
       sessionStorage.setItem(TOKEN_KEY, t)
+      sessionStorage.setItem(EXPIRY_KEY, exp)
       if (remember) {
         localStorage.setItem(REMEMBER_KEY, 'true')
         localStorage.setItem(TOKEN_KEY, t)
-        localStorage.setItem(EXPIRY_KEY, String(Date.now() + 12 * 3600 * 1000))
+        localStorage.setItem(EXPIRY_KEY, exp)
       } else {
         localStorage.removeItem(REMEMBER_KEY)
         localStorage.removeItem(TOKEN_KEY)
@@ -203,6 +213,7 @@ export const tokenStore = {
   clear() {
     try {
       sessionStorage.removeItem(TOKEN_KEY)
+      sessionStorage.removeItem(EXPIRY_KEY)
       localStorage.removeItem(TOKEN_KEY)
       localStorage.removeItem(REMEMBER_KEY)
       localStorage.removeItem(EXPIRY_KEY)

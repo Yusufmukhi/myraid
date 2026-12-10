@@ -206,3 +206,24 @@ export async function fetchBusinessProfileFromSupabase(token?: string, orgId?: s
   }
   return getBusinessProfile(orgId)
 }
+
+/**
+ * Removes all locally cached organisation business profile entries (called on logout/session expiry).
+ */
+export function clearBusinessProfileCache(): void {
+  for (const key of Array.from(memoryStore.keys())) {
+    if (key.startsWith(STORAGE_PREFIX)) memoryStore.delete(key)
+  }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const toRemove: string[] = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k && k.startsWith(STORAGE_PREFIX)) toRemove.push(k)
+      }
+      for (const k of toRemove) localStorage.removeItem(k)
+    } catch {
+      /* ignore */
+    }
+  }
+}

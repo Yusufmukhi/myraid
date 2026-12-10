@@ -596,3 +596,26 @@ export function countUniqueSharedStaff(sharedWith?: string[] | null): number {
   const names = sharedWith.filter((s) => s && !uuidRe.test(s.trim()))
   return names.length > 0 ? new Set(names.map((s) => s.toLowerCase())).size : new Set(sharedWith).size
 }
+
+/**
+ * Removes all locally cached client directory entries (called on logout/session expiry for shared workstations).
+ */
+export function clearClientDirectoryCache(): void {
+  for (const key of Array.from(memoryStorage.keys())) {
+    if (key.startsWith(STORAGE_PREFIX) || key.startsWith(PREFS_STORAGE_PREFIX)) {
+      memoryStorage.delete(key)
+    }
+  }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const toRemove: string[] = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k && (k.startsWith(STORAGE_PREFIX) || k.startsWith(PREFS_STORAGE_PREFIX))) toRemove.push(k)
+      }
+      for (const k of toRemove) localStorage.removeItem(k)
+    } catch {
+      /* ignore */
+    }
+  }
+}

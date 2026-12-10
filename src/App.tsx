@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, initClient, Org, Session, tokenStore } from './lib/api'
 import { loadConfig, SupaConfig } from './lib/config'
+import { clearClientDirectoryCache } from './lib/clientDirectory'
+import { clearBusinessProfileCache } from './lib/businessProfile'
 import { AuthScreen, BootScreen, FirstTimePasswordChangeScreen, OrgGate, SetupScreen } from './components/Screens'
 import { Workspace } from './components/Workspace'
 
 const ORG_KEY = 'examcalc.org'
 const ORGS_CACHE_KEY = 'examcalc.orgs_cache'
+
+function clearSensitiveBrowserCaches() {
+  clearClientDirectoryCache()
+  clearBusinessProfileCache()
+  try { localStorage.removeItem(ORGS_CACHE_KEY) } catch {}
+  try { localStorage.removeItem(ORG_KEY) } catch {}
+  try { localStorage.removeItem('apollo_last_active') } catch {}
+}
 
 const getSavedOrg = () => {
   try {
@@ -62,7 +72,10 @@ export default function App() {
         const me = await api.me(token)
         if (!alive) return
         if (me) setSession({ ...me, token })
-        else tokenStore.clear()
+        else {
+          tokenStore.clear()
+          clearSensitiveBrowserCaches()
+        }
       } catch (e) {
         if (alive) setBootError((e as Error).message)
       } finally {
@@ -97,9 +110,10 @@ export default function App() {
       }
       if (/expired|invalid token|jwt/i.test(msg)) {
         tokenStore.clear()
+        clearSensitiveBrowserCaches()
         setSession(null)
         setOrgs(null)
-        try { localStorage.removeItem(ORGS_CACHE_KEY) } catch {}
+        setOrgId(null)
         return
       }
       // If a transient network glitch or sleep/wake happens, preserve existing loaded orgs or cached orgs
@@ -132,10 +146,10 @@ export default function App() {
   const logout = async (reason?: string) => {
     if (session) api.logout(session.token).catch(() => {})
     tokenStore.clear()
-    try { localStorage.removeItem(ORGS_CACHE_KEY) } catch {}
-    try { localStorage.removeItem('apollo_last_active') } catch {}
+    clearSensitiveBrowserCaches()
     setSession(null)
     setOrgs(null)
+    setOrgId(null)
     // Only display an alert if reason is an explicit non-empty string message (not a DOM ClickEvent object)
     if (typeof reason === 'string' && reason.trim().length > 0) {
       setTimeout(() => alert(reason), 100)

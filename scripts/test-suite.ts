@@ -5731,6 +5731,76 @@ async function runAllTests() {
     logResult(89, 'Activity Log Download Tracking (Who Downloaded What: PDF, WhatsApp PDF, Actual/C2C Excel)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 90: Deep Security Hardening v2 (Role-Scoped Audit/Dashboard, Cache Payload Binding, Strict Admin Auth & CORS)
+  // ============================================================================
+  try {
+    const failures90: string[] = []
+    const patch90 = fs.readFileSync('supabase/patch_security_5_audit_and_cache_hardening.sql', 'utf8')
+    const schema90 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const edge90 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    const app90 = fs.readFileSync('src/App.tsx', 'utf8')
+    const api90 = fs.readFileSync('src/lib/api.ts', 'utf8')
+
+    for (const [label, sqlTxt] of [['patch_security_5', patch90], ['schema.sql', schema90]] as const) {
+      if (!sqlTxt.includes("case when m.role in ('owner', 'admin') then o.code else null end")) {
+        failures90.push(`${label} org_list still exposes invite code to staff/viewers`)
+      }
+      if (!sqlTxt.includes('Your current password is required to authorize resetting a member password.')) {
+        failures90.push(`${label} org_admin_change_member_password missing mandatory admin password check`)
+      }
+      if (!sqlTxt.includes("clean_action not in ('pdf_downloaded', 'excel_downloaded', 'pdf_saved')")) {
+        failures90.push(`${label} log_activity_event missing action allowlist`)
+      }
+      if (!sqlTxt.includes("coalesce(a.details, '{}'::jsonb) - 'ip' - 'device'")) {
+        failures90.push(`${label} activity_list/dashboard_stats not stripping IP/device for non-admins`)
+      }
+      if (!sqlTxt.includes('v_cache_matches') || !sqlTxt.includes('v_cache.total_units')) {
+        failures90.push(`${label} project_update missing verified_calculation_cache payload binding`)
+      }
+      if (!sqlTxt.includes("check_rate_limit('qr_verify:' || client_ip")) {
+        failures90.push(`${label} project_verify_quotation missing rate limit`)
+      }
+    }
+
+    if (edge90.includes('MYRAID_PAGES_ORIGIN')) {
+      failures90.push('Edge calculate still trusts wildcard *.myraid.pages.dev subdomains in CORS')
+    }
+    if (!edge90.includes("error: 'Quotation not found in this organisation.'") || !edge90.includes('total_units: totalUnitsAcrossSystems')) {
+      failures90.push('Edge calculate missing project org-existence guard or total_units cache binding')
+    }
+    if (!edge90.includes('fallback:${session.user_id}')) {
+      failures90.push('Edge calculate missing fail-closed fallback rate limit when RPC errors')
+    }
+    if (!app90.includes('clearSensitiveBrowserCaches') || !api90.includes('SESSION_MAX_AGE_MS')) {
+      failures90.push('App.tsx or api.ts missing logout browser cache wipe or 12h session expiry enforcement')
+    }
+
+    // Functional test: cache clear helpers remove saved clients & business profiles cleanly
+    const { saveClientToDirectory, getSavedClients, clearClientDirectoryCache } = await import('../src/lib/clientDirectory')
+    const { saveBusinessProfile, getBusinessProfile, clearBusinessProfileCache } = await import('../src/lib/businessProfile')
+    const orgTest90 = `org_sec90_${Date.now()}`
+    saveClientToDirectory({ name: 'Secret Buyer 90', gst: '27SECRET00001' } as any, orgTest90, 'admin1')
+    saveBusinessProfile({ company_name: 'Secret Co 90' }, orgTest90)
+    if (!getSavedClients(orgTest90).some((c) => c.name === 'Secret Buyer 90') || getBusinessProfile(orgTest90).company_name !== 'Secret Co 90') {
+      failures90.push('Failed seeding local directory/profile cache before wipe check')
+    }
+    clearClientDirectoryCache()
+    clearBusinessProfileCache()
+    if (getSavedClients(orgTest90).some((c) => c.name === 'Secret Buyer 90') || getBusinessProfile(orgTest90).company_name === 'Secret Co 90') {
+      failures90.push('clearClientDirectoryCache / clearBusinessProfileCache did not wipe cached entries')
+    }
+
+    if (failures90.length === 0) {
+      logResult(90, 'Deep Security Hardening v2 (Role-Scoped Audit/Dashboard, Cache Payload Binding, Strict Admin Auth & CORS)', 'PASSED',
+        'Verified non-admin audit/dashboard/invite-code scoping, mandatory admin password on member resets, log_activity_event allowlist, payload-bound verified_calculation_cache, strict Edge CORS & org guard, QR rate limiting, and browser cache wipe.')
+    } else {
+      logResult(90, 'Deep Security Hardening v2 (Role-Scoped Audit/Dashboard, Cache Payload Binding, Strict Admin Auth & CORS)', 'FAILED', failures90.join(' | '))
+    }
+  } catch (e) {
+    logResult(90, 'Deep Security Hardening v2 (Role-Scoped Audit/Dashboard, Cache Payload Binding, Strict Admin Auth & CORS)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
