@@ -5983,7 +5983,7 @@ async function runAllTests() {
     const pdfSrc92 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
     const modalSrc92 = fs.readFileSync('src/components/ui/UnsavedChangesBlockModal.tsx', 'utf8')
 
-    if (!crSrc92.includes('Bays &amp; Sets') || !crSrc92.includes('Multiple Systems (') || !crSrc92.includes('expandedSystemProjIds')) {
+    if (!crSrc92.includes('Bays &amp; Sets') || !crSrc92.includes('Multiple Systems (') || !crSrc92.includes('selectedMultiSysModal')) {
       failures92.push('ClientRelationsPage missing Bays & Sets column or clickable Multiple Systems breakdown')
     }
     if (!wsSrc92.includes('{(hasUnsavedChanges || calculatorDirty) ?') || !wsSrc92.includes('savedProjectBaseline={savedProjectBaseline || currentProject}') || !wsSrc92.includes("tab === 'details' && hasUnsavedChanges")) {

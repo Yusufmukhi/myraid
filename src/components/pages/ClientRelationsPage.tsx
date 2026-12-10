@@ -134,7 +134,12 @@ export function ClientRelationsPage({
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'won' | 'lost'>('all')
   const [sortBy, setSortBy] = useState<'quotes_desc' | 'value_desc' | 'name_asc'>('quotes_desc')
   const [expandedClients, setExpandedClients] = useState<Set<string>>(new Set())
-  const [expandedSystemProjIds, setExpandedSystemProjIds] = useState<Set<string>>(new Set())
+  const [selectedMultiSysModal, setSelectedMultiSysModal] = useState<{
+    projectId: string
+    projectName: string
+    clientName: string
+    summary: QuotationBaysAndSetsSummary
+  } | null>(null)
   const [currentPage, setCurrentPage] = useState(1)
   const PAGE_SIZE = 12
 
@@ -837,7 +842,6 @@ export function ClientRelationsPage({
                                   )
                               const { withGst, beforeGst } = resolveQuotationAmounts(proj)
                               const baysSets = extractQuotationBaysAndSets(proj)
-                              const isSysBreakdownOpen = expandedSystemProjIds.has(proj.id)
 
                               const stNorm = String(proj.status || '').trim().toLowerCase()
                               const isLoss = proj.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
@@ -867,8 +871,9 @@ export function ClientRelationsPage({
                                           width: '26px',
                                           height: '26px',
                                           borderRadius: '50%',
-                                          background: '#e0e7ff',
-                                          color: '#4338ca',
+                                          background: '#f1f5f9',
+                                          color: '#334155',
+                                          border: '1px solid #e2e8f0',
                                           display: 'flex',
                                           alignItems: 'center',
                                           justifyContent: 'center',
@@ -893,8 +898,8 @@ export function ClientRelationsPage({
                                   {/* Shared With */}
                                   <td>
                                     {hasAllShare ? (
-                                      <span className="chip sm" style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontSize: '10.5px' }}>
-                                        👥 All Staff
+                                      <span className="chip sm" style={{ background: '#f8fafc', color: '#334155', borderColor: '#cbd5e1', fontSize: '10.5px' }}>
+                                        All Staff
                                       </span>
                                     ) : sharedUsernames.length > 0 ? (
                                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
@@ -902,7 +907,7 @@ export function ClientRelationsPage({
                                           <span
                                             key={uname}
                                             className="chip sm"
-                                            style={{ background: '#f0fdf4', color: '#15803d', borderColor: '#bbf7d0', fontSize: '10.5px' }}
+                                            style={{ background: '#f8fafc', color: '#334155', borderColor: '#e2e8f0', fontSize: '10.5px' }}
                                           >
                                             @{uname}
                                           </span>
@@ -933,71 +938,33 @@ export function ClientRelationsPage({
                                           type="button"
                                           onClick={(e) => {
                                             e.stopPropagation()
-                                            setExpandedSystemProjIds((prev) => {
-                                              const next = new Set(prev)
-                                              if (next.has(proj.id)) next.delete(proj.id)
-                                              else next.add(proj.id)
-                                              return next
+                                            setSelectedMultiSysModal({
+                                              projectId: proj.id,
+                                              projectName: proj.name,
+                                              clientName: group.clientName,
+                                              summary: baysSets,
                                             })
                                           }}
-                                          title="Click to view bays and sets for each system"
+                                          title="Click to view bays and sets for all systems"
                                           style={{
                                             display: 'inline-flex',
                                             alignItems: 'center',
-                                            gap: '5px',
-                                            background: isSysBreakdownOpen ? '#dbeafe' : '#eff6ff',
-                                            color: '#1d4ed8',
-                                            border: '1px solid #bfdbfe',
+                                            gap: '4px',
+                                            background: '#f8fafc',
+                                            color: '#0f172a',
+                                            border: '1px solid #cbd5e1',
                                             borderRadius: '6px',
                                             padding: '3px 8px',
                                             fontSize: '11px',
-                                            fontWeight: 700,
+                                            fontWeight: 600,
                                             cursor: 'pointer',
                                           }}
                                         >
                                           <span>Multiple Systems ({baysSets.systems.length})</span>
-                                          <span>{isSysBreakdownOpen ? '▴' : '▾'}</span>
                                         </button>
                                         <div className="tiny muted font-mono" style={{ fontSize: '10.5px', marginTop: '3px' }}>
                                           {baysSets.totalSets} Total {baysSets.totalSets === 1 ? 'Set' : 'Sets'}
                                         </div>
-                                        {isSysBreakdownOpen && (
-                                          <div
-                                            style={{
-                                              marginTop: '6px',
-                                              padding: '6px 8px',
-                                              background: '#f8fafc',
-                                              border: '1px solid #e2e8f0',
-                                              borderRadius: '6px',
-                                              display: 'flex',
-                                              flexDirection: 'column',
-                                              gap: '4px',
-                                            }}
-                                          >
-                                            {baysSets.systems.map((sysInfo, sIdx) => (
-                                              <div
-                                                key={`${sysInfo.name}-${sIdx}`}
-                                                style={{
-                                                  display: 'flex',
-                                                  justifyContent: 'space-between',
-                                                  gap: '8px',
-                                                  fontSize: '11px',
-                                                  color: '#1e293b',
-                                                  borderBottom: sIdx < baysSets.systems.length - 1 ? '1px dashed #e2e8f0' : 'none',
-                                                  paddingBottom: sIdx < baysSets.systems.length - 1 ? '3px' : 0,
-                                                }}
-                                              >
-                                                <strong style={{ color: '#0f172a' }}>{sysInfo.name}</strong>
-                                                <span className="font-mono" style={{ whiteSpace: 'nowrap', color: '#1d4ed8', fontWeight: 600 }}>
-                                                  {sysInfo.bay} {sysInfo.bay === 1 ? 'Bay' : 'Bays'} · {sysInfo.sets}{' '}
-                                                  {sysInfo.unit.toUpperCase() === 'SET'
-                                                    ? (sysInfo.sets === 1 ? 'Set' : 'Sets')
-                                                    : sysInfo.unit}
-                                                </span>
-                                              </div>
-                                            ))}
-                                          </div>
-                                        )}
                                       </div>
                                     )}
                                   </td>
@@ -1115,6 +1082,71 @@ export function ClientRelationsPage({
               )}
             </div>
           )}
+        </div>
+      )}
+      {selectedMultiSysModal && (
+        <div className="overlay" style={{ zIndex: 1050 }} onMouseDown={() => setSelectedMultiSysModal(null)}>
+          <div
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ maxWidth: 480, width: '92vw', overflow: 'hidden' }}
+          >
+            <div className="dialog-header" style={{ padding: '14px 18px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
+                  {selectedMultiSysModal.projectName}
+                </h3>
+                <p className="tiny muted" style={{ margin: '2px 0 0 0' }}>
+                  {selectedMultiSysModal.clientName} · {selectedMultiSysModal.summary.systems.length} Systems · {selectedMultiSysModal.summary.totalSets} Total {selectedMultiSysModal.summary.totalSets === 1 ? 'Set' : 'Sets'}
+                </p>
+              </div>
+            </div>
+            <div className="dialog-body" style={{ padding: '14px 18px' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                    <th style={{ textAlign: 'left', padding: '7px 8px', color: '#475569', fontWeight: 700 }}>System</th>
+                    <th style={{ textAlign: 'right', padding: '7px 8px', color: '#475569', fontWeight: 700 }}>Bays</th>
+                    <th style={{ textAlign: 'right', padding: '7px 8px', color: '#475569', fontWeight: 700 }}>Sets</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedMultiSysModal.summary.systems.map((sysInfo, sIdx) => (
+                    <tr key={`${sysInfo.name}-${sIdx}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '8px', fontWeight: 600, color: '#0f172a' }}>{sysInfo.name}</td>
+                      <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace', color: '#0f172a' }}>
+                        {sysInfo.bay} {sysInfo.bay === 1 ? 'Bay' : 'Bays'}
+                      </td>
+                      <td style={{ padding: '8px', textAlign: 'right', fontFamily: 'monospace', color: '#334155' }}>
+                        {sysInfo.sets}{' '}
+                        {sysInfo.unit.toUpperCase() === 'SET'
+                          ? (sysInfo.sets === 1 ? 'Set' : 'Sets')
+                          : sysInfo.unit}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', padding: '12px 18px', background: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
+              <button type="button" className="btn ghost sm" onClick={() => setSelectedMultiSysModal(null)}>
+                Close
+              </button>
+              <button
+                type="button"
+                className="btn primary sm"
+                onClick={() => {
+                  const id = selectedMultiSysModal.projectId
+                  setSelectedMultiSysModal(null)
+                  onOpenProject(id)
+                }}
+              >
+                Open Quote →
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
