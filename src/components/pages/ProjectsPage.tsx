@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { api, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib/api'
 import { deleteProject } from '../../lib/permissions'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
+import { getOrderStageColors, getOrderStageLabel, isWonOrderStatus, normalizeOrderDetails } from '../../lib/orderWorkflow'
 import { getSavedClients, isQuotationSharedWithUser } from '../../lib/clientDirectory'
 import { getReminderCreator, matchesDateRange } from '../../lib/userRecent'
 import {
@@ -256,7 +257,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
         // Staff can only see their own projects and active/quoted projects shared with them (approved quotations removed from shared view)
         if (!isAdminOrOwner) {
           if (!isMine && !isSharedWithMe) return false
-          if (isSharedWithMe && p.status?.toLowerCase() === 'approved') return false
+          if (isSharedWithMe && (p.status?.toLowerCase() === 'approved' || isWonOrderStatus(p.status))) return false
         }
 
         // Financial Year filter (default: current FY only; user can select 'ALL' or multiple FYs)
@@ -272,7 +273,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
 
         if (!showArchived && p.is_archived && statusFilter !== 'lost' && statusFilter !== 'loss') return false
         const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
-        const isWon = !p.is_archived && (p.status === 'won' || p.status === 'approved')
+        const isWon = !p.is_archived && isWonOrderStatus(p.status)
         const isNegotiating = p.status === 'negotiating'
         const isQuoted = p.status === 'quoted' || (!isLoss && !isWon && !isNegotiating)
 
@@ -529,23 +530,31 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     { id: 'draft', title: 'Draft / Preparation', color: '#475569', icon: '📝', bg: '#f8fafc', border: '#cbd5e1' },
     { id: 'quoted', title: 'Quotation Sent', color: '#1d4ed8', icon: '📤', bg: '#eff6ff', border: '#93c5fd' },
     { id: 'negotiating', title: 'Negotiating / Review', color: '#b45309', icon: '🤝', bg: '#fffbeb', border: '#fcd34d' },
-    { id: 'won', title: 'Won / PO Received', color: '#15803d', icon: '🎉', bg: '#f0fdf4', border: '#86efac' },
+    {
+      id: isAdminOrOwner ? 'pending_order' : 'won',
+      title: isAdminOrOwner ? 'Pending Order / Orders' : 'Won / Orders',
+      color: '#15803d',
+      icon: '📦',
+      bg: '#f0fdf4',
+      border: '#86efac',
+    },
     { id: 'loss', title: 'Lost / Closed', color: '#b91c1c', icon: '✕', bg: '#fef2f2', border: '#fca5a5' },
   ]
 
   const pipelineData = useMemo(() => {
+    const orderColId = isAdminOrOwner ? 'pending_order' : 'won'
     const groups: Record<string, Project[]> = {
       draft: [],
       quoted: [],
       negotiating: [],
-      won: [],
+      [orderColId]: [],
       loss: [],
     }
     for (const p of filteredProjects) {
       if (p.is_archived || p.status === 'loss' || p.status === 'lost' || p.status === 'archived') {
         groups.loss.push(p)
-      } else if (p.status === 'won' || p.status === 'approved') {
-        groups.won.push(p)
+      } else if (isWonOrderStatus(p.status)) {
+        groups[orderColId].push(p)
       } else if (p.status === 'negotiating') {
         groups.negotiating.push(p)
       } else if (p.status === 'draft') {
@@ -558,18 +567,39 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
       draft: groups.draft.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
       quoted: groups.quoted.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
       negotiating: groups.negotiating.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
-      won: groups.won.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
+      [orderColId]: groups[orderColId].reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
       loss: groups.loss.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
     }
     const activePipelineTotal = totals.draft + totals.quoted + totals.negotiating
     return { groups, totals, activePipelineTotal }
-  }, [filteredProjects])
+  }, [filteredProjects, isAdminOrOwner])
 
   const handleUpdateProjectStatus = async (projectId: string, newStatus: ProjectStatus) => {
     const target = projects.find((p) => p.id === projectId)
     if (!target) return
     if (target.status === newStatus) return
+    if (isWonOrderStatus(newStatus) && !isAdminOrOwner) {
+      toast('Only Owner or Admin can move a quotation into Orders.', 'err')
+      return
+    }
     try {
+      let nextSummary = { ...(target.summary || {}) }
+      if (isWonOrderStatus(newStatus)) {
+        const orderDetails = normalizeOrderDetails(target)
+        const nowIso = new Date().toISOString()
+        if (newStatus === 'pending_order' && !orderDetails.pending_at) {
+          orderDetails.pending_at = nowIso
+        }
+        if (newStatus === 'manufacturing') {
+          if (!orderDetails.order_no) {
+            orderDetails.order_no = await api.orderAssignNextNumber(session.token, org.id)
+          }
+          if (!orderDetails.manufacturing_started_at) {
+            orderDetails.manufacturing_started_at = nowIso
+          }
+        }
+        nextSummary = { ...nextSummary, order_details: orderDetails }
+      }
       await api.projectUpdate(
         session.token,
         target.id,
@@ -578,10 +608,10 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
         target.inputs,
         target.formula_overrides,
         target.total,
-        target.summary,
-        `Quotation status moved to ${newStatus}`
+        nextSummary,
+        `Quotation status moved to ${getOrderStageLabel(newStatus)}`
       )
-      toast(`Quotation moved to ${newStatus.toUpperCase()}`)
+      toast(`Quotation moved to ${getOrderStageLabel(newStatus)}`)
       loadProjects()
       onProjectsChanged?.()
     } catch (e) {
@@ -881,10 +911,10 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     const rev = parseRevision(p.name)
 
     const buyer = p.summary?.client_info?.buyer_name || ''
-    const isWon = !p.is_archived && (p.status === 'won' || p.status === 'approved')
+    const isWon = !p.is_archived && isWonOrderStatus(p.status)
     const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
     const isNegotiating = p.status === 'negotiating'
-    const statusLabel = isWon ? 'Won' : isLoss ? 'Loss' : isNegotiating ? 'Negotiating' : 'Quoted'
+    const statusLabel = isWon ? getOrderStageLabel(p.status) : isLoss ? 'Loss' : isNegotiating ? 'Negotiating' : 'Quoted'
     const statusClass = isWon ? 'won' : isLoss ? 'loss' : isNegotiating ? 'negotiating' : 'quoted'
 
     return (
@@ -1408,7 +1438,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
                   { id: 'all', label: 'Active' },
                   { id: 'quoted', label: 'Quoted' },
                   { id: 'negotiating', label: 'Negotiating' },
-                  { id: 'won', label: 'Won' },
+                  { id: 'won', label: 'Won / Orders' },
                   { id: 'loss', label: 'Loss' },
                 ].map(({ id, label }) => (
                   <button
@@ -1702,16 +1732,17 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
                                   )}
                                 </div>
                                 <select
-                                  value={col.id}
+                                  value={isWonOrderStatus(p.status) ? (isAdminOrOwner ? 'pending_order' : 'won') : col.id}
                                   onChange={(e) => handleUpdateProjectStatus(p.id, e.target.value as ProjectStatus)}
                                   onClick={(e) => e.stopPropagation()}
                                   className="pipeline-status-select"
                                   title="Change deal stage"
+                                  disabled={!isAdminOrOwner && isWonOrderStatus(p.status)}
                                 >
                                   <option value="draft">📝 Draft</option>
                                   <option value="quoted">📤 Quoted</option>
                                   <option value="negotiating">🤝 Negotiating</option>
-                                  <option value="won">🎉 Won</option>
+                                  {isAdminOrOwner && <option value="pending_order">📦 Pending Order</option>}
                                   <option value="loss">✕ Lost</option>
                                 </select>
                               </div>
@@ -1872,12 +1903,20 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
                         </td>
                         <td>
                           {(() => {
-                            const isWon = !latest.is_archived && (latest.status === 'won' || latest.status === 'approved')
+                            const isWon = !latest.is_archived && isWonOrderStatus(latest.status)
                             const isLoss = latest.is_archived || latest.status === 'loss' || latest.status === 'archived' || latest.status === 'lost'
                             const isNeg = latest.status === 'negotiating'
-                            const label = isWon ? 'Won' : isLoss ? 'Loss' : isNeg ? 'Negotiating' : 'Quoted'
+                            const label = isWon ? getOrderStageLabel(latest.status) : isLoss ? 'Loss' : isNeg ? 'Negotiating' : 'Quoted'
                             const cls = isWon ? 'won' : isLoss ? 'loss' : isNeg ? 'negotiating' : 'quoted'
-                            return <span className={`status-pill status-${cls}`}>{label}</span>
+                            const sc = isWon ? getOrderStageColors(latest.status) : null
+                            return (
+                              <span
+                                className={`status-pill status-${cls}`}
+                                style={sc && latest.status !== 'won' && latest.status !== 'approved' ? { background: sc.bg, color: sc.color, border: `1px solid ${sc.border}` } : undefined}
+                              >
+                                {label}
+                              </span>
+                            )
                           })()}
                           {latest.summary?.discount_request?.status === 'pending' && (
                             <span

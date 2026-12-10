@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, DashboardStats, Org, Project, Session } from '../../lib/api'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
+import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import { parseRevision } from '../../lib/revision'
 import { getRecentProjectsForUser, getUserRecentProjectIds } from '../../lib/userRecent'
 import { Icon, Spinner, useUI } from '../ui'
@@ -117,13 +118,13 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
     )
     const myTotalVal = createdByMe.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0)
     const wonCount = createdByMe.filter(
-      (p) => !p.is_archived && (p.status === 'won' || p.status === 'approved')
+      (p) => !p.is_archived && isWonOrderStatus(p.status)
     ).length
     const lossCount = createdByMe.filter(
       (p) => p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
     ).length
     const activeCount = createdByMe.filter(
-      (p) => !p.is_archived && p.status !== 'won' && p.status !== 'approved' && p.status !== 'loss' && p.status !== 'archived' && p.status !== 'lost'
+      (p) => !p.is_archived && !isWonOrderStatus(p.status) && p.status !== 'loss' && p.status !== 'archived' && p.status !== 'lost'
     ).length
     const totalDecided = wonCount + lossCount
     const winRate = totalDecided > 0 ? Math.round((wonCount / totalDecided) * 100) : 0
@@ -171,7 +172,7 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
       const val = resolveQuotationAmounts(p).withGst
       totalVal += val
       const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
-      const isWon = !p.is_archived && (p.status === 'won' || p.status === 'approved')
+      const isWon = !p.is_archived && isWonOrderStatus(p.status)
       const isNegotiating = p.status === 'negotiating'
 
       if (isWon) {
@@ -706,10 +707,10 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
                   {displayedProjects.map((p) => {
                     const anyP = p as any
                     const buyer = anyP.summary?.client_info?.buyer_name || ''
-                    const isWon = !anyP.is_archived && (p.status === 'won' || p.status === 'approved')
+                    const isWon = !anyP.is_archived && isWonOrderStatus(p.status)
                     const isLoss = anyP.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
                     const isNegotiating = p.status === 'negotiating'
-                    const statusLabel = isWon ? 'Won' : isLoss ? 'Loss' : isNegotiating ? 'Negotiating' : 'Quoted'
+                    const statusLabel = isWon ? getOrderStageLabel(p.status) : isLoss ? 'Loss' : isNegotiating ? 'Negotiating' : 'Quoted'
                     const statusClass = isWon ? 'won' : isLoss ? 'loss' : isNegotiating ? 'negotiating' : 'quoted'
 
                     return (

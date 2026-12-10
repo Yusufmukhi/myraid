@@ -3,6 +3,7 @@ import { Project } from './api'
 import { detectSystemBayCount } from './calculatorCore'
 import { Workbook, Overrides } from './engine'
 import { resolveQuotationAmounts } from './format'
+import { getOrderStageLabel, isWonOrderStatus } from './orderWorkflow'
 import {
   cleanOverrides,
   extractC2CTemplateDefaults,
@@ -190,7 +191,7 @@ export interface AggregatedOrderAnalytics {
 export function classifyOrderStatus(proj: Project): OrderStatusBucket {
   const st = String(proj?.status || '').trim().toLowerCase()
   if (proj?.is_archived || st === 'loss' || st === 'lost' || st === 'archived') return 'loss'
-  if (st === 'won' || st === 'approved') return 'won'
+  if (isWonOrderStatus(st)) return 'won'
   if (st === 'negotiating') return 'negotiating'
   return 'quoted'
 }
@@ -258,14 +259,7 @@ export function analyzeOrderMetrics(
   const { withGst, beforeGst, gstAmount } = resolveQuotationAmounts(proj)
 
   const statusBucket = classifyOrderStatus(proj)
-  const statusLabel =
-    statusBucket === 'won'
-      ? 'WON'
-      : statusBucket === 'loss'
-        ? 'LOST'
-        : statusBucket === 'negotiating'
-          ? 'NEGOTIATING'
-          : 'QUOTED'
+  const statusLabel = getOrderStageLabel(proj?.status).toUpperCase()
 
   const isManualGoods = Boolean(sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows))
 

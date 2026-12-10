@@ -12,6 +12,7 @@ import {
   buildProfitSteelAnalyticsWorkbook,
   OrderMetricRow,
 } from '../../lib/orderAnalytics'
+import { getOrderStageColors } from '../../lib/orderWorkflow'
 import { Spinner, useUI } from '../ui'
 
 interface Props {
@@ -634,22 +635,9 @@ export function OrderProfitAnalyticsPage({
                   <tbody>
                     {filteredOrders.map((r) => {
                       const isOpen = expandedOrderIds.has(r.id)
-                      const statusBg =
-                        r.statusBucket === 'won'
-                          ? '#dcfce7'
-                          : r.statusBucket === 'loss'
-                            ? '#fee2e2'
-                            : r.statusBucket === 'negotiating'
-                              ? '#fef3c7'
-                              : '#e0e7ff'
-                      const statusColor =
-                        r.statusBucket === 'won'
-                          ? '#166534'
-                          : r.statusBucket === 'loss'
-                            ? '#991b1b'
-                            : r.statusBucket === 'negotiating'
-                              ? '#92400e'
-                              : '#3730a3'
+                      const stageColors = getOrderStageColors(r.project.status)
+                      const statusBg = stageColors.bg
+                      const statusColor = stageColors.color
 
                       return (
                         <Fragment key={r.id}>

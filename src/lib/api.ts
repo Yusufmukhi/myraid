@@ -49,7 +49,30 @@ export interface Member {
   joined_at: string
 }
 
-export type ProjectStatus = 'quoted' | 'negotiating' | 'won' | 'loss' | 'approved' | 'lost' | 'archived' | 'draft'
+export type ProjectStatus =
+  | 'quoted'
+  | 'negotiating'
+  | 'won'
+  | 'pending_order'
+  | 'manufacturing'
+  | 'ready'
+  | 'dispatched'
+  | 'loss'
+  | 'approved'
+  | 'lost'
+  | 'archived'
+  | 'draft'
+
+export type OrderVendorKind = 'fitter' | 'transporter'
+
+export interface OrderVendor {
+  id: string
+  org_id?: string
+  kind: OrderVendorKind
+  name: string
+  phone?: string
+  created_at?: string
+}
 
 export interface ProjectRevision {
   id: string
@@ -499,6 +522,7 @@ export const api = {
       profit_pct?: number
       discount_pct?: number
       include_installation?: boolean
+      special_discount?: boolean
       extra_amount?: number
       systems?: Array<{
         name?: string
@@ -518,6 +542,7 @@ export const api = {
     total_combined_bodies: number
     cleaned_overrides: Overrides
     computed_total: number
+    special_discount?: boolean
     c2c_summary?: any
     c2c_systems?: any[]
     c2c_all_systems?: any
@@ -683,4 +708,26 @@ export const api = {
     rpc<any>('business_profile_get', { p_token: token, p_org: org }),
   businessProfileSave: (token: string, org: string, profile: any): Promise<any> =>
     rpc<any>('business_profile_save', { p_token: token, p_org: org, p_profile: profile }),
+
+  // ---- Order Management & Fitters/Transporters (Owner/Admin Only RPCs)
+  orderAssignNextNumber: (token: string, org: string): Promise<string> =>
+    rpc<string>('order_assign_next_number', { p_token: token, p_org: org }),
+  orderVendorList: (token: string, org: string): Promise<OrderVendor[]> =>
+    rpc<OrderVendor[]>('order_vendor_list', { p_token: token, p_org: org }),
+  orderVendorUpsert: (
+    token: string,
+    org: string,
+    kind: OrderVendorKind,
+    name: string,
+    phone = '',
+  ): Promise<OrderVendor> =>
+    rpc<OrderVendor>('order_vendor_upsert', {
+      p_token: token,
+      p_org: org,
+      p_kind: kind,
+      p_name: name,
+      p_phone: phone,
+    }),
+  orderVendorDelete: (token: string, org: string, id: string): Promise<void> =>
+    rpc<void>('order_vendor_delete', { p_token: token, p_org: org, p_id: id }),
 }

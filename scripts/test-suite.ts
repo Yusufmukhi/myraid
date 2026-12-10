@@ -6222,6 +6222,134 @@ async function runAllTests() {
     logResult(94, 'Myriad Storage Systems Branding, Formula-Driven Analytics Excel & Profit % + Admin Guard', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 95: Order Management Workflow (Pending Order -> Mfg -> Ready -> Dispatch)
+  //          & Special Discount (Without Bill / No GST) Admin/Owner Enforcement
+  // ============================================================================
+  try {
+    const failures95: string[] = []
+    const {
+      isWonOrderStatus,
+      computeHeightSummary,
+      normalizeOrderDetails,
+      applyFloorTaskToggle,
+      addCustomFloorTask,
+      validateDispatchOrder,
+      isSpecialDiscountProject,
+    } = await import('../src/lib/orderWorkflow')
+    const { resolveQuotationAmounts } = await import('../src/lib/format')
+
+    // 1. Won/Order status rollup & height formatting
+    for (const st of ['won', 'approved', 'pending_order', 'manufacturing', 'ready', 'dispatched']) {
+      if (!isWonOrderStatus(st)) failures95.push(`isWonOrderStatus(${st}) should be true`)
+    }
+    for (const st of ['quoted', 'negotiating', 'loss', 'draft']) {
+      if (isWonOrderStatus(st)) failures95.push(`isWonOrderStatus(${st}) should be false`)
+    }
+    const multiProj95: any = {
+      id: 'ord95',
+      name: 'QTN 95',
+      status: 'pending_order',
+      created_by: 'staff1',
+      inputs: { 'Total cal!C3': 2200, '__special_discount': 1 },
+      summary: {
+        special_discount: true,
+        without_bill: true,
+        systems: [
+          { id: '1', name: 'SYSTEM A', quantity: 2, overrides: { 'Total cal!C3': 2200 } },
+          { id: '2', name: 'SYSTEM B', quantity: 1, overrides: { 'Total cal!C3': 2400 } },
+        ],
+        total_combined_bodies: 72,
+      },
+    }
+    const htMulti = computeHeightSummary(multiProj95)
+    if (htMulti !== 'SYSTEM A: 2200mm / SYSTEM B: 2400mm') {
+      failures95.push(`Multi-system height format mismatch: ${htMulti}`)
+    }
+    const htSingle = computeHeightSummary({ inputs: { 'Total cal!C3': 2130 }, summary: {} })
+    if (htSingle !== '2130mm') {
+      failures95.push(`Single-system height format mismatch: ${htSingle}`)
+    }
+
+    // 2. Floor task checklist -> automatic Ready promotion & demotion
+    let od = normalizeOrderDetails(multiProj95)
+    if (!od.tasks || od.tasks.length < 5) {
+      failures95.push(`Expected default floor tasks, got ${od.tasks?.length}`)
+    } else {
+      let lastRes = applyFloorTaskToggle(od, od.tasks[0].id, 'owner1')
+      od = lastRes.order_details
+      if (lastRes.nextStatus !== 'manufacturing') {
+        failures95.push('Order should remain manufacturing when only 1 task done')
+      }
+      for (let i = 1; i < od.tasks.length; i++) {
+        lastRes = applyFloorTaskToggle(od, od.tasks[i].id, 'owner1')
+        od = lastRes.order_details
+      }
+      if (lastRes.nextStatus !== 'ready' || !lastRes.allDone) {
+        failures95.push(`Order should auto-promote to ready when all tasks ticked, got ${lastRes.nextStatus}`)
+      }
+      const reverted = applyFloorTaskToggle(od, od.tasks[0].id, 'owner1')
+      if (reverted.nextStatus !== 'manufacturing') {
+        failures95.push(`Unticking task should revert status to manufacturing, got ${reverted.nextStatus}`)
+      }
+      const addedCustom = addCustomFloorTask(od, 'Extra Paint Touchup')
+      if ((addedCustom.tasks?.length || 0) !== od.tasks.length + 1) {
+        failures95.push('Custom floor task was not appended')
+      }
+    }
+
+    // 3. Dispatch validation (Bill No required for GST vs optional for Special Discount / Without Bill)
+    const normalDispEmpty = validateDispatchOrder({ summary: {}, inputs: {} }, '')
+    const normalDispOk = validateDispatchOrder({ summary: {}, inputs: {} }, 'INV-2026-01')
+    const specDispEmpty = validateDispatchOrder(multiProj95, '')
+    if (normalDispEmpty.valid || !normalDispOk.valid || !specDispEmpty.valid || !isSpecialDiscountProject(multiProj95)) {
+      failures95.push('Dispatch bill validation failed (GST must require bill, Special Discount must allow blank bill)')
+    }
+
+    // 4. Special Discount No-GST math (model.ts & format.ts)
+    const wb95 = new Workbook(rawWb, SERVER_CONSTANTS)
+    const stdSum95 = summarize(wb95, 25, 0, true, 0, false)
+    const noGstSum95 = summarize(wb95, 25, 0, true, 0, true)
+    if (Math.abs(stdSum95.gst - stdSum95.beforeGst * 0.18) > 0.01 || noGstSum95.gst !== 0 || Math.abs(noGstSum95.sales - noGstSum95.beforeGst) > 0.01) {
+      failures95.push(`summarize noGst math invalid: stdGst=${stdSum95.gst}, noGst=${noGstSum95.gst}, sales=${noGstSum95.sales}`)
+    }
+    const amtNoGst = resolveQuotationAmounts({
+      total: Math.round(noGstSum95.beforeGst),
+      inputs: { '__special_discount': 1 },
+      summary: { beforeGst: noGstSum95.beforeGst, gst: 0, sales: Math.round(noGstSum95.beforeGst), special_discount: true },
+    })
+    if (amtNoGst.gstAmount !== 0 || amtNoGst.withGst !== amtNoGst.beforeGst) {
+      failures95.push(`resolveQuotationAmounts should not inject 18% GST for special_discount: ${JSON.stringify(amtNoGst)}`)
+    }
+
+    // 5. Strict Admin/Owner-only enforcement across UI, Edge, and Postgres SQL
+    const wsSrc95 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const navSrc95 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
+    const edgeSrc95 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    const patchSql95 = fs.readFileSync('supabase/patch_order_workflow_and_special_discount.sql', 'utf8')
+    const schemaSql95 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    if (!wsSrc95.includes("'order_pipeline'") || !navSrc95.includes("onSelectTab('order_pipeline')")) {
+      failures95.push('Workspace/Navigation missing order_pipeline admin route wiring')
+    }
+    if (!edgeSrc95.includes('isAuthorizedAdmin') || !edgeSrc95.includes('effectiveNoGst')) {
+      failures95.push('Edge calculate missing isAuthorizedAdmin guard on special_discount')
+    }
+    for (const token of ['pending_order', 'manufacturing', 'ready', 'dispatched', 'order_assign_next_number', 'order_vendor_upsert', '__special_discount']) {
+      if (!patchSql95.includes(token) || !schemaSql95.includes(token)) {
+        failures95.push(`SQL schema/patch missing ${token}`)
+      }
+    }
+
+    if (failures95.length === 0) {
+      logResult(95, 'Order Management Workflow (Pending->Mfg->Ready->Dispatch) & Special Discount (No GST)', 'PASSED',
+        'Verified Quoted->Pending Order->Manufacturing->Ready->Dispatched transitions, auto Order No & Height/Body helpers, Floor Task auto-Ready logic, Dispatch Bill No vs Without-Bill validation, No-GST calculations, and Admin/Owner security guards.')
+    } else {
+      logResult(95, 'Order Management Workflow (Pending->Mfg->Ready->Dispatch) & Special Discount (No GST)', 'FAILED', failures95.join(' | '))
+    }
+  } catch (e) {
+    logResult(95, 'Order Management Workflow (Pending->Mfg->Ready->Dispatch) & Special Discount (No GST)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

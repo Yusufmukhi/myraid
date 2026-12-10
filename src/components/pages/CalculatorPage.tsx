@@ -10,6 +10,7 @@ import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverride
 
 import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX, MultiSystemExcelEntry } from '../../lib/excelExport'
 import { cleanCopiedNumber, cleanCopiedText } from '../../lib/cleanText'
+import { getOrderStageLabel, isSpecialDiscountProject, isWonOrderStatus, normalizeOrderDetails } from '../../lib/orderWorkflow'
 import { parseRevision, ValueChange } from '../../lib/revision'
 import { detectMultiSystemChanges } from '../../lib/auditDiff'
 
@@ -87,6 +88,10 @@ export function sanitizePdfExtraSettingsForRole(
     discount_pct: _dp1,
     discountPct: _dp2,
     discount_request: _dr,
+    special_discount: _sd,
+    no_gst: _ng,
+    without_bill: _wb,
+    order_details: _od,
     ...rest
   } = extraSettings || {}
   return rest
@@ -151,6 +156,10 @@ function computeProjectSnapshot(
     const sortedOvKeys = Object.keys(cleanedOv).sort()
     const sortedOv: Record<string, any> = {}
     for (const k of sortedOvKeys) {
+      if (k === '__special_discount') {
+        if (Number(cleanedOv[k] || 0) === 1) sortedOv[k] = 1
+        continue
+      }
       if (cleanedOv[k] !== undefined && cleanedOv[k] !== null && cleanedOv[k] !== '') {
         sortedOv[k] = cleanedOv[k]
       }
@@ -754,6 +763,9 @@ export function CalculatorPage({
     if (baseOv['__include_installation'] === undefined) {
       baseOv['__include_installation'] = resolveProjectIncludeInstallation(project) ? 1 : 0
     }
+    if (isAdminOrOwner && baseOv['__special_discount'] === undefined && isSpecialDiscountProject(project)) {
+      baseOv['__special_discount'] = 1
+    }
     return baseOv
   })
 
@@ -1106,6 +1118,23 @@ export function CalculatorPage({
   const includeInstallation = overrides['__include_installation'] !== undefined
     ? Boolean(Number(overrides['__include_installation']))
     : resolveProjectIncludeInstallation(project)
+
+  const specialDiscount = isAdminOrOwner && (
+    overrides['__special_discount'] !== undefined
+      ? Number(overrides['__special_discount']) === 1
+      : isSpecialDiscountProject(project)
+  )
+
+  const setSpecialDiscount = (enabled: boolean) => {
+    if (!isAdminOrOwner) return
+    setOverrides((prev) => ({ ...prev, __special_discount: enabled ? 1 : 0 }))
+    setSystems((prev) =>
+      prev.map((s) => ({
+        ...s,
+        overrides: { ...(s.overrides || {}), __special_discount: enabled ? 1 : 0 },
+      })),
+    )
+  }
 
 
 
@@ -1791,8 +1820,8 @@ export function CalculatorPage({
   const actualSummary: Summary = useMemo(() => {
     wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
     wb.setOverrides(overrides)
-    return summarize(wb, profitPct, discountPct, includeInstallation, extraAmount)
-  }, [overrides, formulaOverrides, templateFormulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, wb, wbVersion])
+    return summarize(wb, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount)
+  }, [overrides, formulaOverrides, templateFormulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount, wb, wbVersion])
 
   const activeSysQty = Math.max(0, Number(systems[activeSystemIdx]?.quantity) || 0)
 
@@ -1832,12 +1861,12 @@ export function CalculatorPage({
     c2cOv['__include_installation'] = includeInstallation ? 1 : 0
     targetWb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides, ...c2cTemplateFormulaOverrides, ...c2cCustomFormulas })
     targetWb.setOverrides(c2cOv)
-    const res = summarize(targetWb, profitPct, discountPct, includeInstallation, extraAmount)
+    const res = summarize(targetWb, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount)
     if (targetWb === wb) {
       wb.setOverrides(overrides)
     }
     return res
-  }, [isAdminOrOwner, overrides, formulaOverrides, templateFormulaOverrides, c2cTemplateDefaultsMap, c2cTemplateFormulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, wb, c2cWb, wbVersion, project.summary?.c2c_overrides, project.summary?.c2c_formula_overrides, activeSysQty, totalCombinedBodies, systemBreakdowns, actualSummary?.bodies, systems, activeSystemIdx])
+  }, [isAdminOrOwner, overrides, formulaOverrides, templateFormulaOverrides, c2cTemplateDefaultsMap, c2cTemplateFormulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount, wb, c2cWb, wbVersion, project.summary?.c2c_overrides, project.summary?.c2c_formula_overrides, activeSysQty, totalCombinedBodies, systemBreakdowns, actualSummary?.bodies, systems, activeSystemIdx])
 
   const [serverCalculating, setServerCalculating] = useState(false)
 
@@ -2032,6 +2061,7 @@ export function CalculatorPage({
           discount_pct: discountPct,
           ...(isAdminOrOwner
             ? {
+                special_discount: specialDiscount,
                 template_defaults: templateDefaultsMap,
                 formula_overrides: { ...templateFormulaOverrides, ...formulaOverrides },
                 c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
@@ -2052,7 +2082,7 @@ export function CalculatorPage({
           const subWithP = effCostBase + pAmount
           const dAmount = useServerNumbersDirectly ? (rawSum.discountAmount ?? 0) : subWithP * (effDiscountPct / 100)
           const bGst = useServerNumbersDirectly ? (rawSum.beforeGst ?? 0) : (subWithP - dAmount)
-          const g = useServerNumbersDirectly ? (rawSum.gst ?? bGst * 0.18) : (bGst * 0.18)
+          const g = useServerNumbersDirectly ? (rawSum.gst ?? (specialDiscount ? 0 : bGst * 0.18)) : (specialDiscount ? 0 : bGst * 0.18)
           const s = useServerNumbersDirectly ? Math.round(rawSum.sales) : Math.round(bGst + g)
 
           const normalizedSummary = useServerNumbersDirectly
@@ -2271,7 +2301,7 @@ export function CalculatorPage({
         wb.setFormulaOverrides({ ...templateFormulaOverrides, ...sysFO })
         wb.setOverrides(sysOv)
         try {
-          const baseSum = summarize(wb, profitPct, discountPct, sysIncInst, sysExtra)
+          const baseSum = summarize(wb, profitPct, discountPct, sysIncInst, sysExtra, specialDiscount)
           sysSummary = {
             ...baseSum,
             transport: sysTransport,
@@ -2541,6 +2571,7 @@ export function CalculatorPage({
           systems: systemsPayload.length > 0 ? systemsPayload : undefined,
           ...(isAdminOrOwner
             ? {
+                special_discount: specialDiscount,
                 formula_overrides: effectiveAdminFormulas,
                 template_defaults: tplDefaults,
                 c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
@@ -2563,7 +2594,7 @@ export function CalculatorPage({
           const subWithP = effCostBase + pAmount
           const dAmount = useServerNumbersDirectly ? (rawSum.discountAmount ?? 0) : subWithP * (effDiscountPct / 100)
           const bGst = useServerNumbersDirectly ? (rawSum.beforeGst ?? 0) : (subWithP - dAmount)
-          const g = useServerNumbersDirectly ? (rawSum.gst ?? bGst * 0.18) : (bGst * 0.18)
+          const g = useServerNumbersDirectly ? (rawSum.gst ?? (specialDiscount ? 0 : bGst * 0.18)) : (specialDiscount ? 0 : bGst * 0.18)
           const s = useServerNumbersDirectly ? Math.round(rawSum.sales) : Math.round(bGst + g)
 
           serverSummary = useServerNumbersDirectly
@@ -2587,8 +2618,9 @@ export function CalculatorPage({
                 gst: g,
                 sales: s,
               }
+          const gstFactor = (isAdminOrOwner && specialDiscount) ? 1 : 1.18
           serverTotal = serverResult.computed_total !== undefined
-            ? Math.round(Number(serverResult.computed_total) * 1.18)
+            ? Math.round(Number(serverResult.computed_total) * gstFactor)
             : (useServerNumbersDirectly ? s : (allSystemsTotals.sales || (s * activeSysQty)))
           serverCleanedOverrides = serverResult.cleaned_overrides ?? cleaned
           serverSystems = serverResult.systems || []
@@ -2624,6 +2656,7 @@ export function CalculatorPage({
           profitPct,
           discountPct,
           includeInstallation,
+          specialDiscount,
           extraAmount,
           notes: projectNotes,
           description: projectDescription,
@@ -2750,7 +2783,7 @@ export function CalculatorPage({
           (a: number, r: any) => a + Math.max(0, Number(r.quantity) || 0) * Math.max(0, Number(r.rate) || 0),
           0,
         ) * (1 - (Number(discountPct) || 0) / 100)
-        const manGst = manSub * 0.18
+        const manGst = specialDiscount ? 0 : manSub * 0.18
         const manSales = Math.round(manSub + manGst)
         serverSummary = {
           ...serverSummary,
@@ -2759,6 +2792,37 @@ export function CalculatorPage({
           sales: manSales,
         }
         serverTotal = manSales
+      }
+
+      let syncedOrderDetails = project.summary?.order_details
+      if (isAdminOrOwner && isWonOrderStatus(status)) {
+        const draftOrderProj: Partial<Project> = {
+          ...project,
+          name: nm,
+          status,
+          inputs: primaryInputs,
+          summary: {
+            ...(project.summary || {}),
+            systems: effectiveSystems,
+            total_combined_bodies: quotationMode === 'unit_wise' ? (serverSummary.bodies || 36) * activeSysQty : serverTotalBodies,
+            special_discount: specialDiscount,
+            no_gst: specialDiscount,
+            without_bill: specialDiscount,
+          },
+        }
+        const od = normalizeOrderDetails(draftOrderProj, wb)
+        const nowIso = new Date().toISOString()
+        if (status === 'pending_order' && !od.pending_at) od.pending_at = nowIso
+        if (status === 'manufacturing') {
+          if (!od.order_no) {
+            try {
+              od.order_no = await api.orderAssignNextNumber(session.token, org.id)
+            } catch {}
+          }
+          if (!od.manufacturing_started_at) od.manufacturing_started_at = nowIso
+        }
+        od.without_bill = specialDiscount
+        syncedOrderDetails = od
       }
 
       const updatedSummary = {
@@ -2776,6 +2840,15 @@ export function CalculatorPage({
         extra_amount: extraAmount,
 
         include_installation: includeInstallation,
+
+        ...(isAdminOrOwner
+          ? {
+              special_discount: specialDiscount,
+              no_gst: specialDiscount,
+              without_bill: specialDiscount,
+              ...(syncedOrderDetails ? { order_details: syncedOrderDetails } : {}),
+            }
+          : {}),
 
         total_combined_bodies: quotationMode === 'unit_wise' ? (serverSummary.bodies || 36) * activeSysQty : serverTotalBodies,
         c2c_overrides: systems[activeSystemIdx]?.c2c_overrides || project.summary?.c2c_overrides,
@@ -2964,7 +3037,7 @@ export function CalculatorPage({
 
       c2cWb?.setFormulaOverrides({ ...mergedFormulas, ...newC2cFormulas, ...mergedC2CFO })
 
-      let newSummary: any = summarize(wb, profitPct, discountPct, includeInstallation, extraAmount)
+      let newSummary: any = summarize(wb, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount)
 
       let newTotal = newSummary.sales
 
@@ -2994,6 +3067,8 @@ export function CalculatorPage({
 
           include_installation: includeInstallation,
 
+          special_discount: specialDiscount,
+
           extra_amount: extraAmount,
 
           systems: migratedSystems.length > 0 ? migratedSystems : undefined,
@@ -3018,7 +3093,7 @@ export function CalculatorPage({
 
           if (typeof serverRes.computed_total === 'number' && serverRes.computed_total > 0) {
 
-            newTotal = Math.round(serverRes.computed_total * 1.18)
+            newTotal = Math.round(serverRes.computed_total * (specialDiscount ? 1 : 1.18))
 
           } else if (typeof serverRes.summary.sales === 'number' && serverRes.summary.sales > 0) {
 
@@ -3198,6 +3273,9 @@ export function CalculatorPage({
     if (cleanExtraSettings?.include_installation !== undefined) {
       nextOverrides['__include_installation'] = cleanExtraSettings.include_installation ? 1 : 0
     }
+    if (isAdminOrOwner && cleanExtraSettings?.special_discount !== undefined) {
+      nextOverrides['__special_discount'] = cleanExtraSettings.special_discount ? 1 : 0
+    }
     if (isAdminOrOwner && cleanExtraSettings?.extra_amount !== undefined) {
       nextOverrides['__extra_amount'] = cleanExtraSettings.extra_amount
     }
@@ -3259,10 +3337,14 @@ export function CalculatorPage({
           0,
         ) * (1 - (Number(discountPct) || 0) / 100)
       : 0
-    const manualGstClean = isManualNonDirtySave ? manualSubClean * 0.18 : 0
+    const effSpecDiscSave = isAdminOrOwner
+      ? (cleanExtraSettings?.special_discount !== undefined ? Boolean(cleanExtraSettings.special_discount) : specialDiscount)
+      : false
+    const manualGstClean = (isManualNonDirtySave && !effSpecDiscSave) ? manualSubClean * 0.18 : 0
+    const nonManualBeforeGst = Number(allSystemsTotals.beforeGst || (summary.beforeGst * activeSysQty) || 0)
     const finalSales = isManualNonDirtySave
       ? Math.round(manualSubClean + manualGstClean)
-      : Math.round(Number(allSystemsTotals.sales || (summary.sales * activeSysQty)) || 0)
+      : Math.round(effSpecDiscSave ? nonManualBeforeGst : nonManualBeforeGst * 1.18)
 
     const targetClientId = clientInfo.client_id || project.summary?.client_id || (project as any).client_id || ''
     const linkedClientFull = targetClientId ? getSavedClients(org.id).find((c) => c.id === targetClientId) : undefined
@@ -3285,6 +3367,12 @@ export function CalculatorPage({
       systems: updatedSystemsList,
       ...(sets ? { quotation_sets: sets } : {}),
       ...cleanExtraSettings,
+      ...(isAdminOrOwner && cleanExtraSettings?.special_discount !== undefined
+        ? {
+            gst: effSpecDiscSave ? 0 : (isManualNonDirtySave ? manualGstClean : nonManualBeforeGst * 0.18),
+            sales: finalSales,
+          }
+        : {}),
       ...(isManualNonDirtySave ? { beforeGst: manualSubClean, gst: manualGstClean, sales: finalSales } : {}),
       ...(pdfAuditChanges.length > 0 ? { changes: pdfAuditChanges } : {}),
     }
@@ -3513,7 +3601,7 @@ export function CalculatorPage({
               const wbPerSetOv = { ...sysOv, 'Total cal!N24': perSetTrans, 'Total cal!N25': perSetAcc }
               wbToExport.setFormulaOverrides(entryFormulaOverrides)
               wbToExport.setOverrides(wbPerSetOv)
-              sysSum = summarize(wbToExport, effProfitPct, effDiscountPct, sysIncInst, sysExtra)
+              sysSum = summarize(wbToExport, effProfitPct, effDiscountPct, sysIncInst, sysExtra, specialDiscount)
             }
             const sysBeforeGst = compiled?.amount || Math.round((sysSum?.beforeGst || 0) * sysQty)
             const sysPreDisc = compiled?.pre_discount_amount || Math.round((sysSum?.subtotalWithProfit || sysSum?.beforeGst || 0) * sysQty)
@@ -3547,6 +3635,7 @@ export function CalculatorPage({
             profitPct: effProfitPct,
             discountPct: effDiscountPct,
             includeInstallation,
+            specialDiscount,
           })
           if (wbToExport === wb) {
             wb.setOverrides(overrides)
@@ -3620,6 +3709,7 @@ export function CalculatorPage({
             profitPct: effProfitPct,
             discountPct: effDiscountPct,
             includeInstallation,
+            specialDiscount,
             extraAmount,
           })
           if (wbToExport === wb) {
@@ -3740,7 +3830,7 @@ export function CalculatorPage({
             const c2cFO = { ...tplFormulas, ...c2cTplFormulas, ...(isCurrent ? formulaOverrides : (sys.formulaOverrides || {})), ...sysCustomC2CFO }
             wbToExport.setFormulaOverrides(c2cFO)
             wbToExport.setOverrides(c2cOv)
-            const c2cSum = summarize(wbToExport, effProfitPct, effDiscountPct, sysIncInst, sysExtra)
+            const c2cSum = summarize(wbToExport, effProfitPct, effDiscountPct, sysIncInst, sysExtra, specialDiscount)
 
             const sysBeforeGst = compiled?.amount || Math.round((compiled?.summary?.beforeGst || summary.beforeGst) * sysQty)
             const sysPreDisc = compiled?.pre_discount_amount || Math.round((compiled?.summary?.subtotalWithProfit || summary.beforeGst) * sysQty)
@@ -3796,6 +3886,7 @@ export function CalculatorPage({
             profitPct: effProfitPct,
             discountPct: effDiscountPct,
             includeInstallation,
+            specialDiscount,
           })
           api.logDownloadActivity(session?.token, org?.id, {
             kind: 'excel',
@@ -3882,6 +3973,7 @@ export function CalculatorPage({
             profitPct: effProfitPct,
             discountPct: effDiscountPct,
             includeInstallation,
+            specialDiscount,
             extraAmount,
           })
           wbToExport.setOverrides(prevOv)
@@ -3932,7 +4024,7 @@ export function CalculatorPage({
 
 
 
-  const isApprovedLocked = status === 'won' || status === 'approved'
+  const isApprovedLocked = isWonOrderStatus(status)
   const isSharedLocked = Boolean(project.summary?.shared_locked || project.summary?.locked_after_share || (status as string) === 'shared')
   const isStaffRateLocked = !isAdminOrOwner && isSharedLocked
   const [isEditingMode, setIsEditingMode] = useState<boolean>(() => {
@@ -4209,7 +4301,7 @@ export function CalculatorPage({
     const profitAmount = costBase * (profitPct / 100)
     const subtotalWithProfit = costBase + profitAmount
     const discountAmount = subtotalWithProfit * (discountPct / 100)
-    const gst = beforeGst * 0.18
+    const gst = specialDiscount ? 0 : beforeGst * 0.18
     const sales = Math.round(beforeGst + gst)
 
     return {
@@ -4227,7 +4319,7 @@ export function CalculatorPage({
       gst,
       sales,
     }
-  }, [compiledSets, summary, profitPct, discountPct])
+  }, [compiledSets, summary, profitPct, discountPct, specialDiscount])
 
 
 
@@ -4357,7 +4449,7 @@ export function CalculatorPage({
           : { ...templateFormulaOverrides, ...c2cTemplateFormulaOverrides, ...(sys.formulaOverrides || {}), ...sysCustomC2CFO },
       )
       targetWb.setOverrides(sysOv)
-      const sum = summarize(targetWb, profitPct, discountPct, includeInstallation, sysExtra)
+      const sum = summarize(targetWb, profitPct, discountPct, includeInstallation, sysExtra, specialDiscount)
 
       // C2C Installation = bodies * labour per body rate entered by user
       const sysBodies = computeSystemTotalBodies(sys, sysOv, targetWb, isCurrent, sum.bodies)
@@ -4649,15 +4741,32 @@ export function CalculatorPage({
 
               <div className="top-pills">
                 <select
-                  className={`status-select status-${status === 'approved' ? 'won' : status === 'archived' || status === 'lost' ? 'loss' : status}`}
-                  value={status === 'draft' ? 'quoted' : status === 'lost' || status === 'archived' ? 'loss' : status === 'approved' ? 'won' : status}
+                  className={`status-select status-${isWonOrderStatus(status) ? 'won' : status === 'archived' || status === 'lost' ? 'loss' : status}`}
+                  value={
+                    status === 'draft'
+                      ? 'quoted'
+                      : status === 'lost' || status === 'archived'
+                        ? 'loss'
+                        : status === 'won' || status === 'approved'
+                          ? (isAdminOrOwner ? 'pending_order' : 'won')
+                          : status
+                  }
                   onChange={(e) => setStatus(e.target.value as ProjectStatus)}
                   disabled={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked)}
-                  title={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked) ? 'Status is locked for staff once shared or won/approved' : 'Quotation Status'}
+                  title={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked) ? 'Status is locked for staff once shared or won/approved' : `Status: ${getOrderStageLabel(status)}`}
                 >
                   <option value="quoted">Quoted</option>
                   <option value="negotiating">Negotiating</option>
-                  <option value="won">Won</option>
+                  {isAdminOrOwner ? (
+                    <>
+                      <option value="pending_order">Pending Order</option>
+                      <option value="manufacturing">Manufacturing</option>
+                      <option value="ready">Ready</option>
+                      <option value="dispatched">Dispatched</option>
+                    </>
+                  ) : (
+                    isWonOrderStatus(status) && <option value="won">Won / Order</option>
+                  )}
                   <option value="loss">Loss</option>
                 </select>
 
@@ -6529,15 +6638,33 @@ export function CalculatorPage({
                       </td>
                       <td className="r font-mono font-bold">{renderLiveVal(allSystemsTotals.beforeGst)}</td>
                     </tr>
-                    <tr>
-                      <td>GST (18%)</td>
+                    <tr style={specialDiscount ? { background: '#fffbeb' } : undefined}>
+                      <td>
+                        <div className="row between" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                          <span>{specialDiscount ? 'Special Discount (Without Bill / No GST)' : 'GST (18%)'}</span>
+                          <label
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', fontSize: 11, fontWeight: 700, color: specialDiscount ? '#92400e' : '#475569' }}
+                            title="Without Bill / No GST mode (Owner & Admin Only)"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={specialDiscount}
+                              onChange={(e) => setSpecialDiscount(e.target.checked)}
+                              style={{ width: 13, height: 13, cursor: 'pointer' }}
+                            />
+                            <span>Special Discount (No GST)</span>
+                          </label>
+                        </div>
+                      </td>
                       <td className="r font-mono">{renderLiveVal(allSystemsTotals.gst)}</td>
                     </tr>
                     <tr className="final-sales-row" style={{ background: '#ecfdf5', borderTop: '2px solid #10b981' }}>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column' }}>
                           <strong style={{ color: '#065f46', fontSize: '14px' }}>Combined Total Quotation Value ({systems.length} Systems)</strong>
-                          <span className="tiny muted" style={{ fontSize: '10.5px' }}>Combined Quotation Value (Inc. 18% GST)</span>
+                          <span className="tiny muted" style={{ fontSize: '10.5px' }}>
+                            {specialDiscount ? 'Direct Quotation Value (Without Bill / No GST)' : 'Combined Quotation Value (Inc. 18% GST)'}
+                          </span>
                         </div>
                       </td>
                       <td className="r font-mono font-bold text-green" style={{ fontSize: 20, color: '#047857' }}>
@@ -6909,20 +7036,40 @@ export function CalculatorPage({
 
                 </tr>
 
-                <tr>
+                <tr style={specialDiscount ? { background: '#fffbeb' } : undefined}>
 
-                  <td>GST (18%){activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}</td>
+                  <td>
+                    <div className="row between" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <span>
+                        {specialDiscount ? 'Special Discount (Without Bill / No GST)' : `GST (18%)${activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}`}
+                      </span>
+                      <label
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', fontSize: 11, fontWeight: 700, color: specialDiscount ? '#92400e' : '#475569' }}
+                        title="Without Bill / No GST mode (Owner & Admin Only)"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={specialDiscount}
+                          onChange={(e) => setSpecialDiscount(e.target.checked)}
+                          style={{ width: 13, height: 13, cursor: 'pointer' }}
+                        />
+                        <span>Special Discount (No GST)</span>
+                      </label>
+                    </div>
+                  </td>
 
-                  <td className="r font-mono">{renderLiveVal((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18)}</td>
+                  <td className="r font-mono">
+                    {renderLiveVal(specialDiscount ? 0 : (compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18)}
+                  </td>
 
                 </tr>
 
                 <tr className="final-sales-row">
                   <td>
-                    <strong>Total Quotation Value ({activeSysName})</strong>
+                    <strong>Total Quotation Value ({activeSysName}){specialDiscount ? ' — Direct / No GST' : ''}</strong>
                   </td>
                   <td className="r font-mono font-bold text-green" style={{ fontSize: 18 }}>
-                    {renderLiveVal(Math.round((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 1.18), inr)}
+                    {renderLiveVal(Math.round((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * (specialDiscount ? 1 : 1.18)), inr)}
                   </td>
                 </tr>
                   </>
@@ -8278,10 +8425,11 @@ export function CalculatorPage({
         const savedExtra = savedSumObj.extra_amount !== undefined
           ? Number(savedSumObj.extra_amount)
           : (savedInputs['__extra_amount'] !== undefined ? Number(savedInputs['__extra_amount']) : 0)
+        const savedNoGst = isAdminOrOwner && isSpecialDiscountProject(refSavedProj)
 
         const savedSummary: Summary = (!effectiveDirty && !savedSumObj.models)
           ? summary
-          : (savedSumObj.models ? (savedSumObj as Summary) : summarize(savedWb, savedProfitPct, savedDiscountPct, savedIncInst, savedExtra))
+          : (savedSumObj.models ? (savedSumObj as Summary) : summarize(savedWb, savedProfitPct, savedDiscountPct, savedIncInst, savedExtra, savedNoGst))
 
         const savedQuotationMode: 'set_wise' | 'unit_wise' | 'unit_breakdown' =
           savedSumObj.quotation_mode || (!effectiveDirty ? quotationMode : 'set_wise')

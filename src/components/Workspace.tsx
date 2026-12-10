@@ -49,6 +49,7 @@ import { ClientRelationsPage } from './pages/ClientRelationsPage'
 import { BusinessProfilePage } from './pages/BusinessProfilePage'
 import { StaffPerformancePage } from './pages/StaffPerformancePage'
 import { OrderProfitAnalyticsPage } from './pages/OrderProfitAnalyticsPage'
+import { OrderPipelinePage } from './pages/OrderPipelinePage'
 import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useUI } from './ui'
 
@@ -121,7 +122,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
-  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics']
+  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics', 'order_pipeline']
 
   useEffect(() => {
     if (!isAdminOrOwner && ADMIN_ONLY_TABS.includes(tab)) {
@@ -130,7 +131,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }, [isAdminOrOwner, tab])
 
   const handleTabSwitch = useCallback((newTab: NavTab) => {
-    if (!isAdminOrOwner && (newTab === 'details' || newTab === 'approvals' || newTab === 'settings' || newTab === 'members' || newTab === 'activity' || newTab === 'business' || newTab === 'staff_analytics' || newTab === 'order_analytics')) {
+    if (!isAdminOrOwner && (newTab === 'details' || newTab === 'approvals' || newTab === 'settings' || newTab === 'members' || newTab === 'activity' || newTab === 'business' || newTab === 'staff_analytics' || newTab === 'order_analytics' || newTab === 'order_pipeline')) {
       toast('Owner / Admin access required for this page.', 'err')
       return
     }
@@ -1593,6 +1594,19 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             projectCount={isAdminOrOwner ? myVisibleProjects.length : myCreatedProjects.length}
             sharedCount={mySharedProjects.length}
             clientCount={savedClients.length}
+            activeOrdersCount={
+              isAdminOrOwner
+                ? projects.filter(
+                    (p) =>
+                      !p.is_archived &&
+                      (p.status === 'pending_order' ||
+                        p.status === 'manufacturing' ||
+                        p.status === 'ready' ||
+                        p.status === 'won' ||
+                        p.status === 'approved'),
+                  ).length
+                : 0
+            }
             hasUnsavedChanges={hasUnsavedChanges || calculatorDirty}
             pendingApprovalsCount={totalPendingApprovals}
             onOpenCreateModal={openCreateModal}
@@ -1782,6 +1796,16 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               c2cWb={c2cWb}
               worksheetsLoaded={worksheetsLoaded}
               onOpenProject={handleOpenProject}
+            />
+          )}
+
+          {tab === 'order_pipeline' && isAdminOrOwner && (
+            <OrderPipelinePage
+              session={session}
+              org={org}
+              wb={baseWb}
+              onOpenProject={handleOpenProject}
+              onProjectsChanged={() => loadProjects()}
             />
           )}
 

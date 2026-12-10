@@ -1,7 +1,7 @@
 import { Org } from '../lib/api'
 import { Icon } from './ui'
 
-export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics' | 'order_analytics'
+export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics' | 'order_analytics' | 'order_pipeline'
 
 interface Props {
   currentTab: NavTab
@@ -11,6 +11,7 @@ interface Props {
   projectCount?: number
   sharedCount?: number
   clientCount?: number
+  activeOrdersCount?: number
   hasUnsavedChanges?: boolean
   pendingApprovalsCount?: number
   onOpenCreateModal?: () => void
@@ -24,6 +25,7 @@ export function Navigation({
   projectCount,
   sharedCount,
   clientCount,
+  activeOrdersCount,
   hasUnsavedChanges,
   pendingApprovalsCount,
   onOpenCreateModal,
@@ -140,6 +142,30 @@ export function Navigation({
       {isAdminOrOwner && (
         <div className="nav-group">
           <span className="nav-heading">Company &amp; Governance</span>
+          <button
+            className={`nav-item ${currentTab === 'order_pipeline' ? 'active' : ''}`}
+            onClick={() => onSelectTab('order_pipeline')}
+            title="Manage Pending Orders, Manufacturing Floor Checklists, Ready status, Dispatch, Fitters & Transporters"
+          >
+            <span className="nav-icon">{Icon.folder}</span>
+            <span className="nav-text">Order Pipeline</span>
+            {typeof activeOrdersCount === 'number' && activeOrdersCount > 0 && (
+              <span
+                className="nav-badge"
+                style={{
+                  background: '#0f766e',
+                  color: '#fff',
+                  borderRadius: '10px',
+                  padding: '1px 6px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                }}
+              >
+                {activeOrdersCount}
+              </span>
+            )}
+          </button>
+
           <button
             className={`nav-item ${currentTab === 'business' ? 'active' : ''}`}
             onClick={() => onSelectTab('business')}

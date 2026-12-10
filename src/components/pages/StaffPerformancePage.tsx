@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { ActivityItem, api, Member, Org, Project, Session } from '../../lib/api'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
+import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -169,7 +170,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
         totalValue += val
         const stNorm = String(p.status || '').trim().toLowerCase()
         const isLoss = p.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
-        const isWon = !p.is_archived && (stNorm === 'won' || stNorm === 'approved')
+        const isWon = !p.is_archived && isWonOrderStatus(stNorm)
         const isNegotiating = !p.is_archived && stNorm === 'negotiating'
 
         if (isWon) {
@@ -274,8 +275,8 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
       totalQuotations++
       totalQuotedValue += val
 
-      const isLoss = p.is_archived || p.status === 'archived' || p.status === 'lost'
-      const isWon = !p.is_archived && p.status === 'approved'
+      const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
+      const isWon = !p.is_archived && isWonOrderStatus(p.status)
 
       if (isWon) {
         totalWonQuotations++
@@ -339,7 +340,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
     const filteredStaffProjects = (rawProjects || []).filter((p) => {
       const q = staffQuotationSearch.trim().toLowerCase()
       const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
-      const isWon = !p.is_archived && (p.status === 'won' || p.status === 'approved')
+      const isWon = !p.is_archived && isWonOrderStatus(p.status)
       const isNegotiating = p.status === 'negotiating'
       const isQuoted = p.status === 'quoted' || (!isLoss && !isWon && !isNegotiating)
 
@@ -694,9 +695,9 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                       <tbody>
                         {filteredStaffProjects.map((p) => {
                           const buyer = p.summary?.client_info?.buyer_name || ''
-                          const isLoss = p.is_archived || p.status === 'archived' || p.status === 'lost'
-                          const isWon = !p.is_archived && p.status === 'approved'
-                          const statusLabel = isWon ? 'APPROVED (WON)' : isLoss ? 'ARCHIVED (LOSS)' : 'QUOTED'
+                          const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
+                          const isWon = !p.is_archived && isWonOrderStatus(p.status)
+                          const statusLabel = isWon ? getOrderStageLabel(p.status).toUpperCase() : isLoss ? 'LOST' : p.status === 'negotiating' ? 'NEGOTIATING' : 'QUOTED'
                           const statusClass = isWon ? 'approved' : isLoss ? 'lost' : 'quoted'
 
                           return (

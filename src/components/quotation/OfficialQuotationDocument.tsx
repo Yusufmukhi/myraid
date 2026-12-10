@@ -9,6 +9,7 @@ import { inr } from '../../lib/format'
 import { Workbook } from '../../lib/engine'
 import { detectPdfEditChanges, PdfEditSnapshot } from '../../lib/auditDiff'
 import { Summary, getWidthExtra } from '../../lib/model'
+import { isSpecialDiscountProject } from '../../lib/orderWorkflow'
 import {
   buildOfficialQtnNo,
   extractQuotationCode,
@@ -2065,6 +2066,16 @@ export function OfficialQuotationDocument({
     setIncludeInstallation(defaultIncludeInstallation)
   }, [project.id, defaultIncludeInstallation])
 
+  const defaultSpecialDiscount = useMemo(() => {
+    return userIsAdmin && isSpecialDiscountProject(project)
+  }, [userIsAdmin, project])
+
+  const [specialDiscount, setSpecialDiscount] = useState<boolean>(defaultSpecialDiscount)
+
+  useEffect(() => {
+    setSpecialDiscount(defaultSpecialDiscount)
+  }, [project.id, defaultSpecialDiscount])
+
   // Check if transportation is 0 in calculator
   const currentTransportVal = (summary?.transport !== undefined && !isNaN(Number(summary.transport)))
     ? Number(summary.transport)
@@ -2928,7 +2939,7 @@ export function OfficialQuotationDocument({
     return lineItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0)
   }, [isManualGoodsMode, manualGoodsRows, effectiveDiscountPct, isMultiSystem, summary?.beforeGst, effectiveQuotationMode, sets, lineItems, breakdownResult])
 
-  const gst18 = useMemo(() => subtotal * 0.18, [subtotal])
+  const gst18 = useMemo(() => (specialDiscount ? 0 : subtotal * 0.18), [subtotal, specialDiscount])
   const rawGrandTotal = subtotal + gst18
   const grandTotal = Math.round(rawGrandTotal)
   const roundOff = (grandTotal - rawGrandTotal).toFixed(2)
@@ -3081,6 +3092,7 @@ export function OfficialQuotationDocument({
         quotationMode: effectiveQuotationMode,
         profitPct,
         includeInstallation,
+        specialDiscount,
         extraAmount,
         includeFullProposal,
         showBodiesTable,
@@ -3120,6 +3132,7 @@ export function OfficialQuotationDocument({
     effectiveQuotationMode,
     profitPct,
     includeInstallation,
+    specialDiscount,
     extraAmount,
     includeFullProposal,
     showBodiesTable,
@@ -3676,6 +3689,7 @@ export function OfficialQuotationDocument({
           red_specs: redSpecs,
           proposal_specs: proposalSpecs,
           ...(userIsAdmin ? { extra_amount: extraAmount, __profit_pct: profitPct } : {}),
+          ...(userIsAdmin ? { special_discount: specialDiscount, no_gst: specialDiscount, without_bill: specialDiscount } : {}),
           ...(isManualGoodsMode ? { manual_goods_mode: true, manual_goods_rows: manualGoodsRows } : { manual_goods_mode: false }),
           table_scale: tableScale,
           table_density: tableDensity,
@@ -4755,7 +4769,7 @@ export function OfficialQuotationDocument({
                       <tr className="summary-split-row">
                         <td
                           colSpan={isManualGoodsMode ? 3 : effectiveQuotationMode === 'unit_breakdown' ? 5 : 3}
-                          rowSpan={hasDiscount ? 6 : 4}
+                          rowSpan={hasDiscount ? (specialDiscount ? 5 : 6) : (specialDiscount ? 3 : 4)}
                           className="td-red-specs"
                           title="Click to edit Description of Goods Specifications"
                           onClick={() => setActiveSidebarTab('options')}
@@ -4789,10 +4803,12 @@ export function OfficialQuotationDocument({
                           </tr>
                         </>
                       )}
-                      <tr className="summary-split-row">
-                        <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GST 18%</td>
-                        <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{gst18.toFixed(2)}</td>
-                      </tr>
+                      {!specialDiscount && (
+                        <tr className="summary-split-row">
+                          <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>GST 18%</td>
+                          <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{gst18.toFixed(2)}</td>
+                        </tr>
+                      )}
                       <tr className="summary-split-row">
                         <td colSpan={isManualGoodsMode || effectiveQuotationMode === 'unit_wise' ? 1 : 2} className="td-sum-label text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>ROUND OFF</td>
                         <td className="td-sum-val text-center" style={{ textAlign: 'center', verticalAlign: 'middle' }}>{Math.abs(Number(roundOff)) > 0.001 ? roundOff : ''}</td>
@@ -6584,6 +6600,32 @@ export function OfficialQuotationDocument({
                       />
                       <span style={{ fontSize: '12px', fontWeight: 600 }}>Include Technical Pages (Pages 3–5)</span>
                     </label>
+
+                    {userIsAdmin && (
+                      <label
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          cursor: 'pointer',
+                          marginTop: '8px',
+                          padding: '6px 8px',
+                          borderRadius: '6px',
+                          background: specialDiscount ? '#fef3c7' : '#f8fafc',
+                          border: `1px solid ${specialDiscount ? '#f59e0b' : '#e2e8f0'}`,
+                        }}
+                        title="Without Bill / No GST mode (Owner & Admin Only)"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={specialDiscount}
+                          onChange={(e) => setSpecialDiscount(e.target.checked)}
+                        />
+                        <span style={{ fontSize: '11.5px', fontWeight: 700, color: specialDiscount ? '#92400e' : '#334155' }}>
+                          Special Discount (Without Bill / No GST)
+                        </span>
+                      </label>
+                    )}
 
 
                   </div>

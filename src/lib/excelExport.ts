@@ -28,6 +28,7 @@ export interface ExcelExportOptions {
   profitPct?: number
   discountPct?: number
   includeInstallation?: boolean
+  specialDiscount?: boolean
   extraAmount?: number
 }
 
@@ -58,6 +59,7 @@ export interface MultiSystemExcelOptions {
   profitPct: number
   discountPct: number
   includeInstallation: boolean
+  specialDiscount?: boolean
 }
 
 /**
@@ -270,8 +272,9 @@ function buildStyledWorksheet(
   const computedProfit = directCostBase * (effectiveProfitPct / 100)
   const subtotalWithProfit = directCostBase + computedProfit
   const discountAmount = subtotalWithProfit * (discountPct / 100)
+  const noGst = Boolean(options?.specialDiscount)
   const afterDiscount = subtotalWithProfit - discountAmount
-  const gstAmount = afterDiscount * 0.18
+  const gstAmount = noGst ? 0 : afterDiscount * 0.18
   const grandTotalSales = afterDiscount + gstAmount
 
   const normSheet = sheetName.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -502,7 +505,7 @@ function buildStyledWorksheet(
         }
         // N28 (18% GST) & N29 (Sales)
         if (r === 27 && c === 13) {
-          applyFormula(r, c, discountPct > 0 ? 'S11*18%' : 'N27*18%')
+          applyFormula(r, c, noGst ? '0' : (discountPct > 0 ? 'S11*18%' : 'N27*18%'))
           continue
         }
         if (r === 28 && c === 13) {
@@ -512,7 +515,7 @@ function buildStyledWorksheet(
 
         // R4:S13 live summary cards
         if (!isActualExport && r === 3 && c === 18) {
-          applyFormula(r, c, 'ROUND(S5*1.18,0)')
+          applyFormula(r, c, noGst ? 'ROUND(S5,0)' : 'ROUND(S5*1.18,0)')
           continue
         }
         if (r === 4 && c === 18) {
@@ -552,11 +555,11 @@ function buildStyledWorksheet(
           if (discountPct > 0) {
             if (r === 9 && c === 18) applyFormula(r, c, 'N27*S9/100')
             if (r === 10 && c === 18) applyFormula(r, c, 'N27-S10')
-            if (r === 11 && c === 18) applyFormula(r, c, 'S11*0.18')
-            if (r === 12 && c === 18) applyFormula(r, c, 'S11+S12')
+            if (r === 11 && c === 18) applyFormula(r, c, noGst ? '0' : 'S11*0.18')
+            if (r === 12 && c === 18) applyFormula(r, c, noGst ? 'S11' : 'S11+S12')
           } else {
-            if (r === 8 && c === 18) applyFormula(r, c, 'N27*0.18')
-            if (r === 9 && c === 18) applyFormula(r, c, 'N27+S9')
+            if (r === 8 && c === 18) applyFormula(r, c, noGst ? '0' : 'N27*0.18')
+            if (r === 9 && c === 18) applyFormula(r, c, noGst ? 'N27' : 'N27+S9')
           }
           continue
         }
@@ -1173,7 +1176,7 @@ export function exportMultiSystemWorkbookToXLSX(
     const withProfit = costBase + profitAmt
     const discAmt = withProfit * (sys.discountPct / 100)
     const netBeforeGst = withProfit - discAmt
-    const gstAmt = netBeforeGst * 0.18
+    const gstAmt = globalOptions.specialDiscount ? 0 : netBeforeGst * 0.18
     const inclGst = netBeforeGst + gstAmt
 
     const spWt = (sys.summary?.steel?.spTotal || 0) * setsQty
@@ -1251,7 +1254,7 @@ export function exportMultiSystemWorkbookToXLSX(
       { r: rIdx, c: 18, f: `Q${excelRow}*(R${excelRow}/100)`, fmt: cellMoneyFmt },
       { r: rIdx, c: 19, f: `U${excelRow}/D${excelRow}`, fmt: cellMoneyFmt },
       { r: rIdx, c: 20, f: `Q${excelRow}-S${excelRow}`, fmt: cellMoneyFmt },
-      { r: rIdx, c: 21, f: `U${excelRow}*0.18`, fmt: cellMoneyFmt },
+      { r: rIdx, c: 21, f: globalOptions.specialDiscount ? '0' : `U${excelRow}*0.18`, fmt: cellMoneyFmt },
       { r: rIdx, c: 22, f: `U${excelRow}+V${excelRow}`, fmt: cellMoneyFmt },
       { r: rIdx, c: 23, f: quoteRef(tcTab, 'J36'), fmt: cellWeightFmt },
       { r: rIdx, c: 24, f: quoteRef(tcTab, 'J42'), fmt: cellWeightFmt },
@@ -1322,8 +1325,8 @@ export function exportMultiSystemWorkbookToXLSX(
     ['Subtotal With Profit (Before Discount)', `Q${totalExcelRow}`, cellMoneyFmt, grandWithProfit],
     [`Discount (${globalOptions.discountPct}%)`, `S${totalExcelRow}`, cellMoneyFmt, grandDiscAmt],
     ['Net Quotation Total (Before GST)', `U${totalExcelRow}`, cellMoneyFmt, grandNetBeforeGst],
-    ['GST @ 18%', `V${totalExcelRow}`, cellMoneyFmt, grandGstAmt],
-    ['GRAND TOTAL (INCL. 18% GST)', `W${totalExcelRow}`, cellMoneyFmt, grandInclGst],
+    [globalOptions.specialDiscount ? 'GST @ 0% (Special Discount / Without Bill)' : 'GST @ 18%', `V${totalExcelRow}`, cellMoneyFmt, grandGstAmt],
+    [globalOptions.specialDiscount ? 'GRAND TOTAL (WITHOUT BILL / DIRECT)' : 'GRAND TOTAL (INCL. 18% GST)', `W${totalExcelRow}`, cellMoneyFmt, grandInclGst],
   ]
   summaryPairs.forEach(([label, formulaExpr, fmt, cachedVal], idx) => {
     const rIdx = masterRows.length

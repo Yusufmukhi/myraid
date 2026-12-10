@@ -75,6 +75,7 @@ export interface MultiSystemDiffInput {
   profitPct?: number
   discountPct?: number
   includeInstallation?: boolean
+  specialDiscount?: boolean
   extraAmount?: number
   notes?: string
   description?: string
@@ -307,6 +308,7 @@ export interface PdfEditSnapshot {
   quotationMode: string
   profitPct?: number
   includeInstallation?: boolean
+  specialDiscount?: boolean
   extraAmount?: number
   includeFullProposal?: boolean
   showBodiesTable?: boolean
@@ -386,6 +388,16 @@ export function detectPdfEditChanges(
   }
   if (oldSnap.includeInstallation !== undefined && newSnap.includeInstallation !== undefined && oldSnap.includeInstallation !== newSnap.includeInstallation) {
     pushDiff(changes, 'pdf:inst', 'PDF Installation', oldSnap.includeInstallation ? 'Included' : 'Excluded', newSnap.includeInstallation ? 'Included' : 'Excluded', '[Edit PDF]')
+  }
+  if (oldSnap.specialDiscount !== undefined && newSnap.specialDiscount !== undefined && oldSnap.specialDiscount !== newSnap.specialDiscount) {
+    pushDiff(
+      changes,
+      'pdf:special_discount',
+      'Special Discount (No GST)',
+      oldSnap.specialDiscount ? 'Without Bill (No GST)' : 'Standard 18% GST',
+      newSnap.specialDiscount ? 'Without Bill (No GST)' : 'Standard 18% GST',
+      '[Edit PDF]',
+    )
   }
   if (oldSnap.extraAmount !== undefined && newSnap.extraAmount !== undefined && Number(oldSnap.extraAmount) !== Number(newSnap.extraAmount)) {
     pushDiff(changes, 'pdf:extra_amt', 'PDF Extra Amount', `₹${oldSnap.extraAmount}`, `₹${newSnap.extraAmount}`, '[Edit PDF]')

@@ -1,0 +1,394 @@
+import { Project } from './api'
+import { Overrides, Workbook } from './engine'
+
+export const ORDER_PIPELINE_STATUSES = [
+  'pending_order',
+  'manufacturing',
+  'ready',
+  'dispatched',
+] as const
+
+export const WON_ORDER_STATUSES = [
+  'won',
+  'approved',
+  'pending_order',
+  'manufacturing',
+  'ready',
+  'dispatched',
+] as const
+
+export type OrderPipelineStage = (typeof ORDER_PIPELINE_STATUSES)[number]
+
+export interface OrderFloorTask {
+  id: string
+  title: string
+  done: boolean
+  done_by?: string | null
+  done_at?: string | null
+}
+
+export interface OrderDetails {
+  order_no?: string
+  order_date?: string
+  pi_no?: string
+  po_no?: string
+  color?: string
+  assigned_to?: string
+  height_display?: string
+  body_total?: number
+  special_notes?: string
+  tasks?: OrderFloorTask[]
+  bill_no?: string
+  without_bill?: boolean
+  fitter_id?: string
+  fitter_name?: string
+  transporter_id?: string
+  transporter_name?: string
+  pending_at?: string
+  manufacturing_started_at?: string
+  ready_at?: string
+  dispatched_at?: string
+}
+
+export const DEFAULT_FLOOR_TASKS: Array<{ id: string; title: string }> = [
+  { id: 'shearing', title: 'Shearing & Sheet Cutting' },
+  { id: 'bending', title: 'Bending & Forming' },
+  { id: 'powder_coating', title: 'Powder Coating' },
+  { id: 'assembly', title: 'Trolley & Rail Assembly' },
+  { id: 'qc_packing', title: 'Quality Check & Packing' },
+]
+
+export function isOrderPipelineStatus(status?: string | null): boolean {
+  const s = (status || '').toLowerCase()
+  return (ORDER_PIPELINE_STATUSES as readonly string[]).includes(s)
+}
+
+export function isWonOrderStatus(status?: string | null): boolean {
+  const s = (status || '').toLowerCase()
+  return (WON_ORDER_STATUSES as readonly string[]).includes(s)
+}
+
+export function getOrderStageLabel(status?: string | null): string {
+  switch ((status || '').toLowerCase()) {
+    case 'pending_order':
+      return 'Pending Order'
+    case 'manufacturing':
+      return 'Manufacturing'
+    case 'ready':
+      return 'Ready'
+    case 'dispatched':
+      return 'Dispatched'
+    case 'won':
+    case 'approved':
+      return 'Won / Order'
+    case 'negotiating':
+      return 'Negotiating'
+    case 'loss':
+    case 'lost':
+    case 'archived':
+      return 'Loss'
+    case 'draft':
+    case 'quoted':
+    default:
+      return 'Quoted'
+  }
+}
+
+export function getOrderStageColors(status?: string | null): {
+  bg: string
+  color: string
+  border: string
+} {
+  switch ((status || '').toLowerCase()) {
+    case 'pending_order':
+      return { bg: '#fef3c7', color: '#92400e', border: '#fcd34d' }
+    case 'manufacturing':
+      return { bg: '#dbeafe', color: '#1e40af', border: '#93c5fd' }
+    case 'ready':
+      return { bg: '#dcfce7', color: '#166534', border: '#86efac' }
+    case 'dispatched':
+      return { bg: '#f3e8ff', color: '#6b21a8', border: '#d8b4fe' }
+    case 'won':
+    case 'approved':
+      return { bg: '#dcfce7', color: '#15803d', border: '#86efac' }
+    case 'negotiating':
+      return { bg: '#fffbeb', color: '#b45309', border: '#fcd34d' }
+    case 'loss':
+    case 'lost':
+    case 'archived':
+      return { bg: '#fee2e2', color: '#b91c1c', border: '#fca5a5' }
+    default:
+      return { bg: '#eff6ff', color: '#1d4ed8', border: '#93c5fd' }
+  }
+}
+
+export function isSpecialDiscountProject(
+  proj?: { summary?: any; inputs?: Overrides } | null,
+): boolean {
+  if (!proj) return false
+  const sum = proj.summary || {}
+  const inputs = proj.inputs || {}
+  return Boolean(
+    sum.special_discount ||
+      sum.no_gst ||
+      sum.without_bill ||
+      sum.order_details?.without_bill ||
+      Number(inputs['__special_discount'] || 0) === 1,
+  )
+}
+
+function readHeightValueMm(
+  overrides: Overrides | undefined,
+  fallbackHeight: number | null,
+  sys?: any,
+): number | null {
+  const direct = Number(overrides?.['Total cal!C3'])
+  if (Number.isFinite(direct) && direct > 0) return direct
+  const metaH = Number(sys?.height_mm ?? sys?.height)
+  if (Number.isFinite(metaH) && metaH > 0) return metaH
+  const dimText = String(sys?.dimensions || sys?.description || '')
+  const match = dimText.match(/(\d{3,4})\s*(?:mm)?\s*\([Hh]\)/)
+  if (match && match[1]) {
+    const parsed = Number(match[1])
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return fallbackHeight && fallbackHeight > 0 ? fallbackHeight : null
+}
+
+/**
+ * Formats height across single-system (`2200mm`) and multi-system quotations
+ * (`SYSTEM A: 2200mm / SYSTEM B: 2400mm`).
+ */
+export function computeHeightSummary(
+  proj: Partial<Project>,
+  wb?: Workbook | null,
+): string {
+  const sum = proj?.summary || {}
+  const savedCustom = String(sum.order_details?.height_display || '').trim()
+  if (savedCustom && savedCustom !== '—') return savedCustom
+
+  const tplSnapSheets: any = proj?.template_snapshot?.definition?.sheets
+  const tplSnapC3 = Array.isArray(tplSnapSheets)
+    ? tplSnapSheets.find((s: any) => s?.name === 'Total cal')?.cells?.['C3']?.v
+    : tplSnapSheets?.['Total cal']?.cells?.['C3']?.v
+  const templateCellVal =
+    (wb ? (wb.raw('Total cal', 2, 2) ?? wb.num('Total cal', 'C3')) : undefined) ??
+    tplSnapC3
+  const fallbackHeight = Number.isFinite(Number(templateCellVal)) && Number(templateCellVal) > 0
+    ? Number(templateCellVal)
+    : null
+
+  const systems = Array.isArray(sum.systems) ? sum.systems : []
+  if (systems.length > 1) {
+    const parts = systems.map((sys: any, idx: number) => {
+      const ov = (sys?.overrides && typeof sys.overrides === 'object'
+        ? sys.overrides
+        : idx === 0
+          ? proj?.inputs
+          : undefined) as Overrides | undefined
+      const h = readHeightValueMm(ov, fallbackHeight, sys)
+      const label = (sys?.name || `System ${String.fromCharCode(65 + idx)}`).trim()
+      return `${label}: ${h !== null ? `${h}mm` : '—'}`
+    })
+    return parts.join(' / ')
+  }
+
+  const singleSys = systems[0]
+  const h = readHeightValueMm(
+    (singleSys?.overrides || proj?.inputs) as Overrides | undefined,
+    fallbackHeight,
+    singleSys,
+  )
+  return h !== null ? `${h}mm` : '—'
+}
+
+/**
+ * Resolves total compactor bodies across single-system and multi-system quotes.
+ */
+export function computeOrderBodyTotal(proj: Partial<Project>): number {
+  const sum = proj?.summary || {}
+  const direct = Number(
+    sum.total_combined_bodies ?? sum.total_bodies ?? sum.bodies ?? 0,
+  )
+  if (Number.isFinite(direct) && direct > 0) return direct
+
+  const systems = Array.isArray(sum.systems) ? sum.systems : []
+  if (systems.length > 0) {
+    let total = 0
+    for (const sys of systems) {
+      const sysBodies = Number(sys?.bodies ?? sys?.totalBodies ?? 0)
+      if (Number.isFinite(sysBodies) && sysBodies > 0) {
+        total += sysBodies
+        continue
+      }
+      const sets = Math.max(1, Number(sys?.quantity) || 1)
+      if (Array.isArray(sys?.items)) {
+        const unitBodies = sys.items.reduce((acc: number, it: any) => {
+          const code = String(it?.model_code || it?.model_name || '').toUpperCase()
+          const qty = Number(it?.qty ?? it?.quantity ?? 0)
+          const rowsPer = Number(it?.rows_per_unit ?? 0)
+          const mult = rowsPer > 0 ? rowsPer : code.includes('SF') ? 1 : 2
+          return acc + (Number.isFinite(qty) && qty > 0 ? qty * mult : 0)
+        }, 0)
+        total += unitBodies * sets
+      }
+    }
+    if (total > 0) return total
+  }
+
+  const explicitSaved = Number(sum.order_details?.body_total ?? 0)
+  return Number.isFinite(explicitSaved) ? explicitSaved : 0
+}
+
+export function buildDefaultFloorTasks(): OrderFloorTask[] {
+  return DEFAULT_FLOOR_TASKS.map((t) => ({
+    id: t.id,
+    title: t.title,
+    done: false,
+    done_by: null,
+    done_at: null,
+  }))
+}
+
+export function normalizeOrderDetails(
+  proj: Partial<Project>,
+  wb?: Workbook | null,
+): OrderDetails {
+  const sum = proj?.summary || {}
+  const existing: OrderDetails = sum.order_details && typeof sum.order_details === 'object'
+    ? sum.order_details
+    : {}
+  const rawDate = existing.order_date || proj?.updated_at || proj?.created_at || new Date().toISOString()
+  const isoDateOnly = String(rawDate).slice(0, 10)
+  const existingTasks = Array.isArray(existing.tasks) && existing.tasks.length > 0
+    ? existing.tasks.map((t) => ({
+        id: String(t.id),
+        title: String(t.title),
+        done: Boolean(t.done),
+        done_by: t.done_by || null,
+        done_at: t.done_at || null,
+      }))
+    : buildDefaultFloorTasks()
+
+  return {
+    order_no: existing.order_no || '',
+    order_date: isoDateOnly,
+    pi_no: existing.pi_no || '',
+    po_no: existing.po_no || '',
+    color: existing.color || '',
+    assigned_to: existing.assigned_to || proj?.created_by || '',
+    height_display: existing.height_display || computeHeightSummary(proj, wb),
+    body_total:
+      typeof existing.body_total === 'number' && existing.body_total > 0
+        ? existing.body_total
+        : computeOrderBodyTotal(proj),
+    special_notes: existing.special_notes ?? (sum.notes || ''),
+    tasks: existingTasks,
+    bill_no: existing.bill_no || '',
+    without_bill: existing.without_bill ?? isSpecialDiscountProject(proj),
+    fitter_id: existing.fitter_id || '',
+    fitter_name: existing.fitter_name || '',
+    transporter_id: existing.transporter_id || '',
+    transporter_name: existing.transporter_name || '',
+    pending_at: existing.pending_at || '',
+    manufacturing_started_at: existing.manufacturing_started_at || '',
+    ready_at: existing.ready_at || '',
+    dispatched_at: existing.dispatched_at || '',
+  }
+}
+
+export function getFloorTaskProgress(details?: OrderDetails | null): {
+  completed: number
+  total: number
+  allDone: boolean
+} {
+  const tasks = Array.isArray(details?.tasks) ? details!.tasks! : []
+  const total = tasks.length
+  const completed = tasks.filter((t) => t.done).length
+  return { completed, total, allDone: total > 0 && completed === total }
+}
+
+/**
+ * Toggles a floor task and automatically determines `'ready'` vs `'manufacturing'`.
+ */
+export function applyFloorTaskToggle(
+  details: OrderDetails,
+  taskId: string,
+  actorName?: string | null,
+  forceDone?: boolean,
+): {
+  order_details: OrderDetails
+  nextStatus: 'manufacturing' | 'ready'
+  allDone: boolean
+  completedCount: number
+  totalCount: number
+} {
+  const now = new Date().toISOString()
+  const baseTasks = Array.isArray(details.tasks) && details.tasks.length > 0
+    ? details.tasks
+    : buildDefaultFloorTasks()
+
+  const nextTasks = baseTasks.map((t) => {
+    if (t.id !== taskId) return t
+    const nextDone = forceDone !== undefined ? forceDone : !t.done
+    return {
+      ...t,
+      done: nextDone,
+      done_by: nextDone ? actorName || 'Admin' : null,
+      done_at: nextDone ? now : null,
+    }
+  })
+
+  const completedCount = nextTasks.filter((t) => t.done).length
+  const totalCount = nextTasks.length
+  const allDone = totalCount > 0 && completedCount === totalCount
+
+  return {
+    order_details: {
+      ...details,
+      tasks: nextTasks,
+      ready_at: allDone ? details.ready_at || now : '',
+    },
+    nextStatus: allDone ? 'ready' : 'manufacturing',
+    allDone,
+    completedCount,
+    totalCount,
+  }
+}
+
+export function addCustomFloorTask(details: OrderDetails, title: string): OrderDetails {
+  const clean = title.trim()
+  if (!clean) return details
+  const baseTasks = Array.isArray(details.tasks) && details.tasks.length > 0
+    ? details.tasks
+    : buildDefaultFloorTasks()
+  const nextTask: OrderFloorTask = {
+    id: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: clean,
+    done: false,
+    done_by: null,
+    done_at: null,
+  }
+  return {
+    ...details,
+    tasks: [...baseTasks, nextTask],
+    ready_at: '',
+  }
+}
+
+export function validateDispatchOrder(
+  proj: { summary?: any; inputs?: Overrides },
+  billNo?: string | null,
+): { valid: boolean; withoutBill: boolean; error?: string } {
+  const withoutBill = isSpecialDiscountProject(proj)
+  const cleanBill = (billNo || '').trim()
+  if (!withoutBill && !cleanBill) {
+    return {
+      valid: false,
+      withoutBill: false,
+      error:
+        'Bill No is required before dispatching standard GST orders. For Without-Bill orders, enable Special Discount (No GST) on the quotation.',
+    }
+  }
+  return { valid: true, withoutBill }
+}

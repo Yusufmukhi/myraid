@@ -19,6 +19,7 @@ export interface Summary {
   accommodation: number
   accessories: number // alias for compatibility
   extraAmount?: number
+  noGst?: boolean
   pf: number
   costBase: number // Ex-Works + Transport + Accommodation + Other Extra Amount + (optional Installation)
   profitPct: number // Default 25%
@@ -80,6 +81,7 @@ export function summarize(
   discountPct: number = 0,
   includeInstallation: boolean = true,
   extraAmount: number = 0,
+  noGst: boolean = false,
 ): Summary {
   const n = (a: string) => wb.num('Total cal', a)
   const width = n('D3') || 1830
@@ -188,8 +190,8 @@ export function summarize(
   const discountAmount = subtotalWithProfit * (safeDiscountPct / 100)
   const beforeGst = subtotalWithProfit - discountAmount
 
-  // 18% GST on Subtotal Before Tax
-  const gst = beforeGst * 0.18
+  // 18% GST on Subtotal Before Tax (0 when Special Discount / Without Bill mode is enabled)
+  const gst = noGst ? 0 : beforeGst * 0.18
 
   // Final Total Quotation / Sales Value
   const sales = beforeGst + gst
@@ -204,6 +206,7 @@ export function summarize(
     accommodation,
     accessories,
     extraAmount: safeExtraAmount,
+    noGst,
     pf,
     costBase,
     profitPct: safeProfitPct,

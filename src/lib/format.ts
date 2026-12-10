@@ -49,6 +49,12 @@ export function resolveQuotationAmounts(p: {
 }): { withGst: number; beforeGst: number; gstAmount: number } {
   const sum = p?.summary || {}
   const inputs = p?.inputs || {}
+  const isNoGst = Boolean(
+    sum.special_discount ||
+    sum.no_gst ||
+    sum.without_bill ||
+    Number(inputs['__special_discount'] || 0) === 1,
+  )
 
   // 1. Admin Bay=0 manual quotation rows
   if (sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows) && sum.manual_goods_rows.length > 0) {
@@ -58,8 +64,8 @@ export function resolveQuotationAmounts(p: {
     )
     const discPct = Number(sum.discount_pct ?? sum.discountPct ?? inputs['__discount_pct'] ?? 0) || 0
     const bGst = rawSub * (1 - Math.min(Math.max(discPct, 0), 99.99) / 100)
-    const withGst = Math.round(bGst * 1.18)
     const beforeGst = Math.round(bGst)
+    const withGst = isNoGst ? beforeGst : Math.round(bGst * 1.18)
     return { withGst, beforeGst, gstAmount: Math.max(0, withGst - beforeGst) }
   }
 
@@ -75,6 +81,14 @@ export function resolveQuotationAmounts(p: {
     return acc + sb * qty
   }, 0)
   const setsBeforeGst = setsBeforeGstFromSets > 0 ? setsBeforeGstFromSets : setsBeforeGstFromSystems
+
+  if (isNoGst) {
+    const directAmt = setsBeforeGst > 0
+      ? Math.round(setsBeforeGst)
+      : (sumBeforeGst > 0 ? Math.round(sumBeforeGst) : Math.round(pTotal || sumSales))
+    return { withGst: directAmt, beforeGst: directAmt, gstAmount: 0 }
+  }
+
   const isMultiUnitOrSys =
     sets.length > 1 ||
     sysList.length > 1 ||

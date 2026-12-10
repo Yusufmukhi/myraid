@@ -6,6 +6,7 @@ import {
   getSavedClients,
 } from '../../lib/clientDirectory'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
+import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import { detectSystemBayCount } from '../../lib/calculatorCore'
 import { Icon, Spinner, useUI } from '../ui'
 
@@ -260,7 +261,7 @@ export function ClientRelationsPage({
 
       const stNorm = String(p.status || '').trim().toLowerCase()
       const isLoss = p.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
-      const isWon = !p.is_archived && (stNorm === 'won' || stNorm === 'approved')
+      const isWon = !p.is_archived && isWonOrderStatus(stNorm)
 
       if (isWon) {
         group.wonQuotes++
@@ -845,11 +846,11 @@ export function ClientRelationsPage({
 
                               const stNorm = String(proj.status || '').trim().toLowerCase()
                               const isLoss = proj.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
-                              const isWon = !proj.is_archived && (stNorm === 'won' || stNorm === 'approved')
+                              const isWon = !proj.is_archived && isWonOrderStatus(stNorm)
                               const isNegotiating = stNorm === 'negotiating'
 
                               const statusClass = isWon ? 'cr-badge-won' : isLoss ? 'cr-badge-loss' : isNegotiating ? 'cr-badge-negotiating' : 'cr-badge-quoted'
-                              const statusLabel = isWon ? 'WON' : isLoss ? 'LOST' : isNegotiating ? 'NEGOTIATING' : 'QUOTED'
+                              const statusLabel = isWon ? getOrderStageLabel(stNorm).toUpperCase() : isLoss ? 'LOST' : isNegotiating ? 'NEGOTIATING' : 'QUOTED'
 
                               return (
                                 <tr key={proj.id}>
