@@ -6322,12 +6322,16 @@ async function runAllTests() {
       failures95.push(`resolveQuotationAmounts should not inject 18% GST for special_discount: ${JSON.stringify(amtNoGst)}`)
     }
 
-    // 5. Strict Admin/Owner-only enforcement across UI, Edge, and Postgres SQL
+    // 5. Strict Admin/Owner-only enforcement across UI, API, Edge, and Postgres SQL
     const wsSrc95 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
     const navSrc95 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
+    const apiSrc95 = fs.readFileSync('src/lib/api.ts', 'utf8')
     const edgeSrc95 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
     const patchSql95 = fs.readFileSync('supabase/patch_order_workflow_and_special_discount.sql', 'utf8')
     const schemaSql95 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    if (!apiSrc95.includes('res?.fitters') || !apiSrc95.includes('res?.transporters')) {
+      failures95.push('api.orderVendorList missing normalization for { fitters, transporters } RPC payload')
+    }
     if (!wsSrc95.includes("'order_pipeline'") || !navSrc95.includes("onSelectTab('order_pipeline')")) {
       failures95.push('Workspace/Navigation missing order_pipeline admin route wiring')
     }

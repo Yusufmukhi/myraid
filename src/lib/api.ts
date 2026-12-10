@@ -712,8 +712,16 @@ export const api = {
   // ---- Order Management & Fitters/Transporters (Owner/Admin Only RPCs)
   orderAssignNextNumber: (token: string, org: string): Promise<string> =>
     rpc<string>('order_assign_next_number', { p_token: token, p_org: org }),
-  orderVendorList: (token: string, org: string): Promise<OrderVendor[]> =>
-    rpc<OrderVendor[]>('order_vendor_list', { p_token: token, p_org: org }),
+  orderVendorList: async (token: string, org: string): Promise<OrderVendor[]> => {
+    const res = await rpc<OrderVendor[] | { fitters?: OrderVendor[]; transporters?: OrderVendor[] }>(
+      'order_vendor_list',
+      { p_token: token, p_org: org },
+    )
+    if (Array.isArray(res)) return res
+    const fitters = Array.isArray(res?.fitters) ? res.fitters : []
+    const transporters = Array.isArray(res?.transporters) ? res.transporters : []
+    return [...fitters, ...transporters]
+  },
   orderVendorUpsert: (
     token: string,
     org: string,
