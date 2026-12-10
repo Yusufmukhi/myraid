@@ -6337,10 +6337,14 @@ async function runAllTests() {
     // 5. Strict Admin/Owner-only enforcement across UI, API, Edge, and Postgres SQL
     const wsSrc95 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
     const navSrc95 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
+    const ordPipeSrc95 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
     const apiSrc95 = fs.readFileSync('src/lib/api.ts', 'utf8')
     const edgeSrc95 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
     const patchSql95 = fs.readFileSync('supabase/patch_order_workflow_and_special_discount.sql', 'utf8')
     const schemaSql95 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    if (!ordPipeSrc95.includes('PendingOrderModal') || !ordPipeSrc95.includes('ManufacturingStartModal')) {
+      failures95.push('OrderPipelinePage missing PendingOrderModal or ManufacturingStartModal popups')
+    }
     if (!apiSrc95.includes('res?.fitters') || !apiSrc95.includes('res?.transporters')) {
       failures95.push('api.orderVendorList missing normalization for { fitters, transporters } RPC payload')
     }

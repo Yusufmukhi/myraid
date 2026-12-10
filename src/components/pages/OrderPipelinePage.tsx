@@ -23,6 +23,7 @@ import {
   validateDispatchOrder,
 } from '../../lib/orderWorkflow'
 import { Spinner, useUI } from '../ui'
+import { ManufacturingStartModal } from '../ui/ManufacturingStartModal'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
 
 interface Props {
@@ -80,6 +81,7 @@ export function OrderPipelinePage({
   const [showMoveQuoteModal, setShowMoveQuoteModal] = useState(false)
   const [quoteSearch, setQuoteSearch] = useState('')
   const [pendingPopupProject, setPendingPopupProject] = useState<Project | null>(null)
+  const [mfgStartPopupProject, setMfgStartPopupProject] = useState<Project | null>(null)
 
   // Quick Add Vendor (Fitter / Transporter)
   const [quickVendorModal, setQuickVendorModal] = useState<{
@@ -303,10 +305,12 @@ export function OrderPipelinePage({
     setPendingPopupProject(null)
   }
 
-  const handleStartManufacturing = async (proj: Project) => {
+  const handleConfirmStartManufacturing = async (draftDetails: OrderDetails) => {
+    const proj = mfgStartPopupProject
+    if (!proj) return
     setSavingId(proj.id)
     try {
-      const details = normalizeOrderDetails(proj, wb)
+      const details: OrderDetails = { ...draftDetails }
       if (!details.order_no) {
         details.order_no = await api.orderAssignNextNumber(session.token, org.id)
       }
@@ -319,6 +323,7 @@ export function OrderPipelinePage({
         details,
         `Manufacturing started (${details.order_no})`,
       )
+      setMfgStartPopupProject(null)
       toast(`Started Manufacturing: ${details.order_no}`)
     } catch (e: any) {
       toast(e?.message || 'Could not start manufacturing', 'err')
@@ -793,7 +798,7 @@ export function OrderPipelinePage({
                             className="btn primary sm"
                             style={{ padding: '4px 9px', fontSize: 11.5 }}
                             disabled={savingId === p.id}
-                            onClick={() => handleStartManufacturing(p)}
+                            onClick={() => setMfgStartPopupProject(p)}
                           >
                             Start Mfg →
                           </button>
@@ -1511,6 +1516,23 @@ export function OrderPipelinePage({
         saving={savingId === pendingPopupProject?.id}
         onCancel={() => setPendingPopupProject(null)}
         onConfirm={handleConfirmMoveToPendingOrder}
+      />
+
+      {/* POPUP FORM: FILL / VERIFY MANUFACTURING START FIELDS RIGHT WHEN CLICKING START MFG */}
+      <ManufacturingStartModal
+        open={Boolean(mfgStartPopupProject)}
+        project={mfgStartPopupProject}
+        org={org}
+        token={session.token}
+        wb={wb}
+        members={members}
+        vendors={vendors}
+        saving={savingId === mfgStartPopupProject?.id}
+        onVendorAdded={(created) =>
+          setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
+        }
+        onCancel={() => setMfgStartPopupProject(null)}
+        onConfirm={handleConfirmStartManufacturing}
       />
     </div>
   )
