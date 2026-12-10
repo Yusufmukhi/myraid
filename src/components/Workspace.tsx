@@ -48,6 +48,7 @@ import { ClientsPage } from './pages/ClientsPage'
 import { ClientRelationsPage } from './pages/ClientRelationsPage'
 import { BusinessProfilePage } from './pages/BusinessProfilePage'
 import { StaffPerformancePage } from './pages/StaffPerformancePage'
+import { OrderProfitAnalyticsPage } from './pages/OrderProfitAnalyticsPage'
 import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useUI } from './ui'
 
@@ -1357,6 +1358,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             {tab === 'client_relations' && 'Client & Staff Relations'}
             {tab === 'business' && 'Business Profile & PDF Branding'}
             {tab === 'staff_analytics' && 'Staff Quotation & Performance Analytics'}
+            {tab === 'order_analytics' && 'Order Profit, Steel & Cost Analytics'}
             {tab === 'calculator' && (currentProject ? `Calculator — ${currentProject.name}` : 'Calculator')}
             {tab === 'details' && (currentProject ? `Calculation Details — ${currentProject.name}` : 'Calculation Details')}
             {tab === 'approvals' && 'Requests & Approvals Hub'}
@@ -1757,6 +1759,17 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               org={org}
               onOpenProject={handleOpenProject}
               onNavigate={(t) => handleTabSwitch(t as NavTab)}
+            />
+          )}
+
+          {tab === 'order_analytics' && isAdminOrOwner && (
+            <OrderProfitAnalyticsPage
+              session={session}
+              org={org}
+              wb={baseWb}
+              c2cWb={c2cWb}
+              worksheetsLoaded={worksheetsLoaded}
+              onOpenProject={handleOpenProject}
             />
           )}
 

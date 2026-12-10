@@ -6012,6 +6012,133 @@ async function runAllTests() {
     logResult(92, 'Client Relations Bays & Sets Column, Saved/Unsaved Sync & Download/WhatsApp Block Diffs', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 93: Order Profit, Steel, Transport & Accommodation Analytics Page (Won/Lost)
+  // ============================================================================
+  try {
+    const failures93: string[] = []
+    const { analyzeOrderMetrics, aggregateOrderAnalytics } = await import('../src/lib/orderAnalytics')
+    const { inr, kg } = await import('../src/lib/format')
+    const c2cWb93 = new Workbook(JSON.parse(fs.readFileSync('supabase/functions/calculate/workbook_c2c.json', 'utf8')), SERVER_CONSTANTS)
+    const actWb93 = new Workbook(rawWb, SERVER_CONSTANTS)
+
+    // Won Order 1 (Multi-System: 2 Sets System A + 1 Set System B, shared Transport ₹12,000 + Acco ₹5,000)
+    const wonProj93: any = {
+      id: 'ord-won-1',
+      name: 'QTN 93 WON',
+      status: 'won',
+      created_by: 'staff1',
+      created_at: '2026-12-01T10:00:00Z',
+      updated_at: '2026-12-05T10:00:00Z',
+      total: 1180000,
+      inputs: {
+        'Total cal!A3': 8,
+        'Total cal!G4': 2,
+        'Total cal!G8': 1,
+        'Total cal!N24': 12000,
+        'Total cal!N25': 5000,
+        '__profit_pct': 25,
+        '__discount_pct': 0,
+        '__include_installation': 1,
+      },
+      summary: {
+        beforeGst: 1000000,
+        gst: 180000,
+        sales: 1180000,
+        profit_pct: 25,
+        include_installation: true,
+        client_info: { buyer_name: 'Won Buyer Corp', qtn_no: 'MSSLP/26-27/MT-SL/9301' },
+        systems: [
+          { id: '1', name: 'SYSTEM A', quantity: 2, unit: 'SET', overrides: { 'Total cal!A3': 8, 'Total cal!G4': 2, 'Total cal!G8': 1, 'Total cal!G12': 0, 'Total cal!G16': 0, 'Total cal!G20': 0 } },
+          { id: '2', name: 'SYSTEM B', quantity: 1, unit: 'SET', overrides: { 'Total cal!A3': 6, 'Total cal!G4': 1, 'Total cal!G8': 0, 'Total cal!G12': 2, 'Total cal!G16': 0, 'Total cal!G20': 0 } },
+        ],
+      },
+    }
+
+    // Lost Order 2 (Single-System: 1 Set, Transport ₹6,000, Acco ₹2,000)
+    const lossProj93: any = {
+      id: 'ord-loss-1',
+      name: 'QTN 93 LOST',
+      status: 'loss',
+      created_by: 'staff2',
+      created_at: '2026-12-02T10:00:00Z',
+      updated_at: '2026-12-06T10:00:00Z',
+      total: 472000,
+      inputs: {
+        'Total cal!A3': 6,
+        'Total cal!G4': 2,
+        'Total cal!N24': 6000,
+        'Total cal!N25': 2000,
+        '__profit_pct': 20,
+        '__include_installation': 1,
+      },
+      summary: {
+        beforeGst: 400000,
+        gst: 72000,
+        sales: 472000,
+        profit_pct: 20,
+        include_installation: true,
+        client_info: { buyer_name: 'Lost Buyer Ltd', qtn_no: 'MSSLP/26-27/MT-SL/9302' },
+        systems: [
+          { id: '1', name: 'SYSTEM A', quantity: 1, unit: 'SET', overrides: { 'Total cal!A3': 6, 'Total cal!G4': 2 } },
+        ],
+      },
+    }
+
+    const wonMetric = analyzeOrderMetrics(wonProj93, actWb93, c2cWb93)
+    const lossMetric = analyzeOrderMetrics(lossProj93, actWb93, c2cWb93)
+
+    if (wonMetric.statusBucket !== 'won' || wonMetric.transport !== 12000 || wonMetric.accommodation !== 5000) {
+      failures93.push(`Won order transport/acco mismatch (must not double-count multi-sys): trans=${wonMetric.transport}, acco=${wonMetric.accommodation}`)
+    }
+    if (wonMetric.systemCount !== 2 || wonMetric.totalSets !== 3 || wonMetric.totalBays !== (4 * 2 + 3 * 1)) {
+      failures93.push(`Won multi-sys bays/sets mismatch: sys=${wonMetric.systemCount}, sets=${wonMetric.totalSets}, bays=${wonMetric.totalBays}`)
+    }
+    if (wonMetric.totalWeightKg <= 0 || wonMetric.spTotalKg <= 0 || wonMetric.trolleyTotalKg <= 0 || wonMetric.powderTotal <= 0 || wonMetric.labourSubtotal <= 0) {
+      failures93.push(`Won steel/material metrics incomplete: totalWeight=${wonMetric.totalWeightKg}, sp=${wonMetric.spTotalKg}, trolley=${wonMetric.trolleyTotalKg}, powder=${wonMetric.powderTotal}, labour=${wonMetric.labourSubtotal}`)
+    }
+    if (wonMetric.c2cTotal !== wonMetric.c2cProfit + wonMetric.c2cLabour || wonMetric.c2cRatio <= 0) {
+      failures93.push(`Won C2C total/ratio invalid: profit=${wonMetric.c2cProfit}, labour=${wonMetric.c2cLabour}, total=${wonMetric.c2cTotal}, ratio=${wonMetric.c2cRatio}`)
+    }
+    if ((wonMetric.modelTotals.DFMU || 0) !== (2 * 2 + 1 * 1) || (wonMetric.modelTotals.SFMU || 0) !== 2 || (wonMetric.modelTotals.SFFU || 0) !== 2) {
+      failures93.push(`Won model unit aggregation mismatch: ${JSON.stringify(wonMetric.modelTotals)}`)
+    }
+
+    const aggWonOnly = aggregateOrderAnalytics([wonMetric], [wonMetric, lossMetric])
+    const aggAll = aggregateOrderAnalytics([wonMetric, lossMetric], [wonMetric, lossMetric])
+    if (aggWonOnly.wonCount !== 1 || aggWonOnly.lossCount !== 1 || aggWonOnly.winRatePct !== 50) {
+      failures93.push(`Win rate aggregation mismatch: won=${aggWonOnly.wonCount}, loss=${aggWonOnly.lossCount}, rate=${aggWonOnly.winRatePct}`)
+    }
+    if (aggWonOnly.totalTransport !== 12000 || aggAll.totalTransport !== 18000 || aggAll.totalAccommodation !== 7000) {
+      failures93.push(`Aggregate Transport/Acco mismatch: wonTrans=${aggWonOnly.totalTransport}, allTrans=${aggAll.totalTransport}, allAcco=${aggAll.totalAccommodation}`)
+    }
+    if (Math.abs(aggAll.totalSteelKg - (wonMetric.totalWeightKg + lossMetric.totalWeightKg)) > 0.1 || aggAll.totalSteelTons <= 0) {
+      failures93.push(`Aggregate Steel kg/MT mismatch: totalSteelKg=${aggAll.totalSteelKg}, MT=${aggAll.totalSteelTons}`)
+    }
+
+    const navSrc93 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
+    const wsSrc93 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const pageSrc93 = fs.readFileSync('src/components/pages/OrderProfitAnalyticsPage.tsx', 'utf8')
+    if (!navSrc93.includes("'order_analytics'") || !navSrc93.includes('Profit &amp; Steel Analytics')) {
+      failures93.push('Navigation.tsx missing Admin/Owner Profit & Steel Analytics item')
+    }
+    if (!wsSrc93.includes("tab === 'order_analytics' && isAdminOrOwner") || !wsSrc93.includes('<OrderProfitAnalyticsPage')) {
+      failures93.push('Workspace.tsx missing Admin/Owner OrderProfitAnalyticsPage route')
+    }
+    if (!pageSrc93.includes('Won Orders') || !pageSrc93.includes('Lost Orders') || !pageSrc93.includes('Total Transportation (Trans)') || !pageSrc93.includes('Total Accommodation (Acco)') || !pageSrc93.includes('Export Analysis (.xlsx)')) {
+      failures93.push('OrderProfitAnalyticsPage.tsx missing Won/Lost filters, Trans/Acco cards, or Excel export')
+    }
+
+    if (failures93.length === 0) {
+      logResult(93, 'Order Profit, Steel, Transport & Accommodation Analytics Page (Won/Lost)', 'PASSED',
+        `Verified Won (${inr(wonMetric.withGst)}, ${kg(wonMetric.totalWeightKg)}, C2C Profit ${inr(wonMetric.c2cProfit)}) & Lost (${inr(lossMetric.withGst)}) aggregation: combined Steel ${aggAll.totalSteelKg} kg (${aggAll.totalSteelTons} MT), Trans ₹${aggAll.totalTransport}, Acco ₹${aggAll.totalAccommodation}, Win Rate ${aggAll.winRatePct}%, and Admin-scoped Navigation/Workspace route.`)
+    } else {
+      logResult(93, 'Order Profit, Steel, Transport & Accommodation Analytics Page (Won/Lost)', 'FAILED', failures93.join(' | '))
+    }
+  } catch (e) {
+    logResult(93, 'Order Profit, Steel, Transport & Accommodation Analytics Page (Won/Lost)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

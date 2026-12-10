@@ -1,7 +1,7 @@
 import { Org } from '../lib/api'
 import { Icon } from './ui'
 
-export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics'
+export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics' | 'order_analytics'
 
 interface Props {
   currentTab: NavTab
@@ -154,6 +154,15 @@ export function Navigation({
           >
             <span className="nav-icon">{Icon.users}</span>
             <span className="nav-text">Staff Analytics</span>
+          </button>
+
+          <button
+            className={`nav-item ${currentTab === 'order_analytics' ? 'active' : ''}`}
+            onClick={() => onSelectTab('order_analytics')}
+            title="Analyze Won/Lost order profit, C2C profit, steel requirement, transport, and accommodation"
+          >
+            <span className="nav-icon">{Icon.dashboard}</span>
+            <span className="nav-text">Profit &amp; Steel Analytics</span>
           </button>
 
           <button
