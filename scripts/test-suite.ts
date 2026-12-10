@@ -6230,6 +6230,7 @@ async function runAllTests() {
     const failures95: string[] = []
     const {
       isWonOrderStatus,
+      getAllowedQuoteSelectStatuses,
       computeHeightSummary,
       normalizeOrderDetails,
       applyFloorTaskToggle,
@@ -6239,7 +6240,18 @@ async function runAllTests() {
     } = await import('../src/lib/orderWorkflow')
     const { resolveQuotationAmounts } = await import('../src/lib/format')
 
-    // 1. Won/Order status rollup & height formatting
+    // 1. Won/Order status rollup, step-by-step dropdowns & height formatting
+    const quotedOptsAdmin = getAllowedQuoteSelectStatuses('quoted', true).map((o) => o.value)
+    const quotedOptsStaff = getAllowedQuoteSelectStatuses('quoted', false).map((o) => o.value)
+    if (
+      quotedOptsAdmin.includes('manufacturing') ||
+      quotedOptsAdmin.includes('ready') ||
+      quotedOptsAdmin.includes('dispatched') ||
+      !quotedOptsAdmin.includes('pending_order') ||
+      quotedOptsStaff.includes('pending_order')
+    ) {
+      failures95.push(`Step-by-step quote options invalid: admin=${JSON.stringify(quotedOptsAdmin)}, staff=${JSON.stringify(quotedOptsStaff)}`)
+    }
     for (const st of ['won', 'approved', 'pending_order', 'manufacturing', 'ready', 'dispatched']) {
       if (!isWonOrderStatus(st)) failures95.push(`isWonOrderStatus(${st}) should be true`)
     }

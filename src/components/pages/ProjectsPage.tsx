@@ -2,8 +2,15 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { api, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib/api'
 import { deleteProject } from '../../lib/permissions'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
-import { getOrderStageColors, getOrderStageLabel, isWonOrderStatus, normalizeOrderDetails } from '../../lib/orderWorkflow'
+import {
+  getAllowedQuoteSelectStatuses,
+  getOrderStageColors,
+  getOrderStageLabel,
+  isWonOrderStatus,
+  OrderDetails,
+} from '../../lib/orderWorkflow'
 import { getSavedClients, isQuotationSharedWithUser } from '../../lib/clientDirectory'
+import { PendingOrderModal } from '../ui/PendingOrderModal'
 import { getReminderCreator, matchesDateRange } from '../../lib/userRecent'
 import {
   buildOfficialQtnNo,
@@ -525,6 +532,8 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
   // Sales Pipeline Kanban Board States & Data
   const [dragOverColumn, setDragOverColumn] = useState<string | null>(null)
   const [draggedProjectId, setDraggedProjectId] = useState<string | null>(null)
+  const [pendingOrderTarget, setPendingOrderTarget] = useState<Project | null>(null)
+  const [savingPendingOrder, setSavingPendingOrder] = useState(false)
 
   const PIPELINE_COLUMNS: { id: ProjectStatus; title: string; color: string; icon: string; bg: string; border: string }[] = [
     { id: 'draft', title: 'Draft / Preparation', color: '#475569', icon: '📝', bg: '#f8fafc', border: '#cbd5e1' },
@@ -582,24 +591,11 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
       toast('Only Owner or Admin can move a quotation into Orders.', 'err')
       return
     }
+    if (newStatus === 'pending_order' && isAdminOrOwner) {
+      setPendingOrderTarget(target)
+      return
+    }
     try {
-      let nextSummary = { ...(target.summary || {}) }
-      if (isWonOrderStatus(newStatus)) {
-        const orderDetails = normalizeOrderDetails(target)
-        const nowIso = new Date().toISOString()
-        if (newStatus === 'pending_order' && !orderDetails.pending_at) {
-          orderDetails.pending_at = nowIso
-        }
-        if (newStatus === 'manufacturing') {
-          if (!orderDetails.order_no) {
-            orderDetails.order_no = await api.orderAssignNextNumber(session.token, org.id)
-          }
-          if (!orderDetails.manufacturing_started_at) {
-            orderDetails.manufacturing_started_at = nowIso
-          }
-        }
-        nextSummary = { ...nextSummary, order_details: orderDetails }
-      }
       await api.projectUpdate(
         session.token,
         target.id,
@@ -608,7 +604,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
         target.inputs,
         target.formula_overrides,
         target.total,
-        nextSummary,
+        target.summary,
         `Quotation status moved to ${getOrderStageLabel(newStatus)}`
       )
       toast(`Quotation moved to ${getOrderStageLabel(newStatus)}`)
@@ -616,6 +612,40 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
       onProjectsChanged?.()
     } catch (e) {
       toast((e as Error).message, 'err')
+    }
+  }
+
+  const handleConfirmPendingOrderModal = async (
+    orderDetails: OrderDetails,
+    nextReminder?: { date: string; note: string; dismissed?: boolean } | null,
+  ) => {
+    if (!pendingOrderTarget) return
+    setSavingPendingOrder(true)
+    try {
+      const nextSummary = {
+        ...(pendingOrderTarget.summary || {}),
+        order_details: orderDetails,
+        ...(nextReminder !== undefined ? { reminder: nextReminder } : {}),
+      }
+      await api.projectUpdate(
+        session.token,
+        pendingOrderTarget.id,
+        pendingOrderTarget.name,
+        'pending_order',
+        pendingOrderTarget.inputs,
+        pendingOrderTarget.formula_overrides,
+        pendingOrderTarget.total,
+        nextSummary,
+        'Moved quotation to Pending Order',
+      )
+      toast(`${pendingOrderTarget.name} moved to Pending Order`)
+      setPendingOrderTarget(null)
+      loadProjects()
+      onProjectsChanged?.()
+    } catch (e) {
+      toast((e as Error).message, 'err')
+    } finally {
+      setSavingPendingOrder(false)
     }
   }
 
@@ -1732,7 +1762,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
                                   )}
                                 </div>
                                 <select
-                                  value={isWonOrderStatus(p.status) ? (isAdminOrOwner ? 'pending_order' : 'won') : col.id}
+                                  value={isWonOrderStatus(p.status) ? (isAdminOrOwner ? (p.status === 'won' || p.status === 'approved' ? 'pending_order' : p.status) : 'won') : col.id}
                                   onChange={(e) => handleUpdateProjectStatus(p.id, e.target.value as ProjectStatus)}
                                   onClick={(e) => e.stopPropagation()}
                                   className="pipeline-status-select"
@@ -1740,10 +1770,11 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
                                   disabled={!isAdminOrOwner && isWonOrderStatus(p.status)}
                                 >
                                   <option value="draft">📝 Draft</option>
-                                  <option value="quoted">📤 Quoted</option>
-                                  <option value="negotiating">🤝 Negotiating</option>
-                                  {isAdminOrOwner && <option value="pending_order">📦 Pending Order</option>}
-                                  <option value="loss">✕ Lost</option>
+                                  {getAllowedQuoteSelectStatuses(p.status, isAdminOrOwner).map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
                                 </select>
                               </div>
 
@@ -2327,6 +2358,15 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
           </div>
         </div>
       )}
+      <PendingOrderModal
+        open={Boolean(pendingOrderTarget)}
+        project={pendingOrderTarget}
+        org={org}
+        token={session.token}
+        saving={savingPendingOrder}
+        onCancel={() => setPendingOrderTarget(null)}
+        onConfirm={handleConfirmPendingOrderModal}
+      />
     </div>
   )
 }

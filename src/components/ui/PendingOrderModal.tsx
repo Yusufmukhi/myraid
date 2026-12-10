@@ -1,0 +1,310 @@
+import React, { useEffect, useState } from 'react'
+import { Member, Org, Project, api } from '../../lib/api'
+import { Workbook } from '../../lib/engine'
+import { inr, resolveQuotationAmounts } from '../../lib/format'
+import {
+  isSpecialDiscountProject,
+  normalizeOrderDetails,
+  OrderDetails,
+} from '../../lib/orderWorkflow'
+import { Spinner } from '../ui'
+
+const COLOR_PRESETS = [
+  'RAL 7032 STR (Pebble Grey)',
+  'RAL 7035 STR (Light Grey)',
+  'DA Grey STR',
+  'Off White STR',
+  'Siemens Grey',
+  'Blue & Grey',
+]
+
+interface Props {
+  open: boolean
+  project: Partial<Project> | null
+  org: Org
+  token: string
+  wb?: Workbook | null
+  saving?: boolean
+  onCancel: () => void
+  onConfirm: (orderDetails: OrderDetails, reminder?: { date: string; note: string; dismissed?: boolean } | null) => Promise<void> | void
+}
+
+export function PendingOrderModal({
+  open,
+  project,
+  org,
+  token,
+  wb,
+  saving = false,
+  onCancel,
+  onConfirm,
+}: Props) {
+  const [members, setMembers] = useState<Member[]>([])
+  const [draft, setDraft] = useState<OrderDetails>({})
+  const [remDate, setRemDate] = useState('')
+  const [remNote, setRemNote] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (!open || !project) return
+    const od = normalizeOrderDetails(project, wb)
+    if (!od.order_date) {
+      od.order_date = new Date().toISOString().slice(0, 10)
+    }
+    setDraft(od)
+    const rem = project.summary?.reminder
+    if (rem && !rem.dismissed && rem.date) {
+      const d = new Date(rem.date)
+      if (!isNaN(d.getTime())) {
+        const pad = (n: number) => String(n).padStart(2, '0')
+        setRemDate(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`)
+      } else {
+        setRemDate(String(rem.date).slice(0, 16))
+      }
+      setRemNote(rem.note || '')
+    } else {
+      setRemDate('')
+      setRemNote('')
+    }
+
+    let mounted = true
+    if (token && org?.id) {
+      api.orgMembers(token, org.id)
+        .then((list) => {
+          if (mounted && Array.isArray(list)) setMembers(list)
+        })
+        .catch(() => {})
+    }
+    return () => {
+      mounted = false
+    }
+  }, [open, project, org?.id, token, wb])
+
+  if (!open || !project) return null
+
+  const amounts = resolveQuotationAmounts({
+    total: project.total ?? null,
+    inputs: project.inputs,
+    summary: project.summary,
+  })
+  const isNoGst = isSpecialDiscountProject(project)
+  const qtnNo = project.summary?.client_info?.qtn_no || project.name || '—'
+  const clientName = project.summary?.client_info?.buyer_name || project.summary?.client_name || '—'
+
+  const peopleOptions = Array.from(
+    new Set([
+      ...members.map((m) => m.username).filter(Boolean),
+      ...(project.created_by ? [project.created_by] : []),
+      ...(draft.assigned_to ? [draft.assigned_to] : []),
+    ]),
+  ).sort()
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSubmitting(true)
+    try {
+      const nowIso = new Date().toISOString()
+      const finalDetails: OrderDetails = {
+        ...draft,
+        order_date: draft.order_date || nowIso.slice(0, 10),
+        pending_at: draft.pending_at || nowIso,
+        without_bill: isNoGst,
+      }
+      const nextRem = remDate
+        ? { date: new Date(remDate).toISOString(), note: remNote.trim() || 'Follow up on Pending Order', dismissed: false }
+        : (project.summary?.reminder || null)
+      await onConfirm(finalDetails, nextRem)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const busy = saving || submitting
+
+  return (
+    <div className="overlay" onMouseDown={() => !busy && onCancel()}>
+      <div
+        className="dialog"
+        role="dialog"
+        aria-label="Move to Pending Order"
+        onMouseDown={(e) => e.stopPropagation()}
+        style={{ maxWidth: 560, width: '94vw' }}
+      >
+        <div className="dialog-header" style={{ paddingBottom: 10 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16 }}>Move to Pending Order</h3>
+            <span className="tiny muted">Fill / verify order details for production tracking</span>
+          </div>
+          <button
+            type="button"
+            className="btn ghost sm"
+            disabled={busy}
+            onClick={onCancel}
+            aria-label="Close modal"
+          >
+            ✕
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit}>
+          <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {/* Compact Read-Only Quotation Summary */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                gap: 8,
+                padding: '10px 12px',
+                borderRadius: 6,
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                fontSize: 12,
+              }}
+            >
+              <div>
+                <div className="tiny muted">QTN No</div>
+                <strong style={{ color: '#0f172a', wordBreak: 'break-word' }}>{qtnNo}</strong>
+              </div>
+              <div>
+                <div className="tiny muted">Client Name</div>
+                <strong style={{ color: '#0f172a', wordBreak: 'break-word' }}>{clientName}</strong>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div className="tiny muted">{isNoGst ? 'Amount (Without Bill)' : 'Amount (Incl. GST)'}</div>
+                <strong className="font-mono" style={{ color: '#0f766e' }}>{inr(amounts.withGst)}</strong>
+              </div>
+            </div>
+
+            {/* Editable Fields */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <label className="tiny font-bold">
+                Date
+                <input
+                  type="date"
+                  className="input sm"
+                  value={draft.order_date || ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, order_date: e.target.value }))}
+                  required
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+
+              <label className="tiny font-bold">
+                Assigned Person
+                <select
+                  className="select-input compact"
+                  value={draft.assigned_to || ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, assigned_to: e.target.value }))}
+                  style={{ width: '100%', marginTop: 3 }}
+                >
+                  <option value="">Select Person...</option>
+                  {peopleOptions.map((u) => (
+                    <option key={u} value={u}>{u}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="tiny font-bold">
+                PI (Optional)
+                <input
+                  type="text"
+                  className="input sm"
+                  placeholder="Proforma Invoice No"
+                  value={draft.pi_no || ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, pi_no: e.target.value }))}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+
+              <label className="tiny font-bold">
+                PO (Optional)
+                <input
+                  type="text"
+                  className="input sm"
+                  placeholder="Purchase Order No"
+                  value={draft.po_no || ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, po_no: e.target.value }))}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+
+              <label className="tiny font-bold">
+                Height
+                <input
+                  type="text"
+                  className="input sm"
+                  value={draft.height_display || ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, height_display: e.target.value }))}
+                  placeholder="e.g. 2200mm or SYSTEM A: 2200mm / SYSTEM B: 2400mm"
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+
+              <label className="tiny font-bold">
+                Body Total
+                <input
+                  type="number"
+                  min={0}
+                  className="input sm font-mono"
+                  value={draft.body_total ?? 0}
+                  onChange={(e) => setDraft((d) => ({ ...d, body_total: Math.max(0, Number(e.target.value) || 0) }))}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+
+              <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
+                Color
+                <input
+                  type="text"
+                  list="pending-order-colors"
+                  className="input sm"
+                  placeholder="e.g. RAL 7032 STR (Pebble Grey)"
+                  value={draft.color || ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, color: e.target.value }))}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+                <datalist id="pending-order-colors">
+                  {COLOR_PRESETS.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+              </label>
+
+              <label className="tiny font-bold">
+                Reminder Date &amp; Time (Optional)
+                <input
+                  type="datetime-local"
+                  className="input sm"
+                  value={remDate}
+                  onChange={(e) => setRemDate(e.target.value)}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+
+              <label className="tiny font-bold">
+                Reminder Note
+                <input
+                  type="text"
+                  className="input sm"
+                  placeholder="Follow-up reminder note..."
+                  value={remNote}
+                  onChange={(e) => setRemNote(e.target.value)}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="dialog-footer" style={{ padding: '10px 18px' }}>
+            <button type="button" className="btn ghost sm" disabled={busy} onClick={onCancel}>
+              Cancel
+            </button>
+            <button type="submit" className="btn primary sm" disabled={busy}>
+              {busy ? <Spinner size={14} /> : null} Save Pending Order
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}

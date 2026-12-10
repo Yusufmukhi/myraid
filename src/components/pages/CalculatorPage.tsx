@@ -10,7 +10,14 @@ import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverride
 
 import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX, MultiSystemExcelEntry } from '../../lib/excelExport'
 import { cleanCopiedNumber, cleanCopiedText } from '../../lib/cleanText'
-import { getOrderStageLabel, isSpecialDiscountProject, isWonOrderStatus, normalizeOrderDetails } from '../../lib/orderWorkflow'
+import {
+  getAllowedQuoteSelectStatuses,
+  getOrderStageLabel,
+  isSpecialDiscountProject,
+  isWonOrderStatus,
+  normalizeOrderDetails,
+  OrderDetails,
+} from '../../lib/orderWorkflow'
 import { parseRevision, ValueChange } from '../../lib/revision'
 import { detectMultiSystemChanges } from '../../lib/auditDiff'
 
@@ -20,6 +27,7 @@ import { getSavedClients, mergeClientSharedWith } from '../../lib/clientDirector
 
 import { Icon, Spinner, useUI } from '../ui'
 import { QuotationActivityModal } from '../ui/QuotationActivityModal'
+import { PendingOrderModal } from '../ui/PendingOrderModal'
 import { UnsavedChangesBlockModal } from '../ui/UnsavedChangesBlockModal'
 
 import {
@@ -626,6 +634,7 @@ export function CalculatorPage({
   const [name, setName] = useState(project.name)
 
   const [status, setStatus] = useState<ProjectStatus>(project.status)
+  const [showPendingOrderModal, setShowPendingOrderModal] = useState(false)
 
   const [projectDescription, setProjectDescription] = useState<string>(project.summary?.description || (project as any).description || '')
   const [projectNotes, setProjectNotes] = useState<string>(project.summary?.notes || '')
@@ -2482,7 +2491,16 @@ export function CalculatorPage({
 
   // Save changes — calls server for authoritative calculation, then persists
 
-  const save = async (saveNote?: string): Promise<boolean> => {
+  const save = async (
+    saveNote?: string,
+    overrideState?: {
+      status?: ProjectStatus
+      orderDetails?: OrderDetails
+      reminder?: { date: string; note: string; dismissed?: boolean; created_by?: string; created_by_id?: string } | null
+    },
+  ): Promise<boolean> => {
+    const effectiveStatus = overrideState?.status ?? status
+    const effectiveReminder = overrideState?.reminder !== undefined ? overrideState.reminder : reminder
 
     const nm = name.trim()
 
@@ -2651,7 +2669,7 @@ export function CalculatorPage({
         project,
         {
           name: nm,
-          status,
+          status: effectiveStatus,
           quotationMode,
           profitPct,
           discountPct,
@@ -2660,7 +2678,7 @@ export function CalculatorPage({
           extraAmount,
           notes: projectNotes,
           description: projectDescription,
-          reminder,
+          reminder: effectiveReminder,
           total: serverTotal,
           inputs: serverCleanedOverrides,
           formulaOverrides: formulaOverrides,
@@ -2795,34 +2813,41 @@ export function CalculatorPage({
       }
 
       let syncedOrderDetails = project.summary?.order_details
-      if (isAdminOrOwner && isWonOrderStatus(status)) {
-        const draftOrderProj: Partial<Project> = {
-          ...project,
-          name: nm,
-          status,
-          inputs: primaryInputs,
-          summary: {
-            ...(project.summary || {}),
-            systems: effectiveSystems,
-            total_combined_bodies: quotationMode === 'unit_wise' ? (serverSummary.bodies || 36) * activeSysQty : serverTotalBodies,
-            special_discount: specialDiscount,
-            no_gst: specialDiscount,
+      if (isAdminOrOwner && (isWonOrderStatus(effectiveStatus) || overrideState?.orderDetails)) {
+        if (overrideState?.orderDetails) {
+          syncedOrderDetails = {
+            ...overrideState.orderDetails,
             without_bill: specialDiscount,
-          },
-        }
-        const od = normalizeOrderDetails(draftOrderProj, wb)
-        const nowIso = new Date().toISOString()
-        if (status === 'pending_order' && !od.pending_at) od.pending_at = nowIso
-        if (status === 'manufacturing') {
-          if (!od.order_no) {
-            try {
-              od.order_no = await api.orderAssignNextNumber(session.token, org.id)
-            } catch {}
           }
-          if (!od.manufacturing_started_at) od.manufacturing_started_at = nowIso
+        } else {
+          const draftOrderProj: Partial<Project> = {
+            ...project,
+            name: nm,
+            status: effectiveStatus,
+            inputs: primaryInputs,
+            summary: {
+              ...(project.summary || {}),
+              systems: effectiveSystems,
+              total_combined_bodies: quotationMode === 'unit_wise' ? (serverSummary.bodies || 36) * activeSysQty : serverTotalBodies,
+              special_discount: specialDiscount,
+              no_gst: specialDiscount,
+              without_bill: specialDiscount,
+            },
+          }
+          const od = normalizeOrderDetails(draftOrderProj, wb)
+          const nowIso = new Date().toISOString()
+          if (effectiveStatus === 'pending_order' && !od.pending_at) od.pending_at = nowIso
+          if (effectiveStatus === 'manufacturing') {
+            if (!od.order_no) {
+              try {
+                od.order_no = await api.orderAssignNextNumber(session.token, org.id)
+              } catch {}
+            }
+            if (!od.manufacturing_started_at) od.manufacturing_started_at = nowIso
+          }
+          od.without_bill = specialDiscount
+          syncedOrderDetails = od
         }
-        od.without_bill = specialDiscount
-        syncedOrderDetails = od
       }
 
       const updatedSummary = {
@@ -2856,7 +2881,7 @@ export function CalculatorPage({
 
         notes: projectNotes,
         description: projectDescription,
-        reminder,
+        reminder: effectiveReminder,
 
         profit_pct: profitPct,
 
@@ -2885,7 +2910,7 @@ export function CalculatorPage({
 
         nm,
 
-        status,
+        effectiveStatus,
 
         primaryInputs,
 
@@ -2904,7 +2929,7 @@ export function CalculatorPage({
       setBaseline(
         computeProjectSnapshot(
           nm,
-          status,
+          effectiveStatus,
           quotationMode,
           effectiveSystems,
           activeSystemIdx,
@@ -2922,7 +2947,7 @@ export function CalculatorPage({
 
         name: nm,
 
-        status,
+        status: effectiveStatus,
 
         inputs: (effectiveSystems[0]?.overrides || serverCleanedOverrides),
 
@@ -4751,23 +4776,22 @@ export function CalculatorPage({
                           ? (isAdminOrOwner ? 'pending_order' : 'won')
                           : status
                   }
-                  onChange={(e) => setStatus(e.target.value as ProjectStatus)}
+                  onChange={(e) => {
+                    const next = e.target.value as ProjectStatus
+                    if (next === 'pending_order' && isAdminOrOwner && status !== 'pending_order') {
+                      setShowPendingOrderModal(true)
+                      return
+                    }
+                    setStatus(next)
+                  }}
                   disabled={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked)}
                   title={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked) ? 'Status is locked for staff once shared or won/approved' : `Status: ${getOrderStageLabel(status)}`}
                 >
-                  <option value="quoted">Quoted</option>
-                  <option value="negotiating">Negotiating</option>
-                  {isAdminOrOwner ? (
-                    <>
-                      <option value="pending_order">Pending Order</option>
-                      <option value="manufacturing">Manufacturing</option>
-                      <option value="ready">Ready</option>
-                      <option value="dispatched">Dispatched</option>
-                    </>
-                  ) : (
-                    isWonOrderStatus(status) && <option value="won">Won / Order</option>
-                  )}
-                  <option value="loss">Loss</option>
+                  {getAllowedQuoteSelectStatuses(status, isAdminOrOwner).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
 
                 {isAdminOrOwner ? (
@@ -8396,6 +8420,53 @@ export function CalculatorPage({
         onClose={() => setUnsavedDownloadAction(null)}
         onSave={async () => save()}
         saveButtonText="Save Changes Now"
+      />
+
+      {/* Pending Order Entry Form Popup (triggered step-by-step when selecting Pending Order) */}
+      <PendingOrderModal
+        open={showPendingOrderModal}
+        project={
+          showPendingOrderModal
+            ? {
+                ...project,
+                name,
+                status,
+                total: allSystemsTotals.sales || project.total,
+                inputs: cleanOverrides(wb, overrides),
+                summary: {
+                  ...(project.summary || {}),
+                  systems: getEffectiveSystems(overrides, formulaOverrides),
+                  total_combined_bodies: quotationMode === 'unit_wise' ? (summary.bodies || 36) * Math.max(1, activeSysQty) : totalCombinedBodies,
+                  special_discount: specialDiscount,
+                  no_gst: specialDiscount,
+                  without_bill: specialDiscount,
+                  reminder,
+                },
+              }
+            : null
+        }
+        org={org}
+        token={session.token}
+        wb={wb}
+        saving={saving}
+        onCancel={() => setShowPendingOrderModal(false)}
+        onConfirm={async (orderDetails, nextRem) => {
+          const remPayload = nextRem
+            ? {
+                ...nextRem,
+                created_by: session.username,
+                created_by_id: session.user_id,
+              }
+            : reminder
+          setStatus('pending_order')
+          if (remPayload) setReminder(remPayload)
+          setShowPendingOrderModal(false)
+          await save('Moved quotation to Pending Order', {
+            status: 'pending_order',
+            orderDetails,
+            reminder: remPayload,
+          })
+        }}
       />
 
       {/* Official 2-Page Quotation Document — ALWAYS renders ONLY last saved quotation data */}

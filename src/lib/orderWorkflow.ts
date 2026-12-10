@@ -392,3 +392,36 @@ export function validateDispatchOrder(
   }
   return { valid: true, withoutBill }
 }
+
+/**
+ * Returns valid step-by-step status dropdown options for a quotation.
+ * Quoted / Negotiating -> Pending Order -> (Manufacturing -> Ready -> Dispatched in Order Pipeline).
+ */
+export function getAllowedQuoteSelectStatuses(
+  currentStatus?: string | null,
+  isAdminOrOwner = false,
+): Array<{ value: string; label: string }> {
+  const st = String(currentStatus || 'quoted').toLowerCase()
+  if (!isAdminOrOwner) {
+    if (isWonOrderStatus(st)) {
+      return [{ value: st === 'approved' ? 'approved' : 'won', label: getOrderStageLabel(st) }]
+    }
+    return [
+      { value: 'quoted', label: 'Quoted' },
+      { value: 'negotiating', label: 'Negotiating' },
+      { value: 'loss', label: 'Loss' },
+    ]
+  }
+  if (st === 'manufacturing' || st === 'ready' || st === 'dispatched') {
+    return [
+      { value: st, label: getOrderStageLabel(st) },
+      { value: 'loss', label: 'Loss' },
+    ]
+  }
+  return [
+    { value: 'quoted', label: 'Quoted' },
+    { value: 'negotiating', label: 'Negotiating' },
+    { value: 'pending_order', label: 'Pending Order' },
+    { value: 'loss', label: 'Loss' },
+  ]
+}

@@ -17,14 +17,13 @@ import {
   computeHeightSummary,
   computeOrderBodyTotal,
   getFloorTaskProgress,
-  getOrderStageColors,
-  getOrderStageLabel,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
   validateDispatchOrder,
 } from '../../lib/orderWorkflow'
 import { Spinner, useUI } from '../ui'
+import { PendingOrderModal } from '../ui/PendingOrderModal'
 
 interface Props {
   session: Session
@@ -80,9 +79,13 @@ export function OrderPipelinePage({
 
   const [showMoveQuoteModal, setShowMoveQuoteModal] = useState(false)
   const [quoteSearch, setQuoteSearch] = useState('')
+  const [pendingPopupProject, setPendingPopupProject] = useState<Project | null>(null)
 
   // Quick Add Vendor (Fitter / Transporter)
-  const [quickVendorModal, setQuickVendorModal] = useState<{ kind: OrderVendorKind } | null>(null)
+  const [quickVendorModal, setQuickVendorModal] = useState<{
+    kind: OrderVendorKind
+    targetProjectId?: string
+  } | null>(null)
   const [vendorNameInput, setVendorNameInput] = useState('')
   const [vendorPhoneInput, setVendorPhoneInput] = useState('')
   const [vendorTabName, setVendorTabName] = useState('')
@@ -115,14 +118,8 @@ export function OrderPipelinePage({
     loadAll()
   }, [loadAll])
 
-  const fitters = useMemo(
-    () => vendors.filter((v) => v.kind === 'fitter'),
-    [vendors],
-  )
-  const transporters = useMemo(
-    () => vendors.filter((v) => v.kind === 'transporter'),
-    [vendors],
-  )
+  const fitters = useMemo(() => vendors.filter((v) => v.kind === 'fitter'), [vendors])
+  const transporters = useMemo(() => vendors.filter((v) => v.kind === 'transporter'), [vendors])
 
   const assignablePeople = useMemo(() => {
     const names = new Set<string>()
@@ -138,17 +135,11 @@ export function OrderPipelinePage({
     return Array.from(names).sort()
   }, [members, projects])
 
-  const resolveClientName = (p: Project): string => {
-    return (
-      p.summary?.client_info?.buyer_name ||
-      p.summary?.client_name ||
-      '—'
-    )
-  }
+  const resolveClientName = (p: Project): string =>
+    p.summary?.client_info?.buyer_name || p.summary?.client_name || '—'
 
-  const resolveQtnNo = (p: Project): string => {
-    return p.summary?.client_info?.qtn_no || p.name || '—'
-  }
+  const resolveQtnNo = (p: Project): string =>
+    p.summary?.client_info?.qtn_no || p.name || '—'
 
   const getEnrichedOrder = useCallback(
     (p: Project) => {
@@ -180,8 +171,10 @@ export function OrderPipelinePage({
         const st = String(p.status || '').toLowerCase()
         if (st !== 'pending_order' && st !== 'won' && st !== 'approved') return false
         if (!q) return true
-        const hay = `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${p.summary?.order_details?.pi_no || ''} ${p.summary?.order_details?.po_no || ''} ${p.summary?.order_details?.color || ''}`.toLowerCase()
-        return hay.includes(q)
+        const od = p.summary?.order_details || {}
+        return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''}`
+          .toLowerCase()
+          .includes(q)
       })
       .map(getEnrichedOrder)
   }, [projects, search, getEnrichedOrder])
@@ -195,8 +188,9 @@ export function OrderPipelinePage({
         if (st !== 'manufacturing' && st !== 'ready') return false
         if (!q) return true
         const od = p.summary?.order_details || {}
-        const hay = `${od.order_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''}`.toLowerCase()
-        return hay.includes(q)
+        return `${od.order_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''}`
+          .toLowerCase()
+          .includes(q)
       })
       .map(getEnrichedOrder)
   }, [projects, search, getEnrichedOrder])
@@ -206,12 +200,12 @@ export function OrderPipelinePage({
     return projects
       .filter((p) => {
         if (p.is_archived) return false
-        const st = String(p.status || '').toLowerCase()
-        if (st !== 'dispatched') return false
+        if (String(p.status || '').toLowerCase() !== 'dispatched') return false
         if (!q) return true
         const od = p.summary?.order_details || {}
-        const hay = `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.fitter_name || ''} ${od.transporter_name || ''}`.toLowerCase()
-        return hay.includes(q)
+        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.fitter_name || ''} ${od.transporter_name || ''}`
+          .toLowerCase()
+          .includes(q)
       })
       .map(getEnrichedOrder)
   }, [projects, search, getEnrichedOrder])
@@ -293,18 +287,20 @@ export function OrderPipelinePage({
     }
   }
 
-  const handleMoveToPendingOrder = async (proj: Project) => {
-    const details = normalizeOrderDetails(proj, wb)
-    if (!details.pending_at) details.pending_at = new Date().toISOString()
-    if (!details.order_date) details.order_date = new Date().toISOString().slice(0, 10)
+  const handleConfirmMoveToPendingOrder = async (
+    details: OrderDetails,
+    nextRem?: { date: string; note: string; dismissed?: boolean } | null,
+  ) => {
+    if (!pendingPopupProject) return
     await persistOrderProject(
-      proj,
+      pendingPopupProject,
       'pending_order',
       details,
-      `Moved quotation to Pending Order`,
+      'Moved quotation to Pending Order',
+      nextRem !== undefined ? { reminder: nextRem } : undefined,
     )
-    toast(`${proj.name} moved to Pending Orders`)
-    setShowMoveQuoteModal(false)
+    toast(`${pendingPopupProject.name} moved to Pending Orders`)
+    setPendingPopupProject(null)
   }
 
   const handleStartManufacturing = async (proj: Project) => {
@@ -481,13 +477,25 @@ export function OrderPipelinePage({
         clean,
         vendorPhoneInput.trim(),
       )
-      setVendors((prev) => [
-        ...prev.filter((v) => v.id !== created.id),
-        created,
-      ])
+      setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
       if (dispatchProjectId) {
         if (quickVendorModal.kind === 'fitter') setDispatchFitterId(created.id)
         else setDispatchTransporterId(created.id)
+      } else if (quickVendorModal.targetProjectId) {
+        const targetProj = projects.find((p) => p.id === quickVendorModal.targetProjectId)
+        if (targetProj) {
+          const od = normalizeOrderDetails(targetProj, wb)
+          const updated =
+            quickVendorModal.kind === 'fitter'
+              ? { ...od, fitter_id: created.id, fitter_name: created.name }
+              : { ...od, transporter_id: created.id, transporter_name: created.name }
+          await persistOrderProject(
+            targetProj,
+            targetProj.status,
+            updated,
+            `Assigned ${quickVendorModal.kind}: ${created.name}`,
+          )
+        }
       }
       setQuickVendorModal(null)
       setVendorNameInput('')
@@ -510,10 +518,7 @@ export function OrderPipelinePage({
         clean,
         vendorTabPhone.trim(),
       )
-      setVendors((prev) => [
-        ...prev.filter((v) => v.id !== created.id),
-        created,
-      ])
+      setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
       setVendorTabName('')
       setVendorTabPhone('')
       toast(`Saved ${created.name}`)
@@ -534,12 +539,11 @@ export function OrderPipelinePage({
 
   if (!isAdminOrOwner) {
     return (
-      <div className="page-container" style={{ padding: '36px 24px', maxWidth: 720, margin: '0 auto' }}>
-        <div className="card" style={{ padding: 32, textAlign: 'center', border: '1px solid #e2e8f0' }}>
-          <div style={{ fontSize: 34, marginBottom: 10 }}>🔒</div>
-          <h2 style={{ margin: '0 0 8px', fontSize: 20 }}>Owner &amp; Admin Only</h2>
-          <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>
-            Pending Orders, Manufacturing Floor Checklists, Ready status, Dispatches, and Fitter/Transporter records are restricted to Organisation Owners and Administrators.
+      <div className="page-container" style={{ padding: '28px 20px', maxWidth: 680, margin: '0 auto' }}>
+        <div className="card" style={{ padding: 28, textAlign: 'center', border: '1px solid #e2e8f0' }}>
+          <h2 style={{ margin: '0 0 6px', fontSize: 18 }}>Owner &amp; Admin Only</h2>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Order Pipeline, Manufacturing checklists, Dispatches, and Fitter/Transporter records are restricted to Organisation Owners and Administrators.
           </p>
         </div>
       </div>
@@ -548,146 +552,190 @@ export function OrderPipelinePage({
 
   if (loading) {
     return (
-      <div className="page-loading" style={{ minHeight: 400, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <Spinner size={32} />
+      <div className="page-loading" style={{ minHeight: 360, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <Spinner size={28} />
       </div>
     )
   }
 
-  const activeTaskProject = taskModalProjectId
-    ? projects.find((p) => p.id === taskModalProjectId)
-    : null
+  const activeTaskProject = taskModalProjectId ? projects.find((p) => p.id === taskModalProjectId) : null
   const activeTaskEnriched = activeTaskProject ? getEnrichedOrder(activeTaskProject) : null
-  const dispatchTargetProject = dispatchProjectId
-    ? projects.find((p) => p.id === dispatchProjectId)
-    : null
-  const dispatchTargetEnriched = dispatchTargetProject
-    ? getEnrichedOrder(dispatchTargetProject)
-    : null
+  const dispatchTargetProject = dispatchProjectId ? projects.find((p) => p.id === dispatchProjectId) : null
+  const dispatchTargetEnriched = dispatchTargetProject ? getEnrichedOrder(dispatchTargetProject) : null
 
   return (
-    <div className="page-container" style={{ padding: '20px 24px', maxWidth: 1440, margin: '0 auto' }}>
-      {/* Page Header */}
-      <div className="row between" style={{ flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
+    <div style={{ padding: '16px 20px', maxWidth: '100%', boxSizing: 'border-box' }}>
+      {/* Minimal Header */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 10,
+          marginBottom: 14,
+        }}
+      >
         <div>
-          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, color: '#0f172a' }}>
-            Orders &amp; Manufacturing Pipeline
+          <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700, color: '#0f172a' }}>
+            Order Pipeline
           </h1>
-          <p className="tiny muted" style={{ margin: '3px 0 0', fontSize: 12.5 }}>
-            Track won quotations from Pending Order through Manufacturing Floor Tasks, Ready status, and Dispatch.
-          </p>
+          <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
+            Pending Order → Manufacturing → Ready → Dispatched
+          </div>
         </div>
-        <div className="row gap" style={{ flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <input
             type="search"
             className="input sm"
-            placeholder="Search order no, QTN, client, PI/PO..."
+            placeholder="Search order, QTN, client, PI/PO..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ width: 250 }}
+            style={{ width: 220, fontSize: 12 }}
           />
           <button
             type="button"
             className="btn primary sm"
             onClick={() => setShowMoveQuoteModal(true)}
+            style={{ fontSize: 12 }}
           >
             + Move Quote to Pending Order
           </button>
         </div>
       </div>
 
-      {/* KPI Strip */}
+      {/* Compact Minimal Summary Row */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-          gap: 12,
-          marginBottom: 18,
+          gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+          gap: 10,
+          marginBottom: 14,
         }}
       >
-        <div className="card" style={{ padding: '14px 16px', borderLeft: '4px solid #f59e0b' }}>
-          <div className="tiny muted font-bold">PENDING ORDERS</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', marginTop: 4 }}>
-            {kpiStats.pendingCount}
-          </div>
-          <div className="tiny font-mono" style={{ color: '#b45309', fontWeight: 700 }}>
-            {inr(kpiStats.pendingVal)}
-          </div>
-        </div>
-        <div className="card" style={{ padding: '14px 16px', borderLeft: '4px solid #2563eb' }}>
-          <div className="tiny muted font-bold">MANUFACTURING</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', marginTop: 4 }}>
-            {kpiStats.mfgCount}
-          </div>
-          <div className="tiny font-mono" style={{ color: '#1d4ed8', fontWeight: 700 }}>
-            {inr(kpiStats.mfgVal)}
-          </div>
-        </div>
-        <div className="card" style={{ padding: '14px 16px', borderLeft: '4px solid #16a34a' }}>
-          <div className="tiny muted font-bold">READY TO DISPATCH</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', marginTop: 4 }}>
-            {kpiStats.readyCount}
-          </div>
-          <div className="tiny font-mono" style={{ color: '#15803d', fontWeight: 700 }}>
-            {inr(kpiStats.readyVal)}
-          </div>
-        </div>
-        <div className="card" style={{ padding: '14px 16px', borderLeft: '4px solid #7c3aed' }}>
-          <div className="tiny muted font-bold">DISPATCHED</div>
-          <div style={{ fontSize: 22, fontWeight: 800, color: '#0f172a', marginTop: 4 }}>
-            {kpiStats.dispatchedCount}
-          </div>
-          <div className="tiny font-mono" style={{ color: '#6b21a8', fontWeight: 700 }}>
-            {inr(kpiStats.dispatchedVal)}
-          </div>
-        </div>
-      </div>
-
-      {/* Stage Subtabs */}
-      <div className="row gap" style={{ marginBottom: 16, flexWrap: 'wrap' }}>
-        {(
-          [
-            { id: 'pending', label: `Pending Orders (${pendingOrders.length})` },
-            { id: 'manufacturing', label: `Manufacturing & Ready (${manufacturingOrders.length})` },
-            { id: 'dispatched', label: `Dispatched (${dispatchedOrders.length})` },
-            { id: 'vendors', label: `Fitters & Transporters (${vendors.length})` },
-          ] as Array<{ id: OrderSubTab; label: string }>
-        ).map((t) => (
+        {[
+          { tab: 'pending' as OrderSubTab, label: 'Pending Orders', count: kpiStats.pendingCount, val: kpiStats.pendingVal },
+          { tab: 'manufacturing' as OrderSubTab, label: 'Manufacturing', count: kpiStats.mfgCount, val: kpiStats.mfgVal },
+          { tab: 'manufacturing' as OrderSubTab, label: 'Ready to Dispatch', count: kpiStats.readyCount, val: kpiStats.readyVal },
+          { tab: 'dispatched' as OrderSubTab, label: 'Dispatched', count: kpiStats.dispatchedCount, val: kpiStats.dispatchedVal },
+        ].map((kpi) => (
           <button
-            key={t.id}
+            key={kpi.label}
             type="button"
-            className={`btn sm ${subTab === t.id ? 'primary' : 'ghost'}`}
-            onClick={() => setSubTab(t.id)}
+            onClick={() => setSubTab(kpi.tab)}
+            style={{
+              textAlign: 'left',
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
+              borderRadius: 8,
+              padding: '10px 12px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
           >
-            {t.label}
+            <div>
+              <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>{kpi.label}</div>
+              <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', fontFamily: 'monospace', marginTop: 2 }}>
+                {inr(kpi.val)}
+              </div>
+            </div>
+            <span
+              style={{
+                fontSize: 16,
+                fontWeight: 700,
+                color: '#0f172a',
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                borderRadius: 6,
+                padding: '3px 9px',
+              }}
+            >
+              {kpi.count}
+            </span>
           </button>
         ))}
       </div>
 
-      {/* 1. PENDING ORDERS TABLE */}
+      {/* Minimal Underline Tabs */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          borderBottom: '1px solid #e2e8f0',
+          marginBottom: 12,
+          flexWrap: 'wrap',
+        }}
+      >
+        {(
+          [
+            { id: 'pending', label: 'Pending Orders', count: pendingOrders.length },
+            { id: 'manufacturing', label: 'Manufacturing & Ready', count: manufacturingOrders.length },
+            { id: 'dispatched', label: 'Dispatched', count: dispatchedOrders.length },
+            { id: 'vendors', label: 'Fitters & Transporters', count: vendors.length },
+          ] as Array<{ id: OrderSubTab; label: string; count: number }>
+        ).map((t) => {
+          const active = subTab === t.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSubTab(t.id)}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                borderBottom: active ? '2px solid #0f172a' : '2px solid transparent',
+                padding: '7px 12px',
+                cursor: 'pointer',
+                fontSize: 12.5,
+                fontWeight: active ? 700 : 500,
+                color: active ? '#0f172a' : '#64748b',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <span>{t.label}</span>
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: '0 6px',
+                  borderRadius: 999,
+                  background: active ? '#0f172a' : '#f1f5f9',
+                  color: active ? '#ffffff' : '#475569',
+                  fontWeight: 600,
+                }}
+              >
+                {t.count}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+
+      {/* 1. PENDING ORDERS — FIT-VIEW MINIMAL TABLE */}
       {subTab === 'pending' && (
-        <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
-          <table className="tbl" style={{ minWidth: 1180 }}>
+        <div className="card" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
+          <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
             <thead>
-              <tr>
-                <th>Date</th>
-                <th>PI / PO</th>
-                <th>QTN No</th>
-                <th className="r">Amount</th>
-                <th>Client Name</th>
-                <th>Height</th>
-                <th className="r">Body Total</th>
-                <th>Color</th>
-                <th>Reminder</th>
-                <th>Assigned Person</th>
-                <th className="r">Actions</th>
+              <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>QTN &amp; Date</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Spec</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>PI / PO</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Color</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Assigned / Reminder</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Amount</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {pendingOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={11} style={{ textAlign: 'center', padding: 36, color: '#64748b' }}>
-                    No pending orders found. Mark a quotation as Pending Order or click &ldquo;+ Move Quote to Pending Order&rdquo;.
+                  <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
+                    No pending orders. Switch a quotation to Pending Order or click &ldquo;+ Move Quote to Pending Order&rdquo;.
                   </td>
                 </tr>
               ) : (
@@ -696,67 +744,54 @@ export function OrderPipelinePage({
                   const rem = p.summary?.reminder
                   const hasRem = Boolean(rem && !rem.dismissed && rem.date)
                   return (
-                    <tr key={p.id}>
-                      <td className="font-mono" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                        {details.order_date || '—'}
-                      </td>
-                      <td style={{ fontSize: 12 }}>
-                        <div><strong>PI:</strong> {details.pi_no || <span className="muted">—</span>}</div>
-                        <div><strong>PO:</strong> {details.po_no || <span className="muted">—</span>}</div>
-                      </td>
-                      <td>
+                    <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         <button
                           type="button"
                           className="proj-title-btn"
                           onClick={() => onOpenProject(p.id)}
-                          style={{ fontWeight: 700, textAlign: 'left' }}
+                          style={{ fontWeight: 700, fontSize: 12.5, textAlign: 'left', color: '#0f172a', padding: 0 }}
                         >
                           {qtnNo}
                         </button>
-                        <div className="tiny muted">{p.name}</div>
+                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>{details.order_date || '—'}</div>
                       </td>
-                      <td className="r font-mono" style={{ whiteSpace: 'nowrap' }}>
-                        <strong>{inr(amounts.withGst)}</strong>
-                        <div>
-                          <span
-                            className="chip sm"
-                            style={{
-                              fontSize: 9.5,
-                              background: isNoGst ? '#fef3c7' : '#f1f5f9',
-                              color: isNoGst ? '#92400e' : '#475569',
-                              borderColor: isNoGst ? '#fcd34d' : '#cbd5e1',
-                            }}
-                          >
-                            {isNoGst ? 'Without Bill · No GST' : 'Incl. 18% GST'}
-                          </span>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
+                        <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
+                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
+                          Ht: {heightStr} · Body: <strong style={{ color: '#334155' }}>{bodyTotal || '—'}</strong>
                         </div>
                       </td>
-                      <td style={{ fontWeight: 600 }}>{clientName}</td>
-                      <td style={{ fontSize: 12, maxWidth: 220 }}>{heightStr}</td>
-                      <td className="r font-mono font-bold">{bodyTotal || '—'}</td>
-                      <td style={{ fontSize: 12 }}>{details.color || <span className="muted">Not set</span>}</td>
-                      <td style={{ fontSize: 11.5 }}>
-                        {hasRem ? (
-                          <span className="chip warning sm">
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
+                        <div><span style={{ color: '#64748b' }}>PI:</span> {details.pi_no || '—'}</div>
+                        <div><span style={{ color: '#64748b' }}>PO:</span> {details.po_no || '—'}</div>
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5, color: '#334155' }}>
+                        {details.color || <span style={{ color: '#94a3b8' }}>—</span>}
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
+                        <div style={{ color: '#334155' }}>{details.assigned_to || '—'}</div>
+                        {hasRem && (
+                          <div style={{ fontSize: 10.5, color: '#b45309', marginTop: 1 }}>
                             🔔 {new Date(rem.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
-                          </span>
-                        ) : (
-                          <span className="muted">—</span>
+                          </div>
                         )}
                       </td>
-                      <td style={{ fontSize: 12 }}>{details.assigned_to || '—'}</td>
-                      <td className="r" style={{ whiteSpace: 'nowrap' }}>
-                        <div className="row gap" style={{ justifyContent: 'flex-end' }}>
-                          <button
-                            type="button"
-                            className="btn ghost sm"
-                            onClick={() => openEditModal(p)}
-                          >
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>{inr(amounts.withGst)}</div>
+                        <div style={{ fontSize: 10, color: isNoGst ? '#b45309' : '#64748b', fontWeight: isNoGst ? 700 : 500 }}>
+                          {isNoGst ? 'Without Bill · No GST' : 'Incl. GST'}
+                        </div>
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                          <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
                             Edit
                           </button>
                           <button
                             type="button"
                             className="btn primary sm"
+                            style={{ padding: '4px 9px', fontSize: 11.5 }}
                             disabled={savingId === p.id}
                             onClick={() => handleStartManufacturing(p)}
                           >
@@ -773,140 +808,148 @@ export function OrderPipelinePage({
         </div>
       )}
 
-      {/* 2. MANUFACTURING & READY TABLE */}
+      {/* 2. MANUFACTURING & READY — FIT-VIEW MINIMAL TABLE */}
       {subTab === 'manufacturing' && (
-        <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
-          <table className="tbl" style={{ minWidth: 1360 }}>
+        <div className="card" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
+          <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
             <thead>
-              <tr>
-                <th>Order No</th>
-                <th>Status (Tasks)</th>
-                <th>PI / PO</th>
-                <th>QTN No</th>
-                <th className="r">Amount</th>
-                <th>Bill No</th>
-                <th>Client</th>
-                <th>Height / Body / Color</th>
-                <th>Special Notes</th>
-                <th>Assigned</th>
-                <th>Fitter</th>
-                <th>Transportation</th>
-                <th className="r">Actions</th>
+              <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Order &amp; QTN</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Tasks / Status</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Specs</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>PI / PO / Bill</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Fitter &amp; Transport</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Amount / Staff</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {manufacturingOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={13} style={{ textAlign: 'center', padding: 36, color: '#64748b' }}>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
                     No orders currently in Manufacturing or Ready stage.
                   </td>
                 </tr>
               ) : (
                 manufacturingOrders.map((row) => {
                   const { project: p, details, amounts, isNoGst, heightStr, bodyTotal, clientName, qtnNo, progress } = row
-                  const sc = getOrderStageColors(p.status)
-                  const stageLabel = getOrderStageLabel(p.status)
+                  const isReady = p.status === 'ready'
                   return (
-                    <tr key={p.id}>
-                      <td className="font-mono font-bold" style={{ whiteSpace: 'nowrap', color: '#0f172a' }}>
-                        {details.order_no || 'ORD-PENDING'}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          onClick={() => setTaskModalProjectId(p.id)}
-                          title="Click to update Manufacturing Floor Tasks"
-                          style={{
-                            cursor: 'pointer',
-                            border: `1px solid ${sc.border}`,
-                            background: sc.bg,
-                            color: sc.color,
-                            borderRadius: 999,
-                            padding: '4px 10px',
-                            fontSize: 11.5,
-                            fontWeight: 700,
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {p.status === 'ready' ? `✅ Ready (${progress.completed}/${progress.total})` : `🏭 ${stageLabel} (${progress.completed}/${progress.total})`}
-                        </button>
-                      </td>
-                      <td style={{ fontSize: 12 }}>
-                        <div><strong>PI:</strong> {details.pi_no || '—'}</div>
-                        <div><strong>PO:</strong> {details.po_no || '—'}</div>
-                      </td>
-                      <td>
+                    <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                        <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a', fontSize: 12.5 }}>
+                          {details.order_no || 'ORD-PENDING'}
+                        </div>
                         <button
                           type="button"
                           className="proj-title-btn"
                           onClick={() => onOpenProject(p.id)}
-                          style={{ fontWeight: 700, textAlign: 'left' }}
+                          style={{ fontSize: 11, color: '#475569', padding: 0, textAlign: 'left' }}
                         >
                           {qtnNo}
                         </button>
                       </td>
-                      <td className="r font-mono" style={{ whiteSpace: 'nowrap' }}>
-                        <strong>{inr(amounts.withGst)}</strong>
-                        {isNoGst && (
-                          <div className="tiny" style={{ color: '#b45309', fontWeight: 700 }}>
-                            Without Bill
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                        <button
+                          type="button"
+                          onClick={() => setTaskModalProjectId(p.id)}
+                          title="Click to update Floor Tasks"
+                          style={{
+                            cursor: 'pointer',
+                            border: `1px solid ${isReady ? '#86efac' : '#cbd5e1'}`,
+                            background: isReady ? '#f0fdf4' : '#f8fafc',
+                            color: isReady ? '#166534' : '#334155',
+                            borderRadius: 999,
+                            padding: '3px 9px',
+                            fontSize: 11,
+                            fontWeight: 700,
+                          }}
+                        >
+                          {isReady ? `✓ Ready (${progress.completed}/${progress.total})` : `${progress.completed}/${progress.total} Tasks`}
+                        </button>
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
+                        <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
+                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
+                          Ht: {heightStr} · Body: {bodyTotal || '—'} {details.color ? `· ${details.color}` : ''}
+                        </div>
+                        {details.special_notes && (
+                          <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+                            Note: {details.special_notes}
                           </div>
                         )}
                       </td>
-                      <td className="font-mono" style={{ fontSize: 12 }}>
-                        {details.bill_no || (isNoGst ? <span className="muted">Optional</span> : <span className="muted">At Dispatch</span>)}
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
+                        <div><span style={{ color: '#64748b' }}>PI:</span> {details.pi_no || '—'}</div>
+                        <div><span style={{ color: '#64748b' }}>PO:</span> {details.po_no || '—'}</div>
+                        <div><span style={{ color: '#64748b' }}>Bill:</span> {details.bill_no || (isNoGst ? 'Optional' : 'At Dispatch')}</div>
                       </td>
-                      <td style={{ fontWeight: 600 }}>{clientName}</td>
-                      <td style={{ fontSize: 11.5, maxWidth: 230 }}>
-                        <div><strong>Ht:</strong> {heightStr}</div>
-                        <div><strong>Body:</strong> {bodyTotal || '—'} · <strong>Color:</strong> {details.color || '—'}</div>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 165 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                            <select
+                              className="select-input compact"
+                              aria-label="Installation Fitter"
+                              value={details.fitter_id || ''}
+                              onChange={(e) => handleInlineVendorChange(p, 'fitter', e.target.value)}
+                              style={{ flex: 1, fontSize: 11, padding: '2px 5px', height: 24 }}
+                            >
+                              <option value="">Fitter...</option>
+                              {fitters.map((f) => (
+                                <option key={f.id} value={f.id}>{f.name}</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              title="Add Fitter"
+                              onClick={() => setQuickVendorModal({ kind: 'fitter', targetProjectId: p.id })}
+                              style={{ padding: '0 6px', height: 24, fontSize: 11 }}
+                            >
+                              +
+                            </button>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                            <select
+                              className="select-input compact"
+                              aria-label="Transportation"
+                              value={details.transporter_id || ''}
+                              onChange={(e) => handleInlineVendorChange(p, 'transporter', e.target.value)}
+                              style={{ flex: 1, fontSize: 11, padding: '2px 5px', height: 24 }}
+                            >
+                              <option value="">Transport...</option>
+                              {transporters.map((t) => (
+                                <option key={t.id} value={t.id}>{t.name}</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              title="Add Transporter"
+                              onClick={() => setQuickVendorModal({ kind: 'transporter', targetProjectId: p.id })}
+                              style={{ padding: '0 6px', height: 24, fontSize: 11 }}
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
                       </td>
-                      <td style={{ fontSize: 11.5, maxWidth: 180 }}>
-                        {details.special_notes || <span className="muted">—</span>}
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>{inr(amounts.withGst)}</div>
+                        {isNoGst && (
+                          <div style={{ fontSize: 10, color: '#b45309', fontWeight: 700 }}>Without Bill</div>
+                        )}
+                        <div style={{ fontSize: 11, color: '#64748b' }}>{details.assigned_to || '—'}</div>
                       </td>
-                      <td style={{ fontSize: 12 }}>{details.assigned_to || '—'}</td>
-                      <td>
-                        <select
-                          className="select-input compact"
-                          value={details.fitter_id || ''}
-                          onChange={(e) => handleInlineVendorChange(p, 'fitter', e.target.value)}
-                          style={{ minWidth: 130, fontSize: 11.5 }}
-                        >
-                          <option value="">Select Fitter...</option>
-                          {fitters.map((f) => (
-                            <option key={f.id} value={f.id}>
-                              {f.name}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td>
-                        <select
-                          className="select-input compact"
-                          value={details.transporter_id || ''}
-                          onChange={(e) => handleInlineVendorChange(p, 'transporter', e.target.value)}
-                          style={{ minWidth: 135, fontSize: 11.5 }}
-                        >
-                          <option value="">Select Transport...</option>
-                          {transporters.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="r" style={{ whiteSpace: 'nowrap' }}>
-                        <div className="row gap" style={{ justifyContent: 'flex-end' }}>
-                          <button
-                            type="button"
-                            className="btn ghost sm"
-                            onClick={() => openEditModal(p)}
-                          >
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                          <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
                             Edit
                           </button>
                           <button
                             type="button"
                             className="btn primary sm"
+                            style={{ padding: '4px 9px', fontSize: 11.5 }}
                             disabled={savingId === p.id}
                             onClick={() => openDispatchModal(p)}
                           >
@@ -923,31 +966,25 @@ export function OrderPipelinePage({
         </div>
       )}
 
-      {/* 3. DISPATCHED ORDERS TABLE */}
+      {/* 3. DISPATCHED ORDERS — FIT-VIEW MINIMAL TABLE */}
       {subTab === 'dispatched' && (
-        <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
-          <table className="tbl" style={{ minWidth: 1320 }}>
+        <div className="card" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
+          <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
             <thead>
-              <tr>
-                <th>Order No</th>
-                <th>Bill No</th>
-                <th>PI / PO</th>
-                <th>QTN No</th>
-                <th className="r">Amount</th>
-                <th>Client Name</th>
-                <th>Height / Body / Color</th>
-                <th>Fitter</th>
-                <th>Transportation</th>
-                <th>Special Notes</th>
-                <th>Assigned</th>
-                <th>Dispatched</th>
-                <th className="r">Actions</th>
+              <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Order &amp; Bill No</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>QTN &amp; PI/PO</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Specs</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Fitter &amp; Transport</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Assigned &amp; Date</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Amount</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Action</th>
               </tr>
             </thead>
             <tbody>
               {dispatchedOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={13} style={{ textAlign: 'center', padding: 36, color: '#64748b' }}>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
                     No dispatched orders yet.
                   </td>
                 </tr>
@@ -955,52 +992,52 @@ export function OrderPipelinePage({
                 dispatchedOrders.map((row) => {
                   const { project: p, details, amounts, isNoGst, heightStr, bodyTotal, clientName, qtnNo } = row
                   return (
-                    <tr key={p.id}>
-                      <td className="font-mono font-bold">{details.order_no || '—'}</td>
-                      <td className="font-mono">
-                        {details.bill_no ? (
-                          <strong>{details.bill_no}</strong>
-                        ) : (
-                          <span className="chip sm" style={{ background: '#fef3c7', color: '#92400e', borderColor: '#fcd34d' }}>
-                            {isNoGst ? 'Without Bill' : '—'}
-                          </span>
-                        )}
+                    <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
+                        <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>{details.order_no || '—'}</div>
+                        <div style={{ fontSize: 11, marginTop: 1 }}>
+                          {details.bill_no ? (
+                            <span className="font-mono" style={{ color: '#334155' }}>Bill: {details.bill_no}</span>
+                          ) : (
+                            <span style={{ color: '#b45309', fontWeight: 600 }}>{isNoGst ? 'Without Bill' : '—'}</span>
+                          )}
+                        </div>
                       </td>
-                      <td style={{ fontSize: 12 }}>
-                        <div><strong>PI:</strong> {details.pi_no || '—'}</div>
-                        <div><strong>PO:</strong> {details.po_no || '—'}</div>
-                      </td>
-                      <td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
                         <button
                           type="button"
                           className="proj-title-btn"
                           onClick={() => onOpenProject(p.id)}
-                          style={{ fontWeight: 700, textAlign: 'left' }}
+                          style={{ fontWeight: 700, padding: 0, textAlign: 'left', color: '#0f172a' }}
                         >
                           {qtnNo}
                         </button>
+                        <div style={{ color: '#64748b' }}>
+                          PI: {details.pi_no || '—'} · PO: {details.po_no || '—'}
+                        </div>
                       </td>
-                      <td className="r font-mono">
-                        <strong>{inr(amounts.withGst)}</strong>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
+                        <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
+                        <div style={{ fontSize: 11, color: '#64748b' }}>
+                          Ht: {heightStr} · Body: {bodyTotal || '—'} {details.color ? `· ${details.color}` : ''}
+                        </div>
+                        {details.special_notes && (
+                          <div style={{ fontSize: 11, color: '#475569' }}>Note: {details.special_notes}</div>
+                        )}
                       </td>
-                      <td style={{ fontWeight: 600 }}>{clientName}</td>
-                      <td style={{ fontSize: 11.5, maxWidth: 230 }}>
-                        <div><strong>Ht:</strong> {heightStr}</div>
-                        <div><strong>Body:</strong> {bodyTotal || '—'} · <strong>Color:</strong> {details.color || '—'}</div>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
+                        <div><span style={{ color: '#64748b' }}>Fitter:</span> {details.fitter_name || '—'}</div>
+                        <div><span style={{ color: '#64748b' }}>Transport:</span> {details.transporter_name || '—'}</div>
                       </td>
-                      <td style={{ fontSize: 12 }}>{details.fitter_name || '—'}</td>
-                      <td style={{ fontSize: 12 }}>{details.transporter_name || '—'}</td>
-                      <td style={{ fontSize: 11.5, maxWidth: 180 }}>{details.special_notes || '—'}</td>
-                      <td style={{ fontSize: 12 }}>{details.assigned_to || '—'}</td>
-                      <td className="tiny muted" style={{ whiteSpace: 'nowrap' }}>
-                        {details.dispatched_at ? timeAgo(details.dispatched_at) : '—'}
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
+                        <div>{details.assigned_to || '—'}</div>
+                        <div style={{ color: '#64748b' }}>{details.dispatched_at ? timeAgo(details.dispatched_at) : '—'}</div>
                       </td>
-                      <td className="r">
-                        <button
-                          type="button"
-                          className="btn ghost sm"
-                          onClick={() => openEditModal(p)}
-                        >
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <strong className="font-mono" style={{ color: '#0f172a' }}>{inr(amounts.withGst)}</strong>
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right' }}>
+                        <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
                           Edit
                         </button>
                       </td>
@@ -1015,17 +1052,17 @@ export function OrderPipelinePage({
 
       {/* 4. FITTERS & TRANSPORTERS MASTER */}
       {subTab === 'vendors' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 16 }}>
-          <div className="card" style={{ padding: 18 }}>
-            <h3 style={{ margin: '0 0 12px', fontSize: 15 }}>Add Installation Fitter or Transporter</h3>
-            <form onSubmit={handleAddVendorFromTab} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
+          <div className="card" style={{ padding: 14, border: '1px solid #e2e8f0' }}>
+            <h3 style={{ margin: '0 0 10px', fontSize: 14 }}>Add Fitter or Transporter</h3>
+            <form onSubmit={handleAddVendorFromTab} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <label className="tiny font-bold">
                 Type
                 <select
-                  className="select-input"
+                  className="select-input compact"
                   value={vendorTabKind}
                   onChange={(e) => setVendorTabKind(e.target.value as OrderVendorKind)}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 >
                   <option value="fitter">Installation Fitter</option>
                   <option value="transporter">Transportation Partner</option>
@@ -1035,23 +1072,23 @@ export function OrderPipelinePage({
                 Name
                 <input
                   type="text"
-                  className="input"
+                  className="input sm"
                   placeholder="e.g. Ramesh Fitter / VRL Logistics"
                   value={vendorTabName}
                   onChange={(e) => setVendorTabName(e.target.value)}
                   required
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <label className="tiny font-bold">
                 Phone (Optional)
                 <input
                   type="text"
-                  className="input"
+                  className="input sm"
                   placeholder="Contact number"
                   value={vendorTabPhone}
                   onChange={(e) => setVendorTabPhone(e.target.value)}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <button type="submit" className="btn primary sm">
@@ -1060,19 +1097,19 @@ export function OrderPipelinePage({
             </form>
           </div>
 
-          <div className="card" style={{ padding: 18 }}>
-            <h3 style={{ margin: '0 0 12px', fontSize: 15 }}>Saved Installation Fitters ({fitters.length})</h3>
+          <div className="card" style={{ padding: 14, border: '1px solid #e2e8f0' }}>
+            <h3 style={{ margin: '0 0 10px', fontSize: 14 }}>Installation Fitters ({fitters.length})</h3>
             {fitters.length === 0 ? (
               <p className="tiny muted">No fitters added yet.</p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {fitters.map((v) => (
-                  <div key={v.id} className="row between" style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: 6 }}>
+                  <div key={v.id} className="row between" style={{ padding: '6px 10px', border: '1px solid #f1f5f9', borderRadius: 6, fontSize: 12 }}>
                     <div>
                       <strong>{v.name}</strong>
                       {v.phone && <div className="tiny muted">{v.phone}</div>}
                     </div>
-                    <button type="button" className="btn ghost sm" onClick={() => handleDeleteVendor(v.id)}>
+                    <button type="button" className="btn ghost sm" style={{ fontSize: 11 }} onClick={() => handleDeleteVendor(v.id)}>
                       Remove
                     </button>
                   </div>
@@ -1081,19 +1118,19 @@ export function OrderPipelinePage({
             )}
           </div>
 
-          <div className="card" style={{ padding: 18 }}>
-            <h3 style={{ margin: '0 0 12px', fontSize: 15 }}>Saved Transporters ({transporters.length})</h3>
+          <div className="card" style={{ padding: 14, border: '1px solid #e2e8f0' }}>
+            <h3 style={{ margin: '0 0 10px', fontSize: 14 }}>Transporters ({transporters.length})</h3>
             {transporters.length === 0 ? (
               <p className="tiny muted">No transporters added yet.</p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {transporters.map((v) => (
-                  <div key={v.id} className="row between" style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: 6 }}>
+                  <div key={v.id} className="row between" style={{ padding: '6px 10px', border: '1px solid #f1f5f9', borderRadius: 6, fontSize: 12 }}>
                     <div>
                       <strong>{v.name}</strong>
                       {v.phone && <div className="tiny muted">{v.phone}</div>}
                     </div>
-                    <button type="button" className="btn ghost sm" onClick={() => handleDeleteVendor(v.id)}>
+                    <button type="button" className="btn ghost sm" style={{ fontSize: 11 }} onClick={() => handleDeleteVendor(v.id)}>
                       Remove
                     </button>
                   </div>
@@ -1107,23 +1144,21 @@ export function OrderPipelinePage({
       {/* MODAL: FLOOR PRODUCTION TASK CHECKLIST */}
       {activeTaskEnriched && (
         <div className="overlay" onMouseDown={() => setTaskModalProjectId(null)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 540 }}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 500, width: '94vw' }}>
             <div className="dialog-header">
               <div>
-                <h3 style={{ margin: 0 }}>
+                <h3 style={{ margin: 0, fontSize: 15 }}>
                   {activeTaskEnriched.details.order_no || 'Manufacturing'} — Floor Tasks
                 </h3>
                 <div className="tiny muted">
-                  {activeTaskEnriched.clientName} · Ht: {activeTaskEnriched.heightStr} · Bodies: {activeTaskEnriched.bodyTotal} · Color: {activeTaskEnriched.details.color || '—'}
+                  {activeTaskEnriched.clientName} · Ht: {activeTaskEnriched.heightStr} · Bodies: {activeTaskEnriched.bodyTotal}
                 </div>
               </div>
-              <button type="button" className="btn ghost sm" onClick={() => setTaskModalProjectId(null)}>
-                ✕
-              </button>
+              <button type="button" className="btn ghost sm" onClick={() => setTaskModalProjectId(null)}>✕</button>
             </div>
-            <div className="dialog-body" style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div className="tiny muted">
-                Tick all manufacturing stages below. When every task is checked, the order status automatically turns <strong>Ready</strong>.
+                When all tasks are ticked, the order automatically moves to <strong>Ready</strong>.
               </div>
               {(activeTaskEnriched.details.tasks || []).map((t) => (
                 <label
@@ -1132,53 +1167,46 @@ export function OrderPipelinePage({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: 10,
-                    padding: '10px 12px',
-                    borderRadius: 8,
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 6,
                     border: `1px solid ${t.done ? '#86efac' : '#e2e8f0'}`,
                     background: t.done ? '#f0fdf4' : '#ffffff',
                     cursor: 'pointer',
+                    fontSize: 12.5,
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <input
                       type="checkbox"
                       checked={t.done}
                       disabled={savingId === activeTaskEnriched.project.id}
                       onChange={() => handleToggleFloorTask(activeTaskEnriched.project, t.id)}
-                      style={{ width: 16, height: 16 }}
+                      style={{ width: 15, height: 15 }}
                     />
-                    <span style={{ fontWeight: 700, color: t.done ? '#166534' : '#0f172a', textDecoration: t.done ? 'line-through' : 'none' }}>
+                    <span style={{ fontWeight: 600, color: t.done ? '#166534' : '#0f172a', textDecoration: t.done ? 'line-through' : 'none' }}>
                       {t.title}
                     </span>
                   </div>
-                  {t.done && t.done_by && (
-                    <span className="tiny muted">✓ {t.done_by}</span>
-                  )}
+                  {t.done && t.done_by && <span className="tiny muted">✓ {t.done_by}</span>}
                 </label>
               ))}
-              <div className="row gap" style={{ marginTop: 6 }}>
+              <div className="row gap" style={{ marginTop: 4 }}>
                 <input
                   type="text"
                   className="input sm"
-                  placeholder="Add custom floor task..."
+                  placeholder="Add custom task..."
                   value={customTaskInput}
                   onChange={(e) => setCustomTaskInput(e.target.value)}
                   style={{ flex: 1 }}
                 />
-                <button
-                  type="button"
-                  className="btn ghost sm"
-                  onClick={() => handleAddCustomTask(activeTaskEnriched.project)}
-                >
-                  + Add Task
+                <button type="button" className="btn ghost sm" onClick={() => handleAddCustomTask(activeTaskEnriched.project)}>
+                  + Add
                 </button>
               </div>
             </div>
             <div className="dialog-footer">
-              <button type="button" className="btn primary sm" onClick={() => setTaskModalProjectId(null)}>
-                Done
-              </button>
+              <button type="button" className="btn primary sm" onClick={() => setTaskModalProjectId(null)}>Done</button>
             </div>
           </div>
         </div>
@@ -1187,12 +1215,12 @@ export function OrderPipelinePage({
       {/* MODAL: EDIT ORDER DETAILS */}
       {editProjectId && (
         <div className="overlay" onMouseDown={() => setEditProjectId(null)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 520, width: '94vw' }}>
             <div className="dialog-header">
-              <h3 style={{ margin: 0 }}>Edit Order Details {editDraft.order_no ? `(${editDraft.order_no})` : ''}</h3>
+              <h3 style={{ margin: 0, fontSize: 15 }}>Edit Order Details {editDraft.order_no ? `(${editDraft.order_no})` : ''}</h3>
               <button type="button" className="btn ghost sm" onClick={() => setEditProjectId(null)}>✕</button>
             </div>
-            <div className="dialog-body" style={{ padding: '16px 20px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="dialog-body" style={{ padding: '12px 18px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <label className="tiny font-bold">
                 Order Date
                 <input
@@ -1200,7 +1228,7 @@ export function OrderPipelinePage({
                   className="input sm"
                   value={editDraft.order_date || ''}
                   onChange={(e) => setEditDraft((d) => ({ ...d, order_date: e.target.value }))}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <label className="tiny font-bold">
@@ -1209,7 +1237,7 @@ export function OrderPipelinePage({
                   className="select-input compact"
                   value={editDraft.assigned_to || ''}
                   onChange={(e) => setEditDraft((d) => ({ ...d, assigned_to: e.target.value }))}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 >
                   <option value="">Select Staff...</option>
                   {assignablePeople.map((u) => (
@@ -1222,10 +1250,9 @@ export function OrderPipelinePage({
                 <input
                   type="text"
                   className="input sm"
-                  placeholder="Proforma Invoice No"
                   value={editDraft.pi_no || ''}
                   onChange={(e) => setEditDraft((d) => ({ ...d, pi_no: e.target.value }))}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <label className="tiny font-bold">
@@ -1233,10 +1260,9 @@ export function OrderPipelinePage({
                 <input
                   type="text"
                   className="input sm"
-                  placeholder="Purchase Order No"
                   value={editDraft.po_no || ''}
                   onChange={(e) => setEditDraft((d) => ({ ...d, po_no: e.target.value }))}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
@@ -1245,15 +1271,12 @@ export function OrderPipelinePage({
                   type="text"
                   list="order-color-presets"
                   className="input sm"
-                  placeholder="e.g. RAL 7032 STR"
                   value={editDraft.color || ''}
                   onChange={(e) => setEditDraft((d) => ({ ...d, color: e.target.value }))}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
                 <datalist id="order-color-presets">
-                  {COLOR_PRESETS.map((c) => (
-                    <option key={c} value={c} />
-                  ))}
+                  {COLOR_PRESETS.map((c) => <option key={c} value={c} />)}
                 </datalist>
               </label>
               <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
@@ -1263,7 +1286,7 @@ export function OrderPipelinePage({
                   className="input sm"
                   value={editDraft.height_display || ''}
                   onChange={(e) => setEditDraft((d) => ({ ...d, height_display: e.target.value }))}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
@@ -1271,14 +1294,13 @@ export function OrderPipelinePage({
                 <textarea
                   rows={2}
                   className="input sm"
-                  placeholder="Dispatch instructions, custom locks, packaging notes..."
                   value={editDraft.special_notes || ''}
                   onChange={(e) => setEditDraft((d) => ({ ...d, special_notes: e.target.value }))}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <label className="tiny font-bold">
-                Follow-up Reminder Date
+                Reminder Date
                 <input
                   type="datetime-local"
                   className="input sm"
@@ -1287,7 +1309,7 @@ export function OrderPipelinePage({
                     setEditReminderCleared(false)
                     setEditReminderDate(e.target.value)
                   }}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <label className="tiny font-bold">
@@ -1295,19 +1317,18 @@ export function OrderPipelinePage({
                 <input
                   type="text"
                   className="input sm"
-                  placeholder="Follow up note..."
                   value={editReminderCleared ? '' : editReminderNote}
                   onChange={(e) => {
                     setEditReminderCleared(false)
                     setEditReminderNote(e.target.value)
                   }}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
             </div>
             <div className="dialog-footer">
               <button type="button" className="btn ghost sm" onClick={() => setEditProjectId(null)}>Cancel</button>
-              <button type="button" className="btn primary sm" onClick={handleSaveEditModal}>Save Changes</button>
+              <button type="button" className="btn primary sm" onClick={handleSaveEditModal}>Save</button>
             </div>
           </div>
         </div>
@@ -1316,10 +1337,10 @@ export function OrderPipelinePage({
       {/* MODAL: DISPATCH ORDER */}
       {dispatchTargetEnriched && (
         <div className="overlay" onMouseDown={() => setDispatchProjectId(null)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 500 }}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 460, width: '94vw' }}>
             <div className="dialog-header">
               <div>
-                <h3 style={{ margin: 0 }}>Dispatch Order {dispatchTargetEnriched.details.order_no || ''}</h3>
+                <h3 style={{ margin: 0, fontSize: 15 }}>Dispatch Order {dispatchTargetEnriched.details.order_no || ''}</h3>
                 <div className="tiny muted">
                   {dispatchTargetEnriched.clientName} · {inr(dispatchTargetEnriched.amounts.withGst)}
                   {dispatchTargetEnriched.isNoGst ? ' (Without Bill / No GST)' : ' (Incl. 18% GST)'}
@@ -1327,27 +1348,23 @@ export function OrderPipelinePage({
               </div>
               <button type="button" className="btn ghost sm" onClick={() => setDispatchProjectId(null)}>✕</button>
             </div>
-            <div className="dialog-body" style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
               <label className="tiny font-bold">
-                Bill No {dispatchTargetEnriched.isNoGst ? '(Optional — Without Bill Order)' : '(Required *)'}
+                Bill No {dispatchTargetEnriched.isNoGst ? '(Optional — Without Bill)' : '(Required *)'}
                 <input
                   type="text"
                   className="input sm"
                   placeholder={dispatchTargetEnriched.isNoGst ? 'Optional (leave blank if without bill)' : 'Enter Invoice / Bill No'}
                   value={dispatchBillNo}
                   onChange={(e) => setDispatchBillNo(e.target.value)}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
               <div>
-                <div className="row between" style={{ marginBottom: 4 }}>
+                <div className="row between" style={{ marginBottom: 3 }}>
                   <span className="tiny font-bold">Installation Fitter</span>
-                  <button
-                    type="button"
-                    className="btn ghost xs"
-                    onClick={() => setQuickVendorModal({ kind: 'fitter' })}
-                  >
-                    + Add New Fitter
+                  <button type="button" className="btn ghost xs" onClick={() => setQuickVendorModal({ kind: 'fitter' })}>
+                    + Add Fitter
                   </button>
                 </div>
                 <select
@@ -1357,20 +1374,14 @@ export function OrderPipelinePage({
                   style={{ width: '100%' }}
                 >
                   <option value="">Select Installation Fitter...</option>
-                  {fitters.map((f) => (
-                    <option key={f.id} value={f.id}>{f.name}</option>
-                  ))}
+                  {fitters.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                 </select>
               </div>
               <div>
-                <div className="row between" style={{ marginBottom: 4 }}>
+                <div className="row between" style={{ marginBottom: 3 }}>
                   <span className="tiny font-bold">Transportation</span>
-                  <button
-                    type="button"
-                    className="btn ghost xs"
-                    onClick={() => setQuickVendorModal({ kind: 'transporter' })}
-                  >
-                    + Add New Transporter
+                  <button type="button" className="btn ghost xs" onClick={() => setQuickVendorModal({ kind: 'transporter' })}>
+                    + Add Transporter
                   </button>
                 </div>
                 <select
@@ -1380,9 +1391,7 @@ export function OrderPipelinePage({
                   style={{ width: '100%' }}
                 >
                   <option value="">Select Transportation...</option>
-                  {transporters.map((t) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
+                  {transporters.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </div>
               <label className="tiny font-bold">
@@ -1392,7 +1401,7 @@ export function OrderPipelinePage({
                   className="input sm"
                   value={dispatchNotes}
                   onChange={(e) => setDispatchNotes(e.target.value)}
-                  style={{ width: '100%', marginTop: 4 }}
+                  style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
             </div>
@@ -1407,14 +1416,14 @@ export function OrderPipelinePage({
       {/* MODAL: QUICK ADD FITTER / TRANSPORTER */}
       {quickVendorModal && (
         <div className="overlay" onMouseDown={() => setQuickVendorModal(null)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 380 }}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 360, width: '92vw' }}>
             <div className="dialog-header">
-              <h3 style={{ margin: 0 }}>
+              <h3 style={{ margin: 0, fontSize: 15 }}>
                 Add {quickVendorModal.kind === 'fitter' ? 'Installation Fitter' : 'Transporter'}
               </h3>
               <button type="button" className="btn ghost sm" onClick={() => setQuickVendorModal(null)}>✕</button>
             </div>
-            <div className="dialog-body" style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <input
                 type="text"
                 className="input sm"
@@ -1439,24 +1448,24 @@ export function OrderPipelinePage({
         </div>
       )}
 
-      {/* MODAL: MOVE QUOTED DEAL INTO PENDING ORDERS */}
+      {/* MODAL: PICK QUOTATION TO MOVE TO PENDING ORDER */}
       {showMoveQuoteModal && (
         <div className="overlay" onMouseDown={() => setShowMoveQuoteModal(false)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 620 }}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 560, width: '94vw' }}>
             <div className="dialog-header">
-              <h3 style={{ margin: 0 }}>Move Quotation to Pending Order</h3>
+              <h3 style={{ margin: 0, fontSize: 15 }}>Move Quotation to Pending Order</h3>
               <button type="button" className="btn ghost sm" onClick={() => setShowMoveQuoteModal(false)}>✕</button>
             </div>
-            <div className="dialog-body" style={{ padding: '14px 20px' }}>
+            <div className="dialog-body" style={{ padding: '12px 18px' }}>
               <input
                 type="search"
                 className="input sm"
                 placeholder="Search quoted / negotiating deals..."
                 value={quoteSearch}
                 onChange={(e) => setQuoteSearch(e.target.value)}
-                style={{ width: '100%', marginBottom: 12 }}
+                style={{ width: '100%', marginBottom: 10 }}
               />
-              <div style={{ maxHeight: 340, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {openQuotedDeals.length === 0 ? (
                   <p className="tiny muted">No open Quoted or Negotiating projects found.</p>
                 ) : (
@@ -1464,10 +1473,10 @@ export function OrderPipelinePage({
                     <div
                       key={q.id}
                       className="row between"
-                      style={{ padding: '10px 12px', border: '1px solid #e2e8f0', borderRadius: 8 }}
+                      style={{ padding: '8px 10px', border: '1px solid #e2e8f0', borderRadius: 6, fontSize: 12 }}
                     >
                       <div>
-                        <strong style={{ fontSize: 13 }}>{q.name}</strong>
+                        <strong>{q.name}</strong>
                         <div className="tiny muted">
                           {resolveClientName(q)} · {inr(resolveQuotationAmounts(q).withGst)}
                           {isSpecialDiscountProject(q) ? ' (Without Bill / No GST)' : ''}
@@ -1476,10 +1485,12 @@ export function OrderPipelinePage({
                       <button
                         type="button"
                         className="btn primary sm"
-                        disabled={savingId === q.id}
-                        onClick={() => handleMoveToPendingOrder(q)}
+                        onClick={() => {
+                          setShowMoveQuoteModal(false)
+                          setPendingPopupProject(q)
+                        }}
                       >
-                        Move to Pending Order
+                        Select →
                       </button>
                     </div>
                   ))
@@ -1489,6 +1500,18 @@ export function OrderPipelinePage({
           </div>
         </div>
       )}
+
+      {/* POPUP FORM: FILL PENDING ORDER FIELDS RIGHT WHEN MOVING TO PENDING ORDER */}
+      <PendingOrderModal
+        open={Boolean(pendingPopupProject)}
+        project={pendingPopupProject}
+        org={org}
+        token={session.token}
+        wb={wb}
+        saving={savingId === pendingPopupProject?.id}
+        onCancel={() => setPendingPopupProject(null)}
+        onConfirm={handleConfirmMoveToPendingOrder}
+      />
     </div>
   )
 }
