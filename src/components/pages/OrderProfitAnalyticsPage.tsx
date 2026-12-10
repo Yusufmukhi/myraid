@@ -9,6 +9,7 @@ import {
   AggregatedOrderAnalytics,
   aggregateOrderAnalytics,
   analyzeOrderMetrics,
+  buildProfitSteelAnalyticsWorkbook,
   OrderMetricRow,
 } from '../../lib/orderAnalytics'
 import { Spinner, useUI } from '../ui'
@@ -197,139 +198,21 @@ export function OrderProfitAnalyticsPage({
       return
     }
     try {
-      const wbOut = XLSX.utils.book_new()
-      const header = [
-        'Sl',
-        'Status',
-        'Quotation Name',
-        'QTN No',
-        'Client / Buyer',
-        'Handled By',
-        'Systems',
-        'Bays',
-        'Sets',
-        'Bodies',
-        'Value Incl. GST (₹)',
-        'Before GST (₹)',
-        'Ex-Works (₹)',
-        'Transport (₹)',
-        'Accommodation (₹)',
-        'Installation (₹)',
-        'Extra Charges (₹)',
-        'Actual Cost Base (₹)',
-        'Actual Profit (₹)',
-        'C2C Cost Base (₹)',
-        'C2C Profit (₹)',
-        'C2C Total (₹)',
-        'C2C Ratio (₹/kg)',
-        'SP Steel Net (kg)',
-        'SP Steel Waste (kg)',
-        'SP Steel Total (kg)',
-        'Trolley Total (kg)',
-        'Total Steel (kg)',
-        'Total Steel (MT)',
-        'Weight w/ Machine (kg)',
-        'Powder Coating (₹)',
-        'Steel Labour (₹)',
-        'Fitting Labour (₹)',
-        'Total Labour (₹)',
-        'DFMU Qty',
-        'SFMU Qty',
-        'SFFU Qty',
-        'DFFU Qty',
-        'DFMU-D Qty',
-      ]
-      const rowsData = filteredOrders.map((r, i) => [
-        i + 1,
-        r.statusLabel,
-        r.name,
-        r.qtnNo,
-        r.clientName,
-        r.createdBy,
-        r.systemCount,
-        r.totalBays,
-        r.totalSets,
-        r.totalBodies,
-        r.withGst,
-        r.beforeGst,
-        r.exWorks,
-        r.transport,
-        r.accommodation,
-        r.installation,
-        r.extraCharges,
-        r.actualCostBase,
-        r.actualProfit,
-        r.c2cCostBase,
-        r.c2cProfit,
-        r.c2cTotal,
-        r.c2cRatio,
-        r.spNetKg,
-        r.spWasteKg,
-        r.spTotalKg,
-        r.trolleyTotalKg,
-        r.totalWeightKg,
-        Number((r.totalWeightKg / 1000).toFixed(3)),
-        r.weightWithMachineKg,
-        r.powderTotal,
-        r.steelLabour,
-        r.fittingLabour,
-        r.labourSubtotal,
-        r.modelTotals.DFMU || 0,
-        r.modelTotals.SFMU || 0,
-        r.modelTotals.SFFU || 0,
-        r.modelTotals.DFFU || 0,
-        r.modelTotals['DFMU-D'] || 0,
-      ])
-      const totalsRow = [
-        '',
-        'TOTAL',
-        `${analytics.orderCount} Orders`,
-        '',
-        '',
-        '',
-        '',
-        analytics.totalBays,
-        analytics.totalSets,
-        analytics.totalBodies,
-        analytics.totalWithGst,
-        analytics.totalBeforeGst,
-        analytics.totalExWorks,
-        analytics.totalTransport,
-        analytics.totalAccommodation,
-        analytics.totalInstallation,
-        analytics.totalExtraCharges,
-        analytics.totalActualCostBase,
-        analytics.totalActualProfit,
-        analytics.totalC2CCostBase,
-        analytics.totalC2CProfit,
-        analytics.totalC2CTotal,
-        analytics.weightedC2CRatio,
-        analytics.totalSpNetKg,
-        analytics.totalSpWasteKg,
-        analytics.totalSpKg,
-        analytics.totalTrolleyKg,
-        analytics.totalSteelKg,
-        analytics.totalSteelTons,
-        analytics.totalWeightWithMachineKg,
-        analytics.totalPowderCost,
-        analytics.totalSteelLabour,
-        analytics.totalFittingLabour,
-        analytics.totalLabourSubtotal,
-        analytics.modelQuantities.DFMU || 0,
-        analytics.modelQuantities.SFMU || 0,
-        analytics.modelQuantities.SFFU || 0,
-        analytics.modelQuantities.DFFU || 0,
-        analytics.modelQuantities['DFMU-D'] || 0,
-      ]
-
-      const ws = XLSX.utils.aoa_to_sheet([header, ...rowsData, totalsRow])
-      ws['!cols'] = header.map((_, idx) => ({ wch: idx === 2 || idx === 4 ? 26 : idx === 3 ? 20 : 15 }))
-      XLSX.utils.book_append_sheet(wbOut, ws, 'Profit & Steel Analysis')
-
       const sliceLabel = statusSlice.toUpperCase()
-      const fileName = `Apollo_${sliceLabel}_Profit_Steel_Analysis.xlsx`
+      const timeLabel = timeSlice === 'fy' ? `FY ${selectedFy}` : timeSlice === 'year' ? String(selectedYear) : timeSlice === 'month' ? selectedMonth : 'Overall'
+      const staffLabel = staffFilter === 'all' ? 'All Staff' : `@${staffFilter}`
+      const safeOrgName = (!org?.name || /^apollo(\s+storage\s+systems?)?$/i.test(org.name.trim()))
+        ? 'Myriad Storage Systems'
+        : org.name
+      const wbOut = buildProfitSteelAnalyticsWorkbook({
+        rows: filteredOrders,
+        analytics,
+        filterLabel: `${sliceLabel} · ${timeLabel} · ${staffLabel}`,
+        orgName: safeOrgName,
+      })
+      const fileName = `Myriad_${sliceLabel}_Profit_Steel_Analysis.xlsx`
       XLSX.writeFile(wbOut, fileName)
-      toast(`Exported "${fileName}" cleanly!`, 'ok')
+      toast(`Exported "${fileName}" with Executive Summary, Orders & System Details formulas!`, 'ok')
     } catch (e: any) {
       toast(`Export failed: ${e?.message || 'Error'}`, 'err')
     }
@@ -531,7 +414,9 @@ export function OrderProfitAnalyticsPage({
                 <span style={{ fontSize: '11px', fontWeight: 600, color: '#15803d', marginLeft: '6px' }}>Incl. GST</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#334155', marginTop: '6px', flexWrap: 'wrap', gap: '6px' }}>
-                <span>C2C Profit: <strong style={{ color: '#15803d', fontFamily: 'monospace' }}>{inr(analytics.wonC2CProfit)}</strong></span>
+                <span>
+                  C2C Profit: <strong style={{ color: '#15803d', fontFamily: 'monospace' }}>{inr(analytics.wonC2CProfit)} ({analytics.wonC2CMarginPct}%)</strong>
+                </span>
                 <span>Steel: <strong style={{ fontFamily: 'monospace' }}>{kg(analytics.wonSteelKg)}</strong> ({(analytics.wonSteelKg / 1000).toFixed(2)} MT)</span>
               </div>
             </div>
@@ -550,7 +435,9 @@ export function OrderProfitAnalyticsPage({
                 <span style={{ fontSize: '11px', fontWeight: 600, color: '#b91c1c', marginLeft: '6px' }}>Missed Incl. GST</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#334155', marginTop: '6px', flexWrap: 'wrap', gap: '6px' }}>
-                <span>C2C Profit Missed: <strong style={{ color: '#b91c1c', fontFamily: 'monospace' }}>{inr(analytics.lossC2CProfit)}</strong></span>
+                <span>
+                  C2C Profit Missed: <strong style={{ color: '#b91c1c', fontFamily: 'monospace' }}>{inr(analytics.lossC2CProfit)} ({analytics.lossC2CMarginPct}%)</strong>
+                </span>
                 <span>Steel: <strong style={{ fontFamily: 'monospace' }}>{kg(analytics.lossSteelKg)}</strong> ({(analytics.lossSteelKg / 1000).toFixed(2)} MT)</span>
               </div>
             </div>
@@ -578,21 +465,24 @@ export function OrderProfitAnalyticsPage({
               <MetricBox
                 label="Total Cut-to-Cut (C2C) Profit"
                 value={inr(analytics.totalC2CProfit)}
-                sub={`C2C Cost Base: ${inr(analytics.totalC2CCostBase)}`}
+                badge={`${analytics.avgC2CMarginPct}%`}
+                sub={`Margin on Sales: ${analytics.avgC2CMarginPct}% · Markup: ${analytics.avgC2CMarkupPct}% · Base: ${inr(analytics.totalC2CCostBase)}`}
                 accent={analytics.totalC2CProfit >= 0 ? '#15803d' : '#b91c1c'}
                 bg="#f0fdf4"
               />
               <MetricBox
                 label="C2C Total (Profit + Labour)"
                 value={inr(analytics.totalC2CTotal)}
-                sub={`Weighted Ratio: ₹${analytics.weightedC2CRatio.toFixed(2)}/kg`}
+                badge={`₹${analytics.weightedC2CRatio.toFixed(0)}/kg`}
+                sub={`Weighted Ratio: ₹${analytics.weightedC2CRatio.toFixed(2)}/kg · C2C Labour: ${inr(analytics.totalC2CLabour)}`}
                 accent="#047857"
                 bg="#ecfdf5"
               />
               <MetricBox
                 label="Actual Quotation Profit"
                 value={inr(analytics.totalActualProfit)}
-                sub={`Avg Margin: ${analytics.avgActualMarginPct}% · Cost Base: ${inr(analytics.totalActualCostBase)}`}
+                badge={`${analytics.avgActualMarginPct}%`}
+                sub={`On Cost: ${analytics.avgActualMarginPct}% · On Sales: ${analytics.avgActualProfitOnSalesPct}% · Base: ${inr(analytics.totalActualCostBase)}`}
                 accent="#7c3aed"
                 bg="#f5f3ff"
               />
@@ -815,10 +705,10 @@ export function OrderProfitAnalyticsPage({
 
                             <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>
                               <strong style={{ color: r.c2cProfit >= 0 ? '#15803d' : '#b91c1c', fontSize: '12.5px', display: 'block' }}>
-                                {inr(r.c2cProfit)}
+                                {inr(r.c2cProfit)} ({r.c2cProfitPct}%)
                               </strong>
                               <span className="tiny muted" style={{ fontSize: '10px' }}>
-                                Act: {inr(r.actualProfit)}
+                                Act: {inr(r.actualProfit)} ({r.actualMarginPct}%)
                               </span>
                             </td>
 
@@ -926,7 +816,7 @@ export function OrderProfitAnalyticsPage({
                         T:{inr(analytics.totalTransport)} · A:{inr(analytics.totalAccommodation)}
                       </td>
                       <td style={{ textAlign: 'right', color: analytics.totalC2CProfit >= 0 ? '#15803d' : '#b91c1c' }} className="font-mono">
-                        {inr(analytics.totalC2CProfit)}
+                        {inr(analytics.totalC2CProfit)} ({analytics.avgC2CMarginPct}%)
                       </td>
                       <td style={{ textAlign: 'right' }} className="font-mono">₹{analytics.weightedC2CRatio.toFixed(2)}/kg</td>
                       <td />
@@ -946,12 +836,14 @@ function MetricBox({
   label,
   value,
   sub,
+  badge,
   accent,
   bg,
 }: {
   label: string
   value: string
   sub?: string
+  badge?: string
   accent: string
   bg: string
 }) {
@@ -965,8 +857,27 @@ function MetricBox({
         padding: '10px 12px',
       }}
     >
-      <div style={{ fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.02em' }}>
-        {label}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+        <div style={{ fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.02em' }}>
+          {label}
+        </div>
+        {badge && (
+          <span
+            className="font-mono"
+            style={{
+              fontSize: '11px',
+              fontWeight: 800,
+              color: accent,
+              background: '#ffffff',
+              border: `1px solid ${accent}33`,
+              borderRadius: '999px',
+              padding: '1px 7px',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {badge}
+          </span>
+        )}
       </div>
       <div style={{ fontSize: '17px', fontWeight: 800, color: accent, fontFamily: 'monospace', marginTop: '4px' }}>
         {value}

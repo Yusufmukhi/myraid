@@ -6139,6 +6139,89 @@ async function runAllTests() {
     logResult(93, 'Order Profit, Steel, Transport & Accommodation Analytics Page (Won/Lost)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 94: Myriad Storage Systems Branding, Formula-Driven Analytics Excel & Profit % + Admin Guard
+  // ============================================================================
+  try {
+    const failures94: string[] = []
+    const { analyzeOrderMetrics, aggregateOrderAnalytics, buildProfitSteelAnalyticsWorkbook } = await import('../src/lib/orderAnalytics')
+    const actWb94 = new Workbook(rawWb, SERVER_CONSTANTS)
+    const c2cWb94 = new Workbook(JSON.parse(fs.readFileSync('supabase/functions/calculate/workbook_c2c.json', 'utf8')), SERVER_CONSTANTS)
+
+    // 1. Verify UI branding replaced 'Apollo Storage Systems' -> 'Myriad Storage Systems'
+    const navSrc94 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
+    const scrSrc94 = fs.readFileSync('src/components/Screens.tsx', 'utf8')
+    const wsSrc94 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const pageSrc94 = fs.readFileSync('src/components/pages/OrderProfitAnalyticsPage.tsx', 'utf8')
+    if (!navSrc94.includes("'Myriad Storage Systems'") || !scrSrc94.includes('e.g. Myriad Storage Systems')) {
+      failures94.push('Navigation.tsx or Screens.tsx still uses Apollo Storage Systems fallback/placeholder')
+    }
+    if (pageSrc94.includes('Apollo_')) {
+      failures94.push('OrderProfitAnalyticsPage.tsx export filename still uses Apollo prefix')
+    }
+
+    // 2. Verify Admin/Owner-only strict route guard in Workspace + Navigation
+    if (!wsSrc94.includes('ADMIN_ONLY_TABS') || !wsSrc94.includes("newTab === 'order_analytics'")) {
+      failures94.push('Workspace.tsx missing ADMIN_ONLY_TABS guard blocking non-admins from order_analytics')
+    }
+    const navAdminIdx = navSrc94.indexOf('{isAdminOrOwner && (\n        <div className="nav-group">\n          <span className="nav-heading">Company') >= 0
+      ? navSrc94.indexOf('{isAdminOrOwner && (\n        <div className="nav-group">\n          <span className="nav-heading">Company')
+      : navSrc94.indexOf('<span className="nav-heading">Company &amp; Governance</span>')
+    const navOrderIdx = navSrc94.indexOf("onSelectTab('order_analytics')")
+    if (navAdminIdx < 0 || navOrderIdx < navAdminIdx) {
+      failures94.push('Navigation.tsx order_analytics link is not inside isAdminOrOwner Company & Governance section')
+    }
+
+    // 3. Verify Profit % calculations and multi-sheet formula Excel workbook
+    const won94: any = {
+      id: 'w94',
+      name: 'QTN 94 WON',
+      status: 'won',
+      created_by: 'staff1',
+      created_at: '2026-12-01T10:00:00Z',
+      total: 1180000,
+      inputs: { 'Total cal!A3': 8, 'Total cal!G4': 2, 'Total cal!G8': 0, 'Total cal!G12': 0, 'Total cal!G16': 0, 'Total cal!G20': 0, 'Total cal!N24': 10000, 'Total cal!N25': 3000, '__profit_pct': 25, '__include_installation': 1 },
+      summary: { beforeGst: 1000000, gst: 180000, sales: 1180000, profit_pct: 25, include_installation: true, client_info: { buyer_name: 'Myriad Test Client' }, systems: [{ id: '1', name: 'SYSTEM A', quantity: 2, unit: 'SET', overrides: { 'Total cal!A3': 8, 'Total cal!G4': 2, 'Total cal!G8': 0, 'Total cal!G12': 0, 'Total cal!G16': 0, 'Total cal!G20': 0 } }] },
+    }
+    const m94 = analyzeOrderMetrics(won94, actWb94, c2cWb94)
+    const agg94 = aggregateOrderAnalytics([m94], [m94])
+    if (!(m94.c2cProfitPct > 0 && m94.actualMarginPct !== 0 && agg94.avgC2CMarginPct > 0 && agg94.wonC2CMarginPct === m94.c2cProfitPct)) {
+      failures94.push(`Profit % computation invalid: c2cPct=${m94.c2cProfitPct}, actPct=${m94.actualMarginPct}, avgC2C=${agg94.avgC2CMarginPct}`)
+    }
+    if (!pageSrc94.includes('badge={`${analytics.avgC2CMarginPct}%`}') || !pageSrc94.includes('badge={`${analytics.avgActualMarginPct}%`}')) {
+      failures94.push('OrderProfitAnalyticsPage.tsx missing profit % badges on KPI widgets')
+    }
+
+    const wb94 = buildProfitSteelAnalyticsWorkbook({ rows: [m94], analytics: agg94, filterLabel: 'WON · Overall', orgName: 'Myriad Storage Systems' })
+    const sheetNames94 = wb94?.SheetNames || []
+    if (sheetNames94[0] !== 'Executive Summary' || sheetNames94[1] !== 'Orders Breakdown' || sheetNames94[2] !== 'System Details') {
+      failures94.push(`Analytics Excel sheet structure invalid: ${JSON.stringify(sheetNames94)}`)
+    }
+    const execSheet94 = wb94.Sheets['Executive Summary']
+    const ordSheet94 = wb94.Sheets['Orders Breakdown']
+    const sysSheet94 = wb94.Sheets['System Details']
+    if (
+      execSheet94?.['B6']?.f !== "'Orders Breakdown'!L3" ||
+      execSheet94?.['B19']?.f !== 'IF(B6>0,B18/B6,0)' ||
+      execSheet94?.['B36']?.f !== 'B35/1000' ||
+      ordSheet94?.['Y2']?.f !== 'IF(L2>0,X2/L2,0)' ||
+      ordSheet94?.['AK2']?.f !== 'AJ2/1000' ||
+      ordSheet94?.['L3']?.f !== 'SUM(L2:L2)' ||
+      sysSheet94?.['L2']?.f !== 'K2/1000'
+    ) {
+      failures94.push(`Analytics Excel live formulas missing: execB6=${execSheet94?.['B6']?.f}, ordY2=${ordSheet94?.['Y2']?.f}, ordL3=${ordSheet94?.['L3']?.f}, sysL2=${sysSheet94?.['L2']?.f}`)
+    }
+
+    if (failures94.length === 0) {
+      logResult(94, 'Myriad Storage Systems Branding, Formula-Driven Analytics Excel & Profit % + Admin Guard', 'PASSED',
+        `Verified Myriad Storage Systems sidebar/placeholder branding, strict Owner/Admin route guards, Profit % widget badges (${agg94.avgC2CMarginPct}% C2C / ${agg94.avgActualMarginPct}% Actual), and 3-sheet live-formula Excel export (Executive Summary, Orders Breakdown, System Details).`)
+    } else {
+      logResult(94, 'Myriad Storage Systems Branding, Formula-Driven Analytics Excel & Profit % + Admin Guard', 'FAILED', failures94.join(' | '))
+    }
+  } catch (e) {
+    logResult(94, 'Myriad Storage Systems Branding, Formula-Driven Analytics Excel & Profit % + Admin Guard', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

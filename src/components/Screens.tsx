@@ -342,7 +342,7 @@ export function OrgGate({
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Apollo Storage Systems"
+            placeholder="e.g. Myriad Storage Systems"
             autoFocus
           />
         </label>

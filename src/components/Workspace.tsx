@@ -121,7 +121,19 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
+  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics']
+
+  useEffect(() => {
+    if (!isAdminOrOwner && ADMIN_ONLY_TABS.includes(tab)) {
+      setTab('dashboard')
+    }
+  }, [isAdminOrOwner, tab])
+
   const handleTabSwitch = useCallback((newTab: NavTab) => {
+    if (!isAdminOrOwner && (newTab === 'details' || newTab === 'approvals' || newTab === 'settings' || newTab === 'members' || newTab === 'activity' || newTab === 'business' || newTab === 'staff_analytics' || newTab === 'order_analytics')) {
+      toast('Owner / Admin access required for this page.', 'err')
+      return
+    }
     if (tab === 'calculator' && calculatorDirty && newTab !== 'calculator') {
       toast('Please save your changes first', 'err')
       setPendingTab(newTab)
@@ -142,7 +154,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     }
     setTab(newTab)
     setNavOpen(false)
-  }, [tab, calculatorDirty, hasUnsavedChanges, toast])
+  }, [isAdminOrOwner, tab, calculatorDirty, hasUnsavedChanges, toast])
 
   const [projects, setProjects] = useState<Project[]>([])
   const [dueReminders, setDueReminders] = useState<Project[]>([])

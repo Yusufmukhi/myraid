@@ -35,7 +35,9 @@ export function Navigation({
   return (
     <nav className="nav-sidebar">
       <div className="nav-org-pill">
-        <strong className="nav-org-name">{org?.name || 'Apollo Storage Systems'}</strong>
+        <strong className="nav-org-name">
+          {!org?.name || /^apollo(\s+storage\s+systems?)?$/i.test(org.name.trim()) ? 'Myriad Storage Systems' : org.name}
+        </strong>
         <span className="nav-org-role">{displayRole}</span>
       </div>
 
