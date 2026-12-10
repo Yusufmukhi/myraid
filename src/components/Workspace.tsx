@@ -73,6 +73,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   const [tab, setTab] = useState<NavTab>('dashboard')
   const [calculatorDirty, setCalculatorDirty] = useState(false)
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const calculatorSaveRef = useRef<(() => Promise<boolean>) | null>(null)
   const [showWorkspaceUnsavedModal, setShowWorkspaceUnsavedModal] = useState(false)
   const [pendingTab, setPendingTab] = useState<NavTab | null>(null)
@@ -126,6 +127,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setShowWorkspaceUnsavedModal(true)
       return
     }
+    if (tab === 'details' && hasUnsavedChanges && newTab !== 'details') {
+      toast('Please save your Calculation Details changes first', 'err')
+      setPendingTab(newTab)
+      setShowWorkspaceUnsavedModal(true)
+      return
+    }
     if (newTab !== 'calculator' && newTab !== 'details') {
       setJustCreatedProjectId(null)
       try {
@@ -134,7 +141,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     }
     setTab(newTab)
     setNavOpen(false)
-  }, [tab, calculatorDirty, toast])
+  }, [tab, calculatorDirty, hasUnsavedChanges, toast])
 
   const [projects, setProjects] = useState<Project[]>([])
   const [dueReminders, setDueReminders] = useState<Project[]>([])
@@ -365,6 +372,16 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       } catch {}
       const p = await api.projectGet(session.token, projectId)
       recordUserRecentProject(org.id, session.user_id || session.username, p.id)
+      setHasUnsavedChanges(false)
+      setCalculatorDirty(false)
+      try {
+        const cloned = JSON.parse(JSON.stringify(p))
+        lastSavedProjectSnapshotRef.current = cloned
+        setSavedProjectBaseline(cloned)
+      } catch {
+        lastSavedProjectSnapshotRef.current = p
+        setSavedProjectBaseline(p)
+      }
       setCurrentProject(p)
       setTab('calculator')
       setNavOpen(false)
@@ -580,6 +597,16 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setSelectedClientForNewProj('')
       setSelectedClientObjForNewProj(null)
       const fullProj = await api.projectGet(session.token, res.id)
+      setHasUnsavedChanges(false)
+      setCalculatorDirty(false)
+      try {
+        const cloned = JSON.parse(JSON.stringify(fullProj))
+        lastSavedProjectSnapshotRef.current = cloned
+        setSavedProjectBaseline(cloned)
+      } catch {
+        lastSavedProjectSnapshotRef.current = fullProj
+        setSavedProjectBaseline(fullProj)
+      }
       await loadProjects(res.id)
       setCurrentProject(fullProj)
       setTab('calculator')
@@ -880,10 +907,10 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   const totalPendingApprovals = pendingDiscountCount
 
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [isSavingProject, setIsSavingProject] = useState(false)
   const [detailsSystemIdx, setDetailsSystemIdx] = useState<number>(0)
   const lastSavedProjectSnapshotRef = useRef<Project | null>(null)
+  const [savedProjectBaseline, setSavedProjectBaseline] = useState<Project | null>(null)
 
   // Sync detailsSystemIdx and last saved snapshot when loaded project changes
   useEffect(() => {
@@ -894,9 +921,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     }
     if (currentProject && !hasUnsavedChanges) {
       try {
-        lastSavedProjectSnapshotRef.current = JSON.parse(JSON.stringify(currentProject))
+        const cloned = JSON.parse(JSON.stringify(currentProject))
+        lastSavedProjectSnapshotRef.current = cloned
+        setSavedProjectBaseline(cloned)
       } catch {
         lastSavedProjectSnapshotRef.current = currentProject
+        setSavedProjectBaseline(currentProject)
       }
     }
   }, [currentProject?.id])
@@ -1070,17 +1100,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
         const nextSavedProj = { ...proj, total: serverTotal, summary: finalSummaryWithChanges }
         try {
-          lastSavedProjectSnapshotRef.current = JSON.parse(JSON.stringify(nextSavedProj))
+          const cloned = JSON.parse(JSON.stringify(nextSavedProj))
+          lastSavedProjectSnapshotRef.current = cloned
+          setSavedProjectBaseline(cloned)
         } catch {
           lastSavedProjectSnapshotRef.current = nextSavedProj
+          setSavedProjectBaseline(nextSavedProj)
         }
         setCurrentProject((prev) => (prev ? { ...prev, total: serverTotal, summary: finalSummaryWithChanges } : null))
         setHasUnsavedChanges(false)
         if (showToast) toast('Saved & synced with server')
+        return true
       } catch (calcErr: any) {
         console.error('Server calculation failed:', calcErr)
         toast(`Server calculation failed: ${calcErr?.message || 'not saved'}`, 'err')
-        return
+        return false
       } finally {
         savingInFlightRef.current = false
         setIsSavingProject(false)
@@ -1334,18 +1368,33 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
         {currentProject && (
           <div className="row gap" style={{ alignItems: 'center', marginLeft: 16 }}>
-            {hasUnsavedChanges ? (
-              <button
-                type="button"
-                className="btn primary sm"
-                onClick={() => saveProjectToServer(currentProject, true)}
-                disabled={isSavingProject}
-                style={{ height: 28, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, background: '#2563eb' }}
-                title="Save changes to server (or wait 3s for idle auto-save)"
-              >
-                {isSavingProject ? <Spinner size={12} /> : '💾'}
-                {isSavingProject ? 'Saving…' : 'Save'}
-              </button>
+            {(hasUnsavedChanges || calculatorDirty) ? (
+              <>
+                <span
+                  className="chip warn font-mono"
+                  style={{ fontSize: 11, padding: '2px 8px' }}
+                  title="This quotation has unsaved modifications"
+                >
+                  ● Unsaved
+                </span>
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  onClick={async () => {
+                    if (tab === 'calculator' && calculatorSaveRef.current) {
+                      await calculatorSaveRef.current()
+                    } else {
+                      await saveProjectToServer(currentProject, true)
+                    }
+                  }}
+                  disabled={isSavingProject}
+                  style={{ height: 28, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, background: '#2563eb' }}
+                  title="Save changes to server"
+                >
+                  {isSavingProject ? <Spinner size={12} /> : '💾'}
+                  {isSavingProject ? 'Saving…' : 'Save'}
+                </button>
+              </>
             ) : (
               <span className="tiny font-mono" style={{ color: '#10b981', background: '#ecfdf5', padding: '2px 8px', borderRadius: 4, border: '1px solid #a7f3d0', fontSize: 11 }}>
                 ✓ Saved
@@ -1614,15 +1663,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 session={session}
                 org={org}
                 project={currentProject}
+                savedProjectBaseline={savedProjectBaseline || currentProject}
+                workspaceUnsaved={hasUnsavedChanges}
                 wb={baseWb}
                 c2cWb={c2cWb}
                 isNewlyCreated={justCreatedProjectId === currentProject.id}
                 onProjectUpdated={async (p) => {
                   try {
-                    lastSavedProjectSnapshotRef.current = JSON.parse(JSON.stringify(p))
+                    const cloned = JSON.parse(JSON.stringify(p))
+                    lastSavedProjectSnapshotRef.current = cloned
+                    setSavedProjectBaseline(cloned)
                   } catch {
                     lastSavedProjectSnapshotRef.current = p
+                    setSavedProjectBaseline(p)
                   }
+                  setHasUnsavedChanges(false)
                   setCurrentProject(p)
                   await loadProjects(p.id)
                 }}
@@ -1739,6 +1794,26 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               const tplFormulaMap = currentProject.template_snapshot?.definition
                 ? extractTemplateFormulaOverrides(currentProject.template_snapshot.definition)
                 : undefined
+              const detailsUnsavedDiffs = (hasUnsavedChanges && savedProjectBaseline)
+                ? detectMultiSystemChanges(
+                    savedProjectBaseline,
+                    {
+                      name: currentProject.name,
+                      status: currentProject.status,
+                      profitPct: currentProject.summary?.profit_pct ?? currentProject.inputs?.['__profit_pct'],
+                      discountPct: currentProject.summary?.discount_pct ?? currentProject.inputs?.['__discount_pct'],
+                      includeInstallation: currentProject.summary?.include_installation,
+                      extraAmount: currentProject.summary?.extra_amount,
+                      total: currentProject.total,
+                      inputs: currentProject.inputs,
+                      formulaOverrides: currentProject.formula_overrides,
+                      c2cOverrides: currentProject.summary?.c2c_overrides,
+                      c2cFormulaOverrides: currentProject.summary?.c2c_formula_overrides,
+                      systems: detailSystems,
+                    },
+                    baseWb,
+                  )
+                : []
               return (
                 <CalculationDetails
                   wb={baseWb}
@@ -1761,7 +1836,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                   projectId={currentProject.id}
                   projectName={currentProject.name}
                   onSave={() => saveProjectToServer(currentProject, true)}
-                  hasUnsavedChanges={hasUnsavedChanges}
+                  hasUnsavedChanges={hasUnsavedChanges || calculatorDirty}
+                  unsavedDiffs={detailsUnsavedDiffs}
                   isSavingProject={isSavingProject}
                 />
               )
@@ -2537,6 +2613,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 className="btn sm"
                 style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }}
                 onClick={() => {
+                  if (tab === 'details' && lastSavedProjectSnapshotRef.current) {
+                    const reverted = JSON.parse(JSON.stringify(lastSavedProjectSnapshotRef.current))
+                    setCurrentProject(reverted)
+                    baseWb.setOverrides(reverted.inputs || {})
+                    baseWb.setFormulaOverrides(reverted.formula_overrides || {})
+                    setHasUnsavedChanges(false)
+                  }
                   setCalculatorDirty(false)
                   setShowWorkspaceUnsavedModal(false)
                   if (pendingTab) {
@@ -2552,7 +2635,17 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 type="button"
                 className="btn primary sm"
                 onClick={async () => {
-                  if (calculatorSaveRef.current) {
+                  if (tab === 'details' && currentProject) {
+                    const ok = await saveProjectToServer(currentProject, true)
+                    if (ok) {
+                      setShowWorkspaceUnsavedModal(false)
+                      if (pendingTab) {
+                        setTab(pendingTab)
+                        setPendingTab(null)
+                        setNavOpen(false)
+                      }
+                    }
+                  } else if (calculatorSaveRef.current) {
                     const ok = await calculatorSaveRef.current()
                     if (ok) {
                       setCalculatorDirty(false)

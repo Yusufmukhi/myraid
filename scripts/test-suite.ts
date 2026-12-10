@@ -3357,7 +3357,7 @@ async function runAllTests() {
       projPageSrc.includes('buildOfficialQtnNo(res.name || nm, revNow)')
 
     const savedOnlyPdfOk =
-      calcSrc.includes('const savedProject: Project = dirty') &&
+      (calcSrc.includes('const savedProject: Project = effectiveDirty') || calcSrc.includes('const savedProject: Project = dirty')) &&
       calcSrc.includes('initialSets={savedSets}') &&
       calcSrc.includes('wb={savedWb}') &&
       calcSrc.includes('Preserve last saved calculator specs/inputs when calculator has unsaved changes')
@@ -5894,6 +5894,122 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(91, 'Excel Total cal Column U PrintArea & Total Amount (Incl. GST) Above C2C', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 92: Client Relations Bays & Sets Column, Saved/Unsaved Sync & Download/WhatsApp Block Diffs
+  // ============================================================================
+  try {
+    const failures92: string[] = []
+    const { extractQuotationBaysAndSets } = await import('../src/components/pages/ClientRelationsPage')
+    const { detectMultiSystemChanges } = await import('../src/lib/auditDiff')
+
+    // 1. Single-system & multi-system Bays & Sets extraction
+    const singleProj92: any = {
+      id: 'p92-single',
+      inputs: { 'Total cal!A3': 8, 'Total cal!G4': 2 },
+      summary: {
+        systems: [{ id: '1', name: 'SYSTEM A', quantity: 2, unit: 'SET', overrides: { 'Total cal!A3': 8 } }],
+      },
+    }
+    const singleBS = extractQuotationBaysAndSets(singleProj92)
+    if (singleBS.isMultiSystem || singleBS.systems[0]?.bay !== 4 || singleBS.systems[0]?.sets !== 2) {
+      failures92.push(`Single-system Bays & Sets mismatch: ${JSON.stringify(singleBS)}`)
+    }
+
+    const multiProj92: any = {
+      id: 'p92-multi',
+      inputs: { 'Total cal!A3': 8 },
+      summary: {
+        systems: [
+          { id: '1', name: 'SYSTEM A', quantity: 2, unit: 'SET', overrides: { 'Total cal!A3': 8 } },
+          { id: '2', name: 'SYSTEM B', quantity: 3, unit: 'SET', overrides: { 'Total cal!A3': 6 } },
+        ],
+      },
+    }
+    const multiBS = extractQuotationBaysAndSets(multiProj92)
+    if (
+      !multiBS.isMultiSystem ||
+      multiBS.systems.length !== 2 ||
+      multiBS.totalSets !== 5 ||
+      multiBS.systems[0].bay !== 4 ||
+      multiBS.systems[0].sets !== 2 ||
+      multiBS.systems[1].bay !== 3 ||
+      multiBS.systems[1].sets !== 3
+    ) {
+      failures92.push(`Multi-system Bays & Sets mismatch: ${JSON.stringify(multiBS)}`)
+    }
+
+    // 2. Saved vs Unsaved Qty difference detection (2 -> 3)
+    const savedSnap92: any = {
+      id: 'p92-diff',
+      name: 'QTN 92',
+      status: 'quoted',
+      total: 472000,
+      inputs: { 'Total cal!A3': 8, 'Total cal!G4': 2 },
+      summary: {
+        profit_pct: 25,
+        discount_pct: 0,
+        include_installation: true,
+        extra_amount: 0,
+        systems: [{ id: '1', name: 'SYSTEM A', quantity: 2, unit: 'SET', overrides: { 'Total cal!A3': 8, 'Total cal!G4': 2 } }],
+      },
+    }
+    const unsavedDiffs92 = detectMultiSystemChanges(
+      savedSnap92,
+      {
+        name: 'QTN 92',
+        status: 'quoted',
+        profitPct: 25,
+        discountPct: 0,
+        includeInstallation: true,
+        extraAmount: 0,
+        total: 650000,
+        inputs: { 'Total cal!A3': 8, 'Total cal!G4': 3 },
+        systems: [{ id: '1', name: 'SYSTEM A', quantity: 3, unit: 'SET', overrides: { 'Total cal!A3': 8, 'Total cal!G4': 3 } }],
+      },
+    )
+    const setQtyDiff = unsavedDiffs92.find((d) => d.key === 'sys_0_qty')
+    const dfmuQtyDiff = unsavedDiffs92.find((d) => d.key.includes('Total cal!G4'))
+    if (setQtyDiff?.oldVal !== '2' || setQtyDiff?.newVal !== '3' || dfmuQtyDiff?.oldVal !== '2' || dfmuQtyDiff?.newVal !== '3') {
+      failures92.push(`Saved vs Unsaved Qty diff mismatch: ${JSON.stringify(unsavedDiffs92)}`)
+    }
+
+    // 3. Structural wiring checks across ClientRelationsPage, Workspace, CalculatorPage, CalculationDetails, OfficialQuotationDocument, UnsavedChangesBlockModal
+    const crSrc92 = fs.readFileSync('src/components/pages/ClientRelationsPage.tsx', 'utf8')
+    const wsSrc92 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const calcSrc92 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const cdSrc92 = fs.readFileSync('src/components/pages/CalculationDetails.tsx', 'utf8')
+    const pdfSrc92 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const modalSrc92 = fs.readFileSync('src/components/ui/UnsavedChangesBlockModal.tsx', 'utf8')
+
+    if (!crSrc92.includes('Bays &amp; Sets') || !crSrc92.includes('Multiple Systems (') || !crSrc92.includes('expandedSystemProjIds')) {
+      failures92.push('ClientRelationsPage missing Bays & Sets column or clickable Multiple Systems breakdown')
+    }
+    if (!wsSrc92.includes('{(hasUnsavedChanges || calculatorDirty) ?') || !wsSrc92.includes('savedProjectBaseline={savedProjectBaseline || currentProject}') || !wsSrc92.includes("tab === 'details' && hasUnsavedChanges")) {
+      failures92.push('Workspace missing global calculatorDirty/hasUnsavedChanges sync or savedProjectBaseline wiring')
+    }
+    if (!calcSrc92.includes('const effectiveDirty = dirty || Boolean(workspaceUnsaved)') || !calcSrc92.includes('if (effectiveDirty)') || !calcSrc92.includes('setUnsavedDownloadAction(')) {
+      failures92.push('CalculatorPage missing effectiveDirty sync or Excel download unsaved guard')
+    }
+    if (!cdSrc92.includes('setShowUnsavedDownloadModal(true)') || !cdSrc92.includes('UnsavedChangesBlockModal')) {
+      failures92.push('CalculationDetails missing UnsavedChangesBlockModal Excel download guard')
+    }
+    if (!pdfSrc92.includes("if (blockIfUnsaved('Download PDF')) return") || !pdfSrc92.includes("if (blockIfUnsaved('Share on WhatsApp')) return") || !pdfSrc92.includes('pdfDirtyChanges') || pdfSrc92.includes('Showing saved quotation data')) {
+      failures92.push('OfficialQuotationDocument missing PDF/WhatsApp unsaved block or stale "Showing saved quotation data" banner text')
+    }
+    if (!modalSrc92.includes('Saved vs Unsaved Differences') || !modalSrc92.includes('Unsaved (Current)')) {
+      failures92.push('UnsavedChangesBlockModal missing Saved vs Unsaved diff comparison table')
+    }
+
+    if (failures92.length === 0) {
+      logResult(92, 'Client Relations Bays & Sets Column, Saved/Unsaved Sync & Download/WhatsApp Block Diffs', 'PASSED',
+        'Verified Bays & Sets column (single system Bays/Sets + expandable Multiple Systems), Workspace/Calculator/Details/PDF unsaved status sync, blocked PDF/WhatsApp/Print/Excel exports until saved, and Saved vs Unsaved diff display (2 → 3).')
+    } else {
+      logResult(92, 'Client Relations Bays & Sets Column, Saved/Unsaved Sync & Download/WhatsApp Block Diffs', 'FAILED', failures92.join(' | '))
+    }
+  } catch (e) {
+    logResult(92, 'Client Relations Bays & Sets Column, Saved/Unsaved Sync & Download/WhatsApp Block Diffs', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

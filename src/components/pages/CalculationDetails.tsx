@@ -5,8 +5,10 @@ import { EXTRA_EDITABLE } from '../../lib/inputs'
 import { filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../lib/model'
 import { exportWorkbookToXLSX } from '../../lib/excelExport'
 import { api, Org, Session } from '../../lib/api'
+import { ValueChange } from '../../lib/revision'
 import { Icon, NumField, useUI } from '../ui'
 import { QuotationActivityModal } from '../ui/QuotationActivityModal'
+import { UnsavedChangesBlockModal } from '../ui/UnsavedChangesBlockModal'
 
 interface Props {
   wb: Workbook
@@ -31,8 +33,9 @@ interface Props {
   initialWorkbookType?: 'actual' | 'c2c'
   hideWorkbookToggle?: boolean
   hideExcelDownload?: boolean
-  onSave?: () => void
+  onSave?: () => Promise<boolean | void> | void
   hasUnsavedChanges?: boolean
+  unsavedDiffs?: ValueChange[]
   isSavingProject?: boolean
 }
 
@@ -76,6 +79,7 @@ export function CalculationDetails({
   hideExcelDownload,
   onSave,
   hasUnsavedChanges,
+  unsavedDiffs = [],
   isSavingProject,
 }: Props) {
   const { toast } = useUI()
@@ -216,6 +220,7 @@ export function CalculationDetails({
   const [fetchError, setFetchError] = useState<string | null>(null)
   const [renderVer, setRenderVer] = useState(0)
   const [showActivityModal, setShowActivityModal] = useState(false)
+  const [showUnsavedDownloadModal, setShowUnsavedDownloadModal] = useState(false)
 
   // Fetch full 15 worksheets securely from server on demand for Owner/Admin
   useEffect(() => {
@@ -324,6 +329,11 @@ export function CalculationDetails({
   }, [serverWb, wb, c2cWb, renderVer, effectiveSysOverrides, effectiveSysFormulaOverrides, effectiveSysC2COverrides, effectiveSysC2CFormulaOverrides])
 
   const handleDownloadExcel = () => {
+    if (hasUnsavedChanges) {
+      toast('Quotation has unsaved changes. Save first before downloading Excel.', 'err')
+      setShowUnsavedDownloadModal(true)
+      return
+    }
     try {
       const activeSys = systems?.[currentSystemIdx] || systems?.[0]
       const sysName = (activeSys?.name || 'System').replace(/\s+/g, '_')
@@ -622,11 +632,16 @@ export function CalculationDetails({
               📜 Activity Log
             </button>
           )}
+          {hasUnsavedChanges && (
+            <span className="chip warn" style={{ fontSize: 11, padding: '2px 8px' }}>
+              ● Unsaved
+            </span>
+          )}
           {onSave && (
             <button
               type="button"
               className={`btn sm ${hasUnsavedChanges ? 'primary' : 'ghost'}`}
-              onClick={onSave}
+              onClick={() => onSave()}
               disabled={isSavingProject}
               style={{ height: 28, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8 }}
               title="Save worksheet changes to server"
@@ -918,6 +933,15 @@ export function CalculationDetails({
           projectName={projectName}
         />
       )}
+
+      <UnsavedChangesBlockModal
+        open={showUnsavedDownloadModal}
+        actionLabel="Download Excel"
+        diffs={unsavedDiffs}
+        onClose={() => setShowUnsavedDownloadModal(false)}
+        onSave={onSave}
+        saveButtonText="Save Changes Now"
+      />
     </div>
   )
 }

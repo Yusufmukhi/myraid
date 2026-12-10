@@ -16,7 +16,9 @@ import {
   getFiscalYear,
   getProjectFiscalYear,
   syncQtnNoFiscalYear,
+  ValueChange,
 } from '../../lib/revision'
+import { UnsavedChangesBlockModal } from '../ui/UnsavedChangesBlockModal'
 import {
   getSavedClients,
   getVisibleClientsForUser,
@@ -1029,6 +1031,8 @@ interface Props {
   initialSets?: QuotationSet[]
   totalCombinedBodies?: number
   isUnsavedWarning?: boolean
+  unsavedDiffs?: ValueChange[]
+  onSaveFromParent?: () => Promise<boolean | void> | void
   isBayZeroOverride?: boolean
   onClose: () => void
   onSaveClientInfo?: (
@@ -1378,6 +1382,8 @@ export function OfficialQuotationDocument({
   initialSets,
   totalCombinedBodies: propTotalCombinedBodies,
   isUnsavedWarning,
+  unsavedDiffs = [],
+  onSaveFromParent,
   isBayZeroOverride,
   onClose,
   onSaveClientInfo,
@@ -3095,9 +3101,70 @@ export function OfficialQuotationDocument({
     )
 
   const lastSavedPdfSnapshotRef = useRef<PdfEditSnapshot | null>(null)
+  const [pdfBaselineSnap, setPdfBaselineSnap] = useState<PdfEditSnapshot | null>(null)
+  const [blockedExportAction, setBlockedExportAction] = useState<string | null>(null)
+
   useEffect(() => {
-    lastSavedPdfSnapshotRef.current = buildPdfAuditSnapshot()
+    const snap = buildPdfAuditSnapshot()
+    lastSavedPdfSnapshotRef.current = snap
+    setPdfBaselineSnap(snap)
   }, [project.id])
+
+  const pdfDirtyChanges = useMemo<ValueChange[]>(() => {
+    if (!pdfBaselineSnap) return []
+    const currentSnap = buildPdfAuditSnapshot()
+    return detectPdfEditChanges(pdfBaselineSnap, currentSnap)
+  }, [
+    pdfBaselineSnap,
+    clientInfo,
+    effectiveQuotationMode,
+    profitPct,
+    includeInstallation,
+    extraAmount,
+    includeFullProposal,
+    showBodiesTable,
+    bodyPlacement,
+    placeBodyOnPage1,
+    tableScale,
+    tableDensity,
+    systemsPerPageSetting,
+    goodsColWidths,
+    bodyColWidths,
+    sets,
+    lineItems,
+    bodyItems,
+    termsList,
+    redSpecs,
+    proposalSpecs,
+  ])
+
+  const hasCalcUnsaved = Boolean(isUnsavedWarning)
+  const hasPdfUnsaved = pdfDirtyChanges.length > 0
+  const hasAnyUnsaved = hasCalcUnsaved || hasPdfUnsaved
+  const combinedUnsavedDiffs = useMemo<ValueChange[]>(() => {
+    return [
+      ...(hasCalcUnsaved ? (unsavedDiffs || []) : []),
+      ...pdfDirtyChanges,
+    ]
+  }, [hasCalcUnsaved, unsavedDiffs, pdfDirtyChanges])
+
+  const blockIfUnsaved = (actionLabel: string): boolean => {
+    if (!hasAnyUnsaved) return false
+    toast(`Quotation has unsaved changes. Please save before ${actionLabel.toLowerCase()}.`, 'err')
+    setBlockedExportAction(actionLabel)
+    return true
+  }
+
+  const handleSaveFromWarningModal = async (): Promise<boolean> => {
+    if (hasCalcUnsaved && onSaveFromParent) {
+      const ok = await onSaveFromParent()
+      if (ok === false) return false
+    }
+    if (hasPdfUnsaved) {
+      await handleSave()
+    }
+    return true
+  }
 
   // Quotation download file name builder (sanitized for Windows/Mac/Linux OS file save dialogs)
   const getQuotationFileName = () => {
@@ -3266,6 +3333,7 @@ export function OfficialQuotationDocument({
   }
 
   const handleDirectDownload = async () => {
+    if (blockIfUnsaved('Download PDF')) return
     if (!grandTotal || grandTotal <= 0 || isNaN(grandTotal)) {
       toast('Quotation calculations are incomplete or total is 0. Please verify specifications before downloading PDF.', 'err')
       return
@@ -3357,6 +3425,7 @@ export function OfficialQuotationDocument({
   }
 
   const handleWhatsAppShare = async () => {
+    if (blockIfUnsaved('Share on WhatsApp')) return
     if (!grandTotal || grandTotal <= 0 || isNaN(grandTotal)) {
       toast('Quotation calculations are incomplete or total is 0. Please verify specifications before sharing on WhatsApp.', 'err')
       return
@@ -3472,6 +3541,7 @@ export function OfficialQuotationDocument({
   }
 
   const handlePrint = () => {
+    if (blockIfUnsaved('Print / Save PDF')) return
     if (!grandTotal || grandTotal <= 0 || isNaN(grandTotal)) {
       toast('Quotation calculations are incomplete or total is 0. Please verify specifications before printing.', 'err')
       return
@@ -3615,6 +3685,7 @@ export function OfficialQuotationDocument({
           audit_changes: changeStrings,
         })
         lastSavedPdfSnapshotRef.current = nextSnap
+        setPdfBaselineSnap(nextSnap)
         toast(changeStrings.length > 0 ? `Saved ${changeStrings.length} PDF change${changeStrings.length > 1 ? 's' : ''}` : 'Quotation changes saved successfully!')
       } catch (err) {
         toast((err as Error).message, 'err')
@@ -4008,10 +4079,22 @@ export function OfficialQuotationDocument({
           THE EXACT OFFICIAL 5-PAGE PROPOSAL DOCUMENT
           ========================================================================= */}
       <div className={`official-document-scroll-container ${mobileView === 'sidebar' ? 'mobile-hidden' : ''}`} id="official-quotation-pages" style={{ '--pdf-table-font-size': tableFontSize, '--pdf-table-padding': tablePadding } as React.CSSProperties}>
-        {isUnsavedWarning && !justSaved && (
-          <div className="no-print" style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', padding: '8px 14px', fontSize: '12px', borderRadius: '6px', margin: '0 auto 12px auto', maxWidth: '210mm', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span>⚠️</span>
-            <span><strong>Showing saved quotation data.</strong> Click <strong>Save</strong> in the calculator to apply unsaved edits.</span>
+        {hasAnyUnsaved && (
+          <div className="no-print" style={{ background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca', padding: '10px 14px', fontSize: '12px', borderRadius: '6px', margin: '0 auto 12px auto', maxWidth: '210mm', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span>⚠️</span>
+              <span>
+                <strong>Quotation is Unsaved</strong> ({combinedUnsavedDiffs.length > 0 ? `${combinedUnsavedDiffs.length} pending change${combinedUnsavedDiffs.length > 1 ? 's' : ''}` : 'pending edits'}). Preview reflects last saved baseline — <strong>Download &amp; WhatsApp are blocked until saved.</strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn primary sm"
+              onClick={() => setBlockedExportAction('Review & Save Changes')}
+              style={{ fontSize: '11px', padding: '4px 10px', whiteSpace: 'nowrap' }}
+            >
+              View Differences &amp; Save
+            </button>
           </div>
         )}
 
@@ -5853,6 +5936,15 @@ export function OfficialQuotationDocument({
                     <span className="chip primary sm" style={{ fontSize: '10px', padding: '1px 6px' }}>
                       A4 {actualTotalPages}P
                     </span>
+                    {hasAnyUnsaved ? (
+                      <span className="chip warn sm" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                        ● Unsaved
+                      </span>
+                    ) : (
+                      <span className="chip ok sm" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                        ✓ Saved
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -5889,12 +5981,20 @@ export function OfficialQuotationDocument({
                 </button>
                 <button
                   type="button"
-                  className="btn ghost sm"
-                  onClick={handleSave}
+                  className={`btn sm ${hasAnyUnsaved ? 'primary' : 'ghost'}`}
+                  onClick={async () => {
+                    if (hasCalcUnsaved && onSaveFromParent) {
+                      const ok = await onSaveFromParent()
+                      if (ok === false) return
+                      if (hasPdfUnsaved) await handleSave()
+                    } else {
+                      await handleSave()
+                    }
+                  }}
                   title="Save changes to project"
                   style={{ fontSize: '11.5px', padding: '6px 8px', justifyContent: 'center' }}
                 >
-                  {Icon.check} Save
+                  {hasAnyUnsaved ? '💾 Save Changes' : <>{Icon.check} Save</>}
                 </button>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginBottom: '10px' }}>
@@ -9279,6 +9379,14 @@ export function OfficialQuotationDocument({
           </div>
         </div>
       )}
+      <UnsavedChangesBlockModal
+        open={Boolean(blockedExportAction)}
+        actionLabel={blockedExportAction || 'Download / Share'}
+        diffs={combinedUnsavedDiffs}
+        onClose={() => setBlockedExportAction(null)}
+        onSave={handleSaveFromWarningModal}
+        saveButtonText="Save Changes Now"
+      />
     </div>,
     document.body
   )

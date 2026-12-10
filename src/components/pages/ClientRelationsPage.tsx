@@ -6,6 +6,7 @@ import {
   getSavedClients,
 } from '../../lib/clientDirectory'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
+import { detectSystemBayCount } from '../../lib/calculatorCore'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -58,6 +59,62 @@ function getPageNumbers(current: number, total: number): (number | string)[] {
   return [1, '...', current - 1, current, current + 1, '...', total]
 }
 
+export interface SystemBaysAndSetsInfo {
+  name: string
+  bay: number
+  sets: number
+  unit: string
+}
+
+export interface QuotationBaysAndSetsSummary {
+  isMultiSystem: boolean
+  systems: SystemBaysAndSetsInfo[]
+  totalSets: number
+}
+
+export function extractQuotationBaysAndSets(proj: Project): QuotationBaysAndSetsSummary {
+  const sum: any = proj?.summary || {}
+  const rawSystems: any[] = Array.isArray(sum.systems) ? sum.systems : []
+  const rawSets: any[] = Array.isArray(sum.quotation_sets) ? sum.quotation_sets : []
+
+  const extractSingle = (sys: any, qSet: any, idx: number, fallbackOv?: Record<string, any>): SystemBaysAndSetsInfo => {
+    const mergedOv = {
+      ...(fallbackOv || {}),
+      ...(sys?.overrides || {}),
+      ...(qSet?.overrides || {}),
+    }
+    const detectedBay =
+      detectSystemBayCount(sys, mergedOv) ??
+      detectSystemBayCount(qSet, mergedOv) ??
+      Number(sys?.bay ?? sys?.bay_count ?? qSet?.bay ?? qSet?.bay_count ?? 0)
+    const bay = Math.max(0, Math.round(Number(detectedBay) || 0))
+    const setsRaw = sys?.quantity ?? qSet?.quantity ?? 1
+    const sets = Math.max(0, Math.round(Number(setsRaw) || 0))
+    const unit = String(sys?.unit || qSet?.unit || 'SET').trim() || 'SET'
+    const name = String(sys?.name || qSet?.system_title || `SYSTEM ${String.fromCharCode(65 + idx)}`).trim()
+    return { name, bay, sets, unit }
+  }
+
+  let systems: SystemBaysAndSetsInfo[] = []
+  if (rawSystems.length > 0) {
+    systems = rawSystems.map((sys, idx) => {
+      const qSet = rawSets.find((qs) => qs?.id !== undefined && sys?.id !== undefined && String(qs.id) === String(sys.id)) ?? rawSets[idx]
+      return extractSingle(sys, qSet, idx, idx === 0 ? (proj?.inputs || {}) : undefined)
+    })
+  } else if (rawSets.length > 0) {
+    systems = rawSets.map((qs, idx) => extractSingle(undefined, qs, idx, idx === 0 ? (proj?.inputs || {}) : undefined))
+  } else {
+    systems = [extractSingle(undefined, undefined, 0, proj?.inputs || {})]
+  }
+
+  const totalSets = systems.reduce((acc, s) => acc + s.sets, 0)
+  return {
+    isMultiSystem: systems.length > 1,
+    systems,
+    totalSets,
+  }
+}
+
 export function ClientRelationsPage({
   session,
   org,
@@ -77,6 +134,7 @@ export function ClientRelationsPage({
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'won' | 'lost'>('all')
   const [sortBy, setSortBy] = useState<'quotes_desc' | 'value_desc' | 'name_asc'>('quotes_desc')
   const [expandedClients, setExpandedClients] = useState<Set<string>>(new Set())
+  const [expandedSystemProjIds, setExpandedSystemProjIds] = useState<Set<string>>(new Set())
   const [currentPage, setCurrentPage] = useState(1)
   const PAGE_SIZE = 12
 
@@ -741,10 +799,11 @@ export function ClientRelationsPage({
                         <table className="cr-table">
                           <thead>
                             <tr>
-                              <th style={{ width: '28%' }}>Quotation / Project</th>
-                              <th style={{ width: '20%' }}>Handled / Created By</th>
-                              <th style={{ width: '18%' }}>Shared With</th>
-                              <th style={{ width: '11%' }}>Status</th>
+                              <th style={{ width: '23%' }}>Quotation / Project</th>
+                              <th style={{ width: '16%' }}>Handled / Created By</th>
+                              <th style={{ width: '14%' }}>Shared With</th>
+                              <th style={{ width: '15%' }}>Bays &amp; Sets</th>
+                              <th style={{ width: '9%' }}>Status</th>
                               <th style={{ width: '13%', textAlign: 'right' }}>Total Value (Incl. GST)</th>
                               <th style={{ width: '10%', textAlign: 'right' }}>Action</th>
                             </tr>
@@ -777,6 +836,8 @@ export function ClientRelationsPage({
                                     ),
                                   )
                               const { withGst, beforeGst } = resolveQuotationAmounts(proj)
+                              const baysSets = extractQuotationBaysAndSets(proj)
+                              const isSysBreakdownOpen = expandedSystemProjIds.has(proj.id)
 
                               const stNorm = String(proj.status || '').trim().toLowerCase()
                               const isLoss = proj.is_archived || stNorm === 'loss' || stNorm === 'archived' || stNorm === 'lost'
@@ -849,6 +910,95 @@ export function ClientRelationsPage({
                                       </div>
                                     ) : (
                                       <span className="tiny muted">Private (Not shared)</span>
+                                    )}
+                                  </td>
+
+                                  {/* Bays & Sets */}
+                                  <td>
+                                    {!baysSets.isMultiSystem ? (
+                                      <div>
+                                        <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '12.5px' }}>
+                                          {baysSets.systems[0].bay} {baysSets.systems[0].bay === 1 ? 'Bay' : 'Bays'}
+                                        </div>
+                                        <div className="tiny muted font-mono" style={{ fontSize: '11px', marginTop: '2px' }}>
+                                          {baysSets.systems[0].sets}{' '}
+                                          {baysSets.systems[0].unit.toUpperCase() === 'SET'
+                                            ? (baysSets.systems[0].sets === 1 ? 'Set' : 'Sets')
+                                            : baysSets.systems[0].unit}
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            setExpandedSystemProjIds((prev) => {
+                                              const next = new Set(prev)
+                                              if (next.has(proj.id)) next.delete(proj.id)
+                                              else next.add(proj.id)
+                                              return next
+                                            })
+                                          }}
+                                          title="Click to view bays and sets for each system"
+                                          style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                            background: isSysBreakdownOpen ? '#dbeafe' : '#eff6ff',
+                                            color: '#1d4ed8',
+                                            border: '1px solid #bfdbfe',
+                                            borderRadius: '6px',
+                                            padding: '3px 8px',
+                                            fontSize: '11px',
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          <span>Multiple Systems ({baysSets.systems.length})</span>
+                                          <span>{isSysBreakdownOpen ? '▴' : '▾'}</span>
+                                        </button>
+                                        <div className="tiny muted font-mono" style={{ fontSize: '10.5px', marginTop: '3px' }}>
+                                          {baysSets.totalSets} Total {baysSets.totalSets === 1 ? 'Set' : 'Sets'}
+                                        </div>
+                                        {isSysBreakdownOpen && (
+                                          <div
+                                            style={{
+                                              marginTop: '6px',
+                                              padding: '6px 8px',
+                                              background: '#f8fafc',
+                                              border: '1px solid #e2e8f0',
+                                              borderRadius: '6px',
+                                              display: 'flex',
+                                              flexDirection: 'column',
+                                              gap: '4px',
+                                            }}
+                                          >
+                                            {baysSets.systems.map((sysInfo, sIdx) => (
+                                              <div
+                                                key={`${sysInfo.name}-${sIdx}`}
+                                                style={{
+                                                  display: 'flex',
+                                                  justifyContent: 'space-between',
+                                                  gap: '8px',
+                                                  fontSize: '11px',
+                                                  color: '#1e293b',
+                                                  borderBottom: sIdx < baysSets.systems.length - 1 ? '1px dashed #e2e8f0' : 'none',
+                                                  paddingBottom: sIdx < baysSets.systems.length - 1 ? '3px' : 0,
+                                                }}
+                                              >
+                                                <strong style={{ color: '#0f172a' }}>{sysInfo.name}</strong>
+                                                <span className="font-mono" style={{ whiteSpace: 'nowrap', color: '#1d4ed8', fontWeight: 600 }}>
+                                                  {sysInfo.bay} {sysInfo.bay === 1 ? 'Bay' : 'Bays'} · {sysInfo.sets}{' '}
+                                                  {sysInfo.unit.toUpperCase() === 'SET'
+                                                    ? (sysInfo.sets === 1 ? 'Set' : 'Sets')
+                                                    : sysInfo.unit}
+                                                </span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
                                     )}
                                   </td>
 

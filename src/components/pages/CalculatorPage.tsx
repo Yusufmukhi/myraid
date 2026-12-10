@@ -10,7 +10,7 @@ import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverride
 
 import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX, MultiSystemExcelEntry } from '../../lib/excelExport'
 import { cleanCopiedNumber, cleanCopiedText } from '../../lib/cleanText'
-import { parseRevision } from '../../lib/revision'
+import { parseRevision, ValueChange } from '../../lib/revision'
 import { detectMultiSystemChanges } from '../../lib/auditDiff'
 
 import { fetchClientIp, getCachedClientIp } from '../../lib/clientInfo'
@@ -19,6 +19,7 @@ import { getSavedClients, mergeClientSharedWith } from '../../lib/clientDirector
 
 import { Icon, Spinner, useUI } from '../ui'
 import { QuotationActivityModal } from '../ui/QuotationActivityModal'
+import { UnsavedChangesBlockModal } from '../ui/UnsavedChangesBlockModal'
 
 import {
 
@@ -98,6 +99,8 @@ interface Props {
   org: Org
 
   project: Project
+  savedProjectBaseline?: Project
+  workspaceUnsaved?: boolean
 
   wb: Workbook
   c2cWb?: Workbook
@@ -559,6 +562,8 @@ export function CalculatorPage({
   org,
 
   project,
+  savedProjectBaseline,
+  workspaceUnsaved = false,
 
   wb,
   c2cWb,
@@ -755,27 +760,34 @@ export function CalculatorPage({
   const [formulaOverrides, setFormulaOverrides] = useState<Record<string, string>>(project.formula_overrides ?? {})
 
   const [baseline, setBaseline] = useState(() => {
-    const resolvedIncInst = resolveProjectIncludeInstallation(project)
-    const initSystems = (project.summary?.quotation_mode === 'unit_wise')
+    const baselineSrc = savedProjectBaseline || project
+    const resolvedIncInst = resolveProjectIncludeInstallation(baselineSrc)
+    const rawBaseOv = sanitizeOverrides(baselineSrc.inputs ?? {})
+    if (rawBaseOv['__include_installation'] === undefined) {
+      rawBaseOv['__include_installation'] = resolvedIncInst ? 1 : 0
+    }
+    const cleanBaseOv = cleanOverrides(wb, rawBaseOv)
+    const initSystems = (baselineSrc.summary?.quotation_mode === 'unit_wise')
       ? [
           {
             id: '1',
             name: 'SYSTEM A',
-            quantity: 1,
+            quantity: baselineSrc.summary?.systems?.[0]?.quantity ? Math.max(1, Number(baselineSrc.summary.systems[0].quantity)) : 1,
             unit: 'SET',
-            overrides: cleanOverrides(wb, sanitizeOverrides(project.inputs ?? {})),
-            formulaOverrides: project.formula_overrides ?? {},
+            overrides: cleanBaseOv,
+            formulaOverrides: baselineSrc.formula_overrides ?? {},
             includeInstallation: resolvedIncInst,
-            extraAmount: Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
+            extraAmount: Number(baselineSrc.inputs?.['__extra_amount'] ?? baselineSrc.summary?.extra_amount ?? 0),
           },
         ]
-      : (project.summary?.systems && Array.isArray(project.summary.systems) && project.summary.systems.length > 0)
-      ? project.summary.systems.map((s: any, idx: number) => ({
+      : (baselineSrc.summary?.systems && Array.isArray(baselineSrc.summary.systems) && baselineSrc.summary.systems.length > 0)
+      ? baselineSrc.summary.systems.map((s: any, idx: number) => ({
           ...s,
+          quantity: (!s.quantity || Number(s.quantity) < 1) ? 1 : Number(s.quantity),
           overrides: cleanOverrides(wb, sanitizeOverrides(s.overrides || {})),
           formulaOverrides: s.formulaOverrides || {},
           includeInstallation: s.includeInstallation ?? resolvedIncInst,
-          extraAmount: Number(s.extraAmount ?? (idx === 0 ? (project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0) : 0)),
+          extraAmount: Number(s.extraAmount ?? (idx === 0 ? (baselineSrc.inputs?.['__extra_amount'] ?? baselineSrc.summary?.extra_amount ?? 0) : 0)),
         }))
       : [
           {
@@ -783,28 +795,29 @@ export function CalculatorPage({
             name: 'SYSTEM A',
             quantity: 1,
             unit: 'SET',
-            overrides: cleanOverrides(wb, sanitizeOverrides(project.inputs ?? {})),
-            formulaOverrides: project.formula_overrides ?? {},
+            overrides: cleanBaseOv,
+            formulaOverrides: baselineSrc.formula_overrides ?? {},
             includeInstallation: resolvedIncInst,
-            extraAmount: Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
+            extraAmount: Number(baselineSrc.inputs?.['__extra_amount'] ?? baselineSrc.summary?.extra_amount ?? 0),
           },
         ]
 
     return computeProjectSnapshot(
-      project.name,
-      project.status,
-      project.summary?.quotation_mode || 'set_wise',
+      baselineSrc.name,
+      baselineSrc.status,
+      baselineSrc.summary?.quotation_mode || 'set_wise',
       initSystems,
       0,
-      cleanOverrides(wb, sanitizeOverrides(project.inputs ?? {})),
-      project.formula_overrides ?? {},
-      Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
+      cleanBaseOv,
+      baselineSrc.formula_overrides ?? {},
+      Number(baselineSrc.inputs?.['__extra_amount'] ?? baselineSrc.summary?.extra_amount ?? 0),
       resolvedIncInst,
       wb,
     )
   })
 
   const [showUnsavedLeaveModal, setShowUnsavedLeaveModal] = useState(false)
+  const [unsavedDownloadAction, setUnsavedDownloadAction] = useState<string | null>(null)
 
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null)
 
@@ -2341,6 +2354,8 @@ export function CalculatorPage({
     projectDescription !== (project.summary?.description || (project as any).description || '') ||
     JSON.stringify(reminder || null) !== JSON.stringify(project.summary?.reminder || null)
 
+  const effectiveDirty = dirty || Boolean(workspaceUnsaved)
+
   const changedInputsCount = Object.keys(overrides).filter((k) => !k.startsWith('__')).length
 
   const formulaOverridesCount = Object.keys(formulaOverrides).length
@@ -2437,7 +2452,7 @@ export function CalculatorPage({
 
   // Save changes — calls server for authoritative calculation, then persists
 
-  const save = async (saveNote?: string) => {
+  const save = async (saveNote?: string): Promise<boolean> => {
 
     const nm = name.trim()
 
@@ -2447,7 +2462,7 @@ export function CalculatorPage({
 
       nameInputRef.current?.focus()
 
-      return
+      return false
 
     }
 
@@ -2455,11 +2470,11 @@ export function CalculatorPage({
 
       toast(`Cannot save with ${discountPct}% discount (>10%). Send a discount request for Owner/Admin approval or lower discount to ≤10%.`, 'err')
 
-      return
+      return false
 
     }
 
-    if (saveInFlightRef.current) return
+    if (saveInFlightRef.current) return false
     setSaving(true)
     saveInFlightRef.current = true
 
@@ -2580,7 +2595,7 @@ export function CalculatorPage({
           serverTotalBodies = serverResult.total_combined_bodies || totalCombinedBodies
         } else if (!isAdminOrOwner) {
           toast('Server calculation unavailable — quotation was not saved to protect pricing.', 'err')
-          return
+          return false
         }
 
       } catch (calcErr) {
@@ -2588,7 +2603,7 @@ export function CalculatorPage({
         if (!isAdminOrOwner) {
           console.error('Server calculation failed for staff save:', calcErr)
           toast(`Server verification failed (${(calcErr as Error)?.message || 'unavailable'}) — not saved to protect pricing.`, 'err')
-          return
+          return false
         }
 
         // Only Admins/Owners with full decrypted engineering workbook can fall back locally
@@ -2849,10 +2864,12 @@ export function CalculatorPage({
       }
 
       onProjectUpdated(updatedProj)
+      return true
 
     } catch (e) {
 
       toast((e as Error).message, 'err')
+      return false
 
     } finally {
 
@@ -3367,7 +3384,7 @@ export function CalculatorPage({
 
     const h = (e: BeforeUnloadEvent) => {
 
-      if (dirty) {
+      if (effectiveDirty) {
 
         e.preventDefault()
 
@@ -3381,18 +3398,17 @@ export function CalculatorPage({
 
     return () => window.removeEventListener('beforeunload', h)
 
-  }, [dirty])
+  }, [effectiveDirty])
 
   useEffect(() => {
-    onDirtyChange?.(dirty)
-  }, [dirty, onDirtyChange])
+    onDirtyChange?.(effectiveDirty)
+  }, [effectiveDirty, onDirtyChange])
 
   useEffect(() => {
     if (saveTriggerRef) {
       saveTriggerRef.current = async () => {
         try {
-          await save()
-          return true
+          return await save()
         } catch {
           return false
         }
@@ -3404,7 +3420,7 @@ export function CalculatorPage({
   }, [saveTriggerRef, save])
 
   const handleNavigateToSheets = () => {
-    if (dirty) {
+    if (effectiveDirty) {
       toast('Please save your changes first', 'err')
       setPendingLeaveAction(() => () => onNavigateToSheets(activeSystemIdx))
       setShowUnsavedLeaveModal(true)
@@ -3414,6 +3430,11 @@ export function CalculatorPage({
   }
 
   const handleDownloadActualExcel = async () => {
+    if (effectiveDirty) {
+      toast('Quotation has unsaved changes. Save first before downloading Excel.', 'err')
+      setUnsavedDownloadAction('Download Actual Excel (.xlsx)')
+      return
+    }
     if (serverCalculating) {
       toast('Calculating latest rates from server. Please wait a moment before downloading…', 'err')
       return
@@ -3627,6 +3648,11 @@ export function CalculatorPage({
   }
 
   const handleDownloadC2CExcel = async () => {
+    if (effectiveDirty) {
+      toast('Quotation has unsaved changes. Save first before downloading C2C Excel.', 'err')
+      setUnsavedDownloadAction('Download Cut-to-Cut (C2C) Excel (.xlsx)')
+      return
+    }
     if (serverCalculating) {
       toast('Calculating latest rates from server. Please wait a moment before downloading…', 'err')
       return
@@ -4205,6 +4231,75 @@ export function CalculatorPage({
 
 
 
+  // Compute exact Saved vs Unsaved differences whenever dirty
+  const liveUnsavedDiffs: ValueChange[] = useMemo(() => {
+    if (!effectiveDirty) return []
+    const baseProj = savedProjectBaseline || project
+    const currentClean = cleanOverrides(wb, overrides)
+    const activeSysC2C = systems[activeSystemIdx]?.c2c_overrides || {}
+    const activeSysC2CFormulas = systems[activeSystemIdx]?.c2c_formula_overrides || {}
+    const mergedC2COv = { ...(project.summary?.c2c_overrides || {}), ...activeSysC2C }
+    const mergedC2CFO = { ...(project.summary?.c2c_formula_overrides || {}), ...activeSysC2CFormulas }
+    const currentSystems = systems.map((sys, idx) =>
+      idx === activeSystemIdx
+        ? {
+            ...sys,
+            overrides: currentClean,
+            formulaOverrides,
+            includeInstallation,
+            extraAmount,
+            c2c_overrides: mergedC2COv,
+            c2c_formula_overrides: mergedC2CFO,
+          }
+        : sys,
+    )
+    const currentTotalSales = Math.round(allSystemsTotals.sales || (summary.sales * Math.max(1, activeSysQty)))
+    return detectMultiSystemChanges(
+      baseProj,
+      {
+        name,
+        status,
+        quotationMode,
+        profitPct,
+        discountPct,
+        includeInstallation,
+        extraAmount,
+        notes: projectNotes,
+        description: projectDescription,
+        reminder,
+        total: currentTotalSales,
+        inputs: currentClean,
+        formulaOverrides,
+        c2cOverrides: mergedC2COv,
+        c2cFormulaOverrides: mergedC2CFO,
+        systems: currentSystems,
+      },
+      wb,
+    )
+  }, [
+    effectiveDirty,
+    savedProjectBaseline,
+    project,
+    wb,
+    overrides,
+    formulaOverrides,
+    systems,
+    activeSystemIdx,
+    includeInstallation,
+    extraAmount,
+    allSystemsTotals.sales,
+    summary.sales,
+    activeSysQty,
+    name,
+    status,
+    quotationMode,
+    profitPct,
+    discountPct,
+    projectNotes,
+    projectDescription,
+    reminder,
+  ])
+
   // Cut-to-Cut Combined Metrics across all systems (Admin Only)
 
   const c2cAllSystemsTotals = useMemo(() => {
@@ -4590,7 +4685,7 @@ export function CalculatorPage({
                   </button>
                 )}
 
-                {dirty ? (
+                {effectiveDirty ? (
                   <span className="chip warn">● Unsaved</span>
                 ) : (
                   <span className="chip ok">{Icon.check} Saved</span>
@@ -8146,12 +8241,23 @@ export function CalculatorPage({
 
 
 
+      {/* Unsaved Download / Share Guard Modal */}
+      <UnsavedChangesBlockModal
+        open={Boolean(unsavedDownloadAction)}
+        actionLabel={unsavedDownloadAction || 'Download Excel'}
+        diffs={liveUnsavedDiffs}
+        onClose={() => setUnsavedDownloadAction(null)}
+        onSave={async () => save()}
+        saveButtonText="Save Changes Now"
+      />
+
       {/* Official 2-Page Quotation Document — ALWAYS renders ONLY last saved quotation data */}
 
       {showOfficialQuotation && (() => {
-        const savedInputs = project.inputs || {}
-        const savedFO = project.formula_overrides || {}
-        const savedSumObj: any = project.summary || {}
+        const refSavedProj = savedProjectBaseline || project
+        const savedInputs = refSavedProj.inputs || {}
+        const savedFO = refSavedProj.formula_overrides || {}
+        const savedSumObj: any = refSavedProj.summary || {}
         const savedWb = new Workbook(
           { sheets: Array.from(wb.sheets.values()) },
           wb.getNamedConstants(),
@@ -8173,18 +8279,18 @@ export function CalculatorPage({
           ? Number(savedSumObj.extra_amount)
           : (savedInputs['__extra_amount'] !== undefined ? Number(savedInputs['__extra_amount']) : 0)
 
-        const savedSummary: Summary = (!dirty && !savedSumObj.models)
+        const savedSummary: Summary = (!effectiveDirty && !savedSumObj.models)
           ? summary
           : (savedSumObj.models ? (savedSumObj as Summary) : summarize(savedWb, savedProfitPct, savedDiscountPct, savedIncInst, savedExtra))
 
         const savedQuotationMode: 'set_wise' | 'unit_wise' | 'unit_breakdown' =
-          savedSumObj.quotation_mode || (!dirty ? quotationMode : 'set_wise')
+          savedSumObj.quotation_mode || (!effectiveDirty ? quotationMode : 'set_wise')
 
         const savedBaseTrackDefault = Number(wb.getTemplateDefaults()['Total cal!I3'] ?? wb.raw('Total cal', 2, 8) ?? 2) || 2
         const savedSystemsArr: any[] = Array.isArray(savedSumObj.systems) ? savedSumObj.systems : []
         const savedSets = (Array.isArray(savedSumObj.quotation_sets) && savedSumObj.quotation_sets.length > 0)
           ? savedSumObj.quotation_sets.map((s: any, idx: number) => {
-              const liveMatch = !dirty
+              const liveMatch = !effectiveDirty
                 ? (compiledSets.find((cs: any) => cs?.id !== undefined && s?.id !== undefined && String(cs.id) === String(s.id)) ?? compiledSets[idx])
                 : undefined
               const sysMatch =
@@ -8201,14 +8307,14 @@ export function CalculatorPage({
                   : {}),
               }
             })
-          : (!dirty ? compiledSets : [])
+          : (!effectiveDirty ? compiledSets : [])
 
-        const savedCombinedBodies = savedSumObj.total_combined_bodies ?? (savedSets.length > 0 ? undefined : (!dirty ? totalCombinedBodies : savedSummary.bodies))
+        const savedCombinedBodies = savedSumObj.total_combined_bodies ?? (savedSets.length > 0 ? undefined : (!effectiveDirty ? totalCombinedBodies : savedSummary.bodies))
 
-        const savedProject: Project = dirty
-          ? project
+        const savedProject: Project = effectiveDirty
+          ? refSavedProj
           : {
-              ...project,
+              ...refSavedProj,
               summary: {
                 ...savedSumObj,
                 ...savedSummary,
@@ -8236,7 +8342,9 @@ export function CalculatorPage({
             initialExtraAmount={savedExtra}
             initialSets={savedSets}
             totalCombinedBodies={savedCombinedBodies}
-            isUnsavedWarning={dirty}
+            isUnsavedWarning={effectiveDirty}
+            unsavedDiffs={liveUnsavedDiffs}
+            onSaveFromParent={async () => save()}
             isBayZeroOverride={isAdminOrOwner && currentBay === 0}
             onClose={() => setShowOfficialQuotation(false)}
             onSaveClientInfo={handleSaveClientQuotationData}
