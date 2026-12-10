@@ -4692,7 +4692,7 @@ async function runAllTests() {
       const sh = single?.Sheets?.['SHEARING SIZE']
       const hw = single?.Sheets?.['HARDWARE LIST']
 
-      if (tc?.['!printArea'] !== '$A$1:$S$54' || tc?.['!pageSetup']?.fitToWidth !== 1 || tc?.['!pageSetup']?.orientation !== 'landscape') {
+      if (tc?.['!printArea'] !== '$A$1:$U$54' || tc?.['!pageSetup']?.fitToWidth !== 1 || tc?.['!pageSetup']?.orientation !== 'landscape') {
         failures74.push(`Total cal printArea/fit invalid: ${JSON.stringify({ pa: tc?.['!printArea'], ps: tc?.['!pageSetup'] })}`)
       }
       if (!tc?.['R5']?.v || tc?.['S5']?.f !== 'N27') {
@@ -4731,16 +4731,16 @@ async function runAllTests() {
       }
 
       if (failures74.length === 0) {
-        logResult(74, 'Excel Print Areas (Total cal R:S, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'PASSED',
-          `Verified Total cal $A$1:$S$54 (R & S visible), SHEARING SIZE $A$1:$H$80 A4 portrait fitToWidth=1, HARDWARE LIST $A$1:$I$34, B6:D6 & B62:D62 merges with "${sh['B6'].v}", and H2=${expectedToday}.`)
+        logResult(74, 'Excel Print Areas (Total cal A:U, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'PASSED',
+          `Verified Total cal $A$1:$U$54 (R through U visible), SHEARING SIZE $A$1:$H$80 A4 portrait fitToWidth=1, HARDWARE LIST $A$1:$I$34, B6:D6 & B62:D62 merges with "${sh['B6'].v}", and H2=${expectedToday}.`)
       } else {
-        logResult(74, 'Excel Print Areas (Total cal R:S, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'FAILED', failures74.join(' | '))
+        logResult(74, 'Excel Print Areas (Total cal A:U, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'FAILED', failures74.join(' | '))
       }
     } finally {
       XLSX.writeFile = origWriteFile74
     }
   } catch (e) {
-    logResult(74, 'Excel Print Areas (Total cal R:S, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'FAILED', (e as Error).message)
+    logResult(74, 'Excel Print Areas (Total cal A:U, Shearing A:H A4, Hardware A:I), Merged B6/B62 & Today Date H2', 'FAILED', (e as Error).message)
   }
 
   // Test 75: Deep Security Hardening (IDOR Check, Distributed Rate Limit, Account Lockout, Formula Injection, SVG XSS & Mixed Password DB Policy)
@@ -5799,6 +5799,101 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(90, 'Deep Security Hardening v2 (Role-Scoped Audit/Dashboard, Cache Payload Binding, Strict Admin Auth & CORS)', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 91: Excel Total cal Column U PrintArea & Total Amount (Incl. GST) Above C2C
+  // ============================================================================
+  try {
+    const failures91: string[] = []
+    const { exportMultiSystemWorkbookToXLSX } = await import('../src/lib/excelExport')
+    const wb91 = new Workbook(rawWb, SERVER_CONSTANTS)
+    const cap91: any[] = []
+    const origWf91 = XLSX.writeFile
+    XLSX.writeFile = (b: any) => { cap91.push(b) }
+    try {
+      // 1. Single-system C2C export
+      exportWorkbookToXLSX(
+        wb91,
+        'Test91_C2C.xlsx',
+        { profit: 65000, total: 82000, ratio: 85.5, subtotalBeforeGst: 400000, setsQty: 1, sysTransport: 8000, sysAccommodation: 4000 },
+        { setsQty: 1, subtotalBeforeGst: 400000, sysTransport: 8000, sysAccommodation: 4000, isActual: false, profitPct: 18, discountPct: 0, includeInstallation: false, extraAmount: 0 },
+      )
+      // 2. Single-system Actual export
+      exportWorkbookToXLSX(
+        wb91,
+        'Test91_Actual.xlsx',
+        undefined,
+        { setsQty: 1, isActual: true, profitPct: 20, discountPct: 0, includeInstallation: true },
+      )
+      // 3. Multi-system C2C export
+      exportMultiSystemWorkbookToXLSX(
+        wb91,
+        [
+          { name: 'SYSTEM A', bay: 3, setsQty: 1, overrides: {}, formulaOverrides: {}, profitPct: 18, discountPct: 0, includeInstallation: false, extraAmount: 0, allocatedTransport: 5000, allocatedAccommodation: 2000, subtotalBeforeGst: 250000, summary: { bodies: 24, models: [{ code: 'DFMU', qty: 4, unitRate: 31431.62, widthExtra: 0, powder: 1000 }], steel: { spTotal: 1000 }, trolley: { total: 200 }, totalWeight: 900, weightWithMachine: 950, powderTotal: 4000, labourSubtotal: 12000, subtotal: 210000 } },
+          { name: 'SYSTEM B', bay: 2, setsQty: 1, overrides: {}, formulaOverrides: {}, profitPct: 18, discountPct: 0, includeInstallation: false, extraAmount: 0, allocatedTransport: 5000, allocatedAccommodation: 2000, subtotalBeforeGst: 150000, summary: { bodies: 16, models: [{ code: 'SFFU', qty: 4, unitRate: 25000, widthExtra: 0, powder: 800 }], steel: { spTotal: 800 }, trolley: { total: 150 }, totalWeight: 600, weightWithMachine: 630, powderTotal: 3200, labourSubtotal: 9000, subtotal: 125000 } },
+        ],
+        'Test91_Multi_C2C.xlsx',
+        { isActual: false, profitPct: 18, discountPct: 0, includeInstallation: false },
+      )
+    } finally {
+      XLSX.writeFile = origWf91
+    }
+
+    const c2cTc = cap91[0]?.Sheets?.['Total cal']
+    if (c2cTc?.['!printArea'] !== '$A$1:$U$54') {
+      failures91.push(`C2C Total cal !printArea expected $A$1:$U$54, got ${c2cTc?.['!printArea']}`)
+    }
+    if ((c2cTc?.['!cols']?.length || 0) < 21 || c2cTc?.['!cols']?.[19]?.wch !== 12 || c2cTc?.['!cols']?.[20]?.wch !== 12) {
+      failures91.push(`Total cal cols T/U width mismatch: T=${c2cTc?.['!cols']?.[19]?.wch}, U=${c2cTc?.['!cols']?.[20]?.wch}`)
+    }
+    if (c2cTc?.['R4']?.v !== 'Total Amount (Incl. GST)' || c2cTc?.['S4']?.f !== 'ROUND(S5*1.18,0)' || Number(c2cTc?.['S4']?.v) !== 472000) {
+      failures91.push(`C2C Total cal R4:S4 invalid: R4=${c2cTc?.['R4']?.v}, S4=${c2cTc?.['S4']?.v} (${c2cTc?.['S4']?.f})`)
+    }
+    if (c2cTc?.['S4']?.s?.fill?.fgColor?.rgb !== 'DBEAFE') {
+      failures91.push(`C2C Total cal S4 fill mismatch: ${c2cTc?.['S4']?.s?.fill?.fgColor?.rgb}`)
+    }
+    if (c2cTc?.['R5']?.v !== 'Subtotal Before GST' || c2cTc?.['R6']?.v !== 'Profit:' || c2cTc?.['R7']?.v !== 'Total:' || c2cTc?.['R8']?.v !== 'Ratio:') {
+      failures91.push(`C2C R5:R8 layout shifted unexpectedly: ${c2cTc?.['R5']?.v} / ${c2cTc?.['R6']?.v}`)
+    }
+
+    const actTc = cap91[1]?.Sheets?.['Total cal']
+    if (actTc?.['!printArea'] !== '$A$1:$U$54' || actTc?.['R4']?.v) {
+      failures91.push(`Actual Total cal invalid: printArea=${actTc?.['!printArea']}, R4=${actTc?.['R4']?.v}`)
+    }
+
+    const multiMasterTc = cap91[2]?.Sheets?.['Total cal']
+    const multiSysATc = cap91[2]?.Sheets?.['SYSTEM A - Total cal']
+    if (multiSysATc?.['!printArea'] !== '$A$1:$U$54' || multiSysATc?.['R4']?.v !== 'Total Amount (Incl. GST)' || multiSysATc?.['S4']?.f !== 'ROUND(S5*1.18,0)' || Number(multiSysATc?.['S4']?.v) !== 295000) {
+      failures91.push(`Multi-system SYSTEM A - Total cal invalid: pa=${multiSysATc?.['!printArea']}, R4=${multiSysATc?.['R4']?.v}, S4=${multiSysATc?.['S4']?.v}`)
+    }
+    const masterCells = Object.entries<any>(multiMasterTc || {}).filter(([k]) => !k.startsWith('!'))
+    const masterGstCell = masterCells.find(([, cell]) => cell?.v === 'Total Amount (Incl. GST)')
+    const masterSubCell = masterCells.find(([, cell]) => cell?.v === 'Subtotal Before GST (Quotation)')
+    if (!masterGstCell || !masterSubCell) {
+      failures91.push('Multi-system Master Total cal missing Total Amount (Incl. GST) row above Subtotal Before GST (Quotation)')
+    } else {
+      const gstRowNum = parseInt(masterGstCell[0].replace(/[^0-9]/g, ''), 10)
+      const subRowNum = parseInt(masterSubCell[0].replace(/[^0-9]/g, ''), 10)
+      const gstValCell = multiMasterTc?.[`C${gstRowNum}`]
+      if (gstRowNum !== subRowNum - 1 || gstValCell?.f !== `ROUND(C${subRowNum}*1.18,0)`) {
+        failures91.push(`Multi-system Master C2C GST placement/formula mismatch: gstRow=${gstRowNum}, subRow=${subRowNum}, f=${gstValCell?.f}`)
+      }
+    }
+
+    const cdSrc91 = fs.readFileSync('src/components/pages/CalculationDetails.tsx', 'utf8')
+    if (!cdSrc91.includes("raw = 'Total Amount (Incl. GST)'") || !cdSrc91.includes('Math.round(c2cBeforeGstUi * 1.18)')) {
+      failures91.push('CalculationDetails.tsx missing R4:S4 Total Amount (Incl. GST) above C2C R5:S8')
+    }
+
+    if (failures91.length === 0) {
+      logResult(91, 'Excel Total cal Column U PrintArea & Total Amount (Incl. GST) Above C2C', 'PASSED',
+        `Verified Total cal printArea=$A$1:$U$54 (T & U widths=12), single & multi-system R4='Total Amount (Incl. GST)' S4=ROUND(S5*1.18,0) (₹4,72,000), Master Total cal GST row above C2C block, and CalculationDetails R4:S4 sync.`)
+    } else {
+      logResult(91, 'Excel Total cal Column U PrintArea & Total Amount (Incl. GST) Above C2C', 'FAILED', failures91.join(' | '))
+    }
+  } catch (e) {
+    logResult(91, 'Excel Total cal Column U PrintArea & Total Amount (Incl. GST) Above C2C', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

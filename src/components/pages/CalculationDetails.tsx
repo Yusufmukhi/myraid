@@ -783,10 +783,14 @@ export function CalculationDetails({
                     let val = activeWb.value(name, r, c)
                     let raw = activeWb.raw(name, r, c)
 
-                    // Inject Subtotal Before GST and Cut-to-Cut 3-Line Analysis at R5:S8 on Total cal
+                    // Inject Total Amount (Incl. GST), Subtotal Before GST, and Cut-to-Cut 3-Line Analysis at R4:S8 on Total cal
                     if (name === 'Total cal') {
+                      const c2cBeforeGstUi = c2cAnalysis.actualBeforeGst || 0
+                      if (r === 3 && c === 17) { raw = 'Total Amount (Incl. GST)'; val = 'Total Amount (Incl. GST)' }
+                      if (r === 3 && c === 18) { raw = Math.round(c2cBeforeGstUi * 1.18); val = Math.round(c2cBeforeGstUi * 1.18) }
+
                       if (r === 4 && c === 17) { raw = 'Subtotal Before GST'; val = 'Subtotal Before GST' }
-                      if (r === 4 && c === 18) { raw = c2cAnalysis.actualBeforeGst || 0; val = c2cAnalysis.actualBeforeGst || 0 }
+                      if (r === 4 && c === 18) { raw = c2cBeforeGstUi; val = c2cBeforeGstUi }
 
                       if (r === 5 && c === 17) { raw = 'C2C Profit'; val = 'C2C Profit' }
                       if (r === 5 && c === 18) { raw = Math.round(c2cAnalysis.profit); val = Math.round(c2cAnalysis.profit) }

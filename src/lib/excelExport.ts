@@ -224,7 +224,7 @@ function buildStyledWorksheet(
 
   const namedConstants = wb.getNamedConstants ? wb.getNamedConstants() : {}
   const setsQty = Math.max(1, Number(options?.setsQty ?? c2cData?.setsQty) || 1)
-  const isActualExport = Boolean(options?.isActual || !c2cData)
+  const isActualExport = options?.isActual !== undefined ? Boolean(options.isActual) : !c2cData
   const includeInstallation = options?.includeInstallation !== false
   const extraAmount = isNaN(Number(options?.extraAmount)) ? 0 : Math.max(0, Number(options?.extraAmount))
   const discountPct = isNaN(Number(options?.discountPct)) ? 0 : Math.max(0, Number(options?.discountPct))
@@ -327,11 +327,16 @@ function buildStyledWorksheet(
         // N29 (r=28, c=13): SALES (Incl. GST)
         if (r === 28 && c === 13) { rowArr.push(grandTotalSales); continue }
 
-        // R5:S13 summary cards:
+        // R4:S13 summary cards:
         // - Actual Export: R5=Subtotal Before GST (=N27), R6=Profit Amount (=N26), R7=Quotation Sales (=N27 / =S11), R8=Profit Margin % (=C26), R9:R13=Discount & GST
-        // - C2C Export: R5=Subtotal Before GST (quotation before GST), R6=Profit: (=S5-SUM(N22:N25)), R7=Total: (=S6+N50), R8=Ratio: (=IF(J44>0,S7/J44,0))
+        // - C2C Export: R4=Total Amount (Incl. GST) (=ROUND(S5*1.18,0)), R5=Subtotal Before GST, R6=Profit: (=S5-SUM(N22:N25)), R7=Total: (=S6+N50), R8=Ratio: (=IF(J44>0,S7/J44,0))
+        if (!isActualExport) {
+          const c2cBeforeGstTop = Number(options?.subtotalBeforeGst ?? c2cData?.subtotalBeforeGst ?? afterDiscount)
+          if (r === 3 && c === 17) { rowArr.push('Total Amount (Incl. GST)'); continue }
+          if (r === 3 && c === 18) { rowArr.push(Math.round(c2cBeforeGstTop * 1.18)); continue }
+        }
         if (r === 4 && c === 17) { rowArr.push('Subtotal Before GST'); continue }
-        if (r === 4 && c === 18) { rowArr.push(c2cData ? (options?.subtotalBeforeGst ?? c2cData.subtotalBeforeGst ?? subtotalWithProfit) : subtotalWithProfit); continue }
+        if (r === 4 && c === 18) { rowArr.push(c2cData ? (options?.subtotalBeforeGst ?? c2cData.subtotalBeforeGst ?? afterDiscount) : subtotalWithProfit); continue }
 
         if (isActualExport) {
           if (r === 5 && c === 17) { rowArr.push('Profit Amount'); continue }
@@ -505,7 +510,11 @@ function buildStyledWorksheet(
           continue
         }
 
-        // R5:S13 live summary cards
+        // R4:S13 live summary cards
+        if (!isActualExport && r === 3 && c === 18) {
+          applyFormula(r, c, 'ROUND(S5*1.18,0)')
+          continue
+        }
         if (r === 4 && c === 18) {
           // Link S5 directly to N27 when Actual export (never hardcoded!)
           // In C2C export, S5 holds Quotation Subtotal Before GST (referenced by S7 Profit formula)
@@ -551,7 +560,7 @@ function buildStyledWorksheet(
           }
           continue
         }
-        if ((r >= 4 && r <= 12) && (c === 17 || c === 18)) continue
+        if ((r >= 3 && r <= 12) && (c === 17 || c === 18)) continue
       }
 
       if (c >= cols) continue
@@ -627,6 +636,8 @@ function buildStyledWorksheet(
     while (currentCols.length < 23) currentCols.push({ wch: 10 })
     currentCols[17] = { wch: 20 } // Col R
     currentCols[18] = { wch: 15 } // Col S
+    currentCols[19] = { wch: 12 } // Col T
+    currentCols[20] = { wch: 12 } // Col U
     ws['!cols'] = currentCols
   }
 
@@ -686,7 +697,7 @@ function buildStyledWorksheet(
         ws[ref].s = {
           font: { bold: true, color: { rgb: '1E293B' }, sz: 10 },
           fill: { fgColor: { rgb: 'F1F5F9' } },
-          alignment: { horizontal: 'right', vertical: 'center' },
+          alignment: { horizontal: 'right', vertical: 'center', wrapText: true },
           border: THIN_BORDER,
         }
       }
@@ -704,6 +715,10 @@ function buildStyledWorksheet(
       }
     }
 
+    if (!isActualExport) {
+      styleLabel('R4')
+      styleMoney('S4', 'DBEAFE', '1E3A8A', '"₹"#,##0;[Red]-"₹"#,##0;"-"')
+    }
     styleLabel('R5')
     styleMoney('S5', 'E2EFDA', '0F172A')
     styleLabel('R6')
@@ -824,7 +839,7 @@ function buildStyledWorksheet(
   if (isTotalCal) {
     ws['!pageSetup'] = { paperSize: 9, orientation: 'landscape', fitToWidth: 1, fitToHeight: 1 }
     ws['!margins'] = { left: 0.3, right: 0.3, top: 0.35, bottom: 0.35, header: 0.2, footer: 0.2 }
-    ws['!printArea'] = `$A$1:$S$${rows}`
+    ws['!printArea'] = `$A$1:$U$${rows}`
   } else if (isShearing) {
     ws['!pageSetup'] = { paperSize: 9, orientation: 'portrait', fitToWidth: 1, fitToHeight: 0 }
     ws['!margins'] = { left: 0.35, right: 0.35, top: 0.2, bottom: 0.2, header: 0.3, footer: 0.3 }
@@ -1339,8 +1354,17 @@ export function exportMultiSystemWorkbookToXLSX(
     masterRows.push([])
 
     const s5Expr = systemSheetsMeta.map(({ tcTab }) => quoteRef(tcTab, 'S5')).join('+')
-    const s5RowIdx = masterRows.length
+    const gstTopRowIdx = masterRows.length
+    const s5RowIdx = gstTopRowIdx + 1
     const s5ExcelRow = s5RowIdx + 1
+
+    masterRows.push(['Total Amount (Incl. GST)', null, Math.round(grandInclGst)])
+    masterFormulas.push({ r: gstTopRowIdx, c: 2, f: `ROUND(C${s5ExcelRow}*1.18,0)`, fmt: '"₹"#,##0;[Red]-"₹"#,##0;"-"' })
+    masterStyles.push(
+      { r: gstTopRowIdx, c: 0, s: { font: { bold: true, color: { rgb: '1E293B' }, sz: 10 }, fill: { fgColor: { rgb: 'F1F5F9' } }, border: THIN_BORDER } },
+      { r: gstTopRowIdx, c: 2, s: { font: { bold: true, color: { rgb: '1E3A8A' }, sz: 11 }, fill: { fgColor: { rgb: 'DBEAFE' } }, border: THIN_BORDER, alignment: { horizontal: 'right', vertical: 'center' }, numFmt: '"₹"#,##0;[Red]-"₹"#,##0;"-"' } },
+    )
+
     masterRows.push(['Subtotal Before GST (Quotation)', null, 0])
     masterFormulas.push({ r: s5RowIdx, c: 2, f: s5Expr, fmt: cellMoneyFmt })
     masterStyles.push(
