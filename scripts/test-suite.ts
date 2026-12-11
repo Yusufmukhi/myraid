@@ -6638,6 +6638,55 @@ async function runAllTests() {
     logResult(98, 'Bundle Splitting, Dynamic Excel Export, Request Dedup & Slim project_list', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 99: Instant ProjectsPage Render, Windowed DOM, Slim Search & Zero-TOAST SQL
+  // -------------------------------------------------------------------------
+  try {
+    const failures99: string[] = []
+    const projSrc99 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const wsSrc99 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const apiSrc99 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const ordPipeSrc99 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const schemaSrc99 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSql99 = fs.readFileSync('supabase/patch_lightweight_project_list.sql', 'utf8')
+
+    if (!wsSrc99.includes('initialProjects={projects}') || !projSrc99.includes('initialProjects')) {
+      failures99.push('Workspace/ProjectsPage missing instant initialProjects seeding')
+    }
+    if (
+      !projSrc99.includes('debouncedSearch') ||
+      !projSrc99.includes('savedClientMaps') ||
+      !projSrc99.includes('amountsById') ||
+      !projSrc99.includes('DEFAULT_VISIBLE_LIMIT = 50') ||
+      !projSrc99.includes('searchJsonCacheRef')
+    ) {
+      failures99.push('ProjectsPage missing debounced search, precomputed maps, or windowed display limit')
+    }
+    if (!apiSrc99.includes('PROJECT_LIST_CACHE_TTL_MS = 60_000') || !apiSrc99.includes('slimListProjectIds')) {
+      failures99.push('api.ts missing 60s projectList cache or slimListProjectIds preservation')
+    }
+    if (!ordPipeSrc99.includes('api.projectList(session.token, org.id, true)')) {
+      failures99.push('OrderPipelinePage not sharing unified includeArchived=true cache key')
+    }
+    for (const sqlFile of [schemaSrc99, patchSql99]) {
+      if (
+        !sqlFile.includes('left join public.templates t on t.id = p.template_id') ||
+        !sqlFile.includes("coalesce(t.name, 'Template V' || p.template_version)")
+      ) {
+        failures99.push('SQL project_list still reading p.template_snapshot instead of joining templates')
+      }
+    }
+
+    if (failures99.length === 0) {
+      logResult(99, 'Instant ProjectsPage Render, Windowed DOM, Slim Search & Zero-TOAST SQL', 'PASSED',
+        'Verified instant initialProjects seeding, 60s in-memory projectList cache with slimListProjectIds write preservation, O(1) client/amount maps, debounced cached search, 50-row windowed rendering, and zero-TOAST template join in SQL.')
+    } else {
+      logResult(99, 'Instant ProjectsPage Render, Windowed DOM, Slim Search & Zero-TOAST SQL', 'FAILED', failures99.join(' | '))
+    }
+  } catch (e) {
+    logResult(99, 'Instant ProjectsPage Render, Windowed DOM, Slim Search & Zero-TOAST SQL', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

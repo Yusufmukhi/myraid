@@ -1768,6 +1768,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               session={session}
               org={org}
               currentProjectId={currentProject?.id ?? null}
+              initialProjects={projects}
               onOpenProject={handleOpenProject}
               onNewProject={openCreateModal}
               onProjectsChanged={() => loadProjects()}

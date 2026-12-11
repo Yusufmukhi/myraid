@@ -30,6 +30,7 @@ interface Props {
   session: Session
   org: Org
   currentProjectId: string | null
+  initialProjects?: Project[]
   onOpenProject: (projectId: string) => void
   onNewProject: () => void
   onProjectsChanged?: () => void
@@ -39,12 +40,27 @@ interface Props {
 
 type SortField = 'updated_at' | 'name' | 'total' | 'created_at'
 
-export function ProjectsPage({ session, org, currentProjectId, onOpenProject, onNewProject, onProjectsChanged, initialScope, onSessionChange }: Props) {
+const DEFAULT_VISIBLE_LIMIT = 50
+
+export function ProjectsPage({ session, org, currentProjectId, initialProjects, onOpenProject, onNewProject, onProjectsChanged, initialScope, onSessionChange }: Props) {
   const { toast, confirm } = useUI()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
-  const [projects, setProjects] = useState<Project[]>([])
-  const [loading, setLoading] = useState(true)
+  const [projects, setProjects] = useState<Project[]>(() => initialProjects || [])
+  const [loading, setLoading] = useState<boolean>(() => !(initialProjects && initialProjects.length > 0))
+  const [refreshing, setRefreshing] = useState(false)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [visibleLimit, setVisibleLimit] = useState(DEFAULT_VISIBLE_LIMIT)
+  const searchJsonCacheRef = useRef<Map<string, string>>(new Map())
+
+  useEffect(() => {
+    if (!search) {
+      setDebouncedSearch('')
+      return
+    }
+    const timer = setTimeout(() => setDebouncedSearch(search), 120)
+    return () => clearTimeout(timer)
+  }, [search])
   type SearchField = 'all' | 'qtn' | 'client' | 'address' | 'contact' | 'amount' | 'description' | 'specs'
   const [searchType, setSearchType] = useState<SearchField>('all')
   const savedClients = useMemo(() => {
@@ -206,21 +222,49 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     }
   }
 
-  const loadProjects = async () => {
+  const loadProjects = async (forceRefresh = false) => {
     try {
-      setLoading(true)
-      const data = await api.projectList(session.token, org.id, true)
-      setProjects(data)
+      if (projects.length === 0) setLoading(true)
+      if (forceRefresh) setRefreshing(true)
+      const data = await api.projectList(session.token, org.id, true, forceRefresh)
+      setProjects(Array.isArray(data) ? data : [])
     } catch (e) {
       toast((e as Error).message, 'err')
     } finally {
       setLoading(false)
+      setRefreshing(false)
     }
   }
 
   useEffect(() => {
+    if (initialProjects && initialProjects.length > 0) {
+      setProjects((prev) => (prev.length === 0 ? initialProjects : prev))
+      setLoading(false)
+    }
+  }, [initialProjects])
+
+  useEffect(() => {
     loadProjects()
   }, [org.id])
+
+  const savedClientMaps = useMemo(() => {
+    const byId = new Map<string, (typeof savedClients)[number]>()
+    const byName = new Map<string, (typeof savedClients)[number]>()
+    for (const c of savedClients) {
+      if (c.id) byId.set(c.id, c)
+      if (c.name) byName.set(c.name.toLowerCase(), c)
+    }
+    return { byId, byName }
+  }, [savedClients])
+
+  const amountsById = useMemo(() => {
+    const map = new Map<string, { beforeGst: number; withGst: number }>()
+    for (const p of projects) {
+      const amts = resolveQuotationAmounts(p)
+      map.set(p.id, { beforeGst: amts.beforeGst, withGst: amts.withGst })
+    }
+    return map
+  }, [projects])
 
   // Count projects by scope (My Quotations vs Shared with Me)
   const { myProjectsCount, sharedProjectsCount } = useMemo(() => {
@@ -249,7 +293,12 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     return projects.filter((p) => p.summary?.reminder && !p.summary.reminder.dismissed).length
   }, [projects])
 
+  useEffect(() => {
+    setVisibleLimit(DEFAULT_VISIBLE_LIMIT)
+  }, [org.id, debouncedSearch, searchType, statusFilter, scopeFilter, showArchived, selectedFys, dateFrom, dateTo, viewMode, sortBy, sortAsc])
+
   const filteredProjects = useMemo(() => {
+    const q = debouncedSearch.toLowerCase().trim()
     return (projects || [])
       .filter((p) => {
         const sharedList = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
@@ -293,23 +342,22 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
         if (statusFilter === 'all') {
           // When actively searching, search across ALL projects regardless of status!
           // Only filter out won/loss if NOT actively searching (clean pipeline view)
-          if (!search.trim() && (isWon || isLoss)) return false
+          if (!q && (isWon || isLoss)) return false
         } else {
           if ((statusFilter === 'won' || statusFilter === 'approved') && !isWon) return false
           if ((statusFilter === 'loss' || statusFilter === 'lost') && !isLoss) return false
           if (statusFilter === 'negotiating' && !isNegotiating) return false
           if (statusFilter === 'quoted' && !isQuoted) return false
         }
-        if (search.trim()) {
-          const q = search.toLowerCase().trim()
+        if (q) {
           const clientInfo = p.summary?.client_info
           const clientName = (clientInfo?.buyer_name || '').toLowerCase()
           const qtnNo = (clientInfo?.qtn_no || '').toLowerCase()
           const desc = ((p.summary?.description || (p as any).description || '') + ' ' + (p.summary?.notes || '')).toLowerCase()
 
-          // Matched client directory entry if saved
-          const dirClient = (p.summary?.client_id ? savedClients.find((c) => c.id === p.summary.client_id) : null)
-            || (clientName ? savedClients.find((c) => c.name.toLowerCase() === clientName) : null)
+          // O(1) client directory lookup instead of linear array scan per project
+          const dirClient = (p.summary?.client_id ? savedClientMaps.byId.get(p.summary.client_id) : undefined)
+            || (clientName ? savedClientMaps.byName.get(clientName) : undefined)
 
           // 1. Compile all address strings associated with this quotation
           const addressStrings = [
@@ -357,23 +405,18 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
 
           const matchesContact = contactStrings.some((c) => c.includes(q))
 
-          // 3. Compile numeric / currency amount strings (With 18% GST)
-          const tot = resolveQuotationAmounts(p).withGst
-          const beforeGst = resolveQuotationAmounts(p).beforeGst
-          const sales = tot
-          const grandTotal = tot
-          const matchesAmount = [
-            tot.toString(),
-            Math.round(tot).toString(),
-            tot.toLocaleString('en-IN').toLowerCase(),
-            Math.round(tot).toLocaleString('en-IN').toLowerCase(),
-            beforeGst.toString(),
-            Math.round(beforeGst).toString(),
-            sales.toString(),
-            Math.round(sales).toString(),
-            grandTotal.toString(),
-            Math.round(grandTotal).toString(),
-          ].some((amt) => amt.includes(q))
+          // 3. Compile numeric / currency amount strings (Using precomputed Map)
+          const amts = amountsById.get(p.id) || { withGst: 0, beforeGst: 0 }
+          const tot = amts.withGst
+          const beforeGst = amts.beforeGst
+          const totStr = String(tot)
+          const totRoundedStr = String(Math.round(tot))
+          const beforeRoundedStr = String(Math.round(beforeGst))
+          const matchesAmount =
+            totStr.includes(q) ||
+            totRoundedStr.includes(q) ||
+            beforeRoundedStr.includes(q) ||
+            (q.includes(',') && Math.round(tot).toLocaleString('en-IN').toLowerCase().includes(q))
 
           // 4. Compile technical specs, models, bay, bodies, sets strings
           const systemsList = (p.summary?.systems || []) as any[]
@@ -489,20 +532,18 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
             }
           }
 
-          // Summary and inputs JSON fallback for custom specifications
-          if (p.summary) {
+          // Cached JSON fallback for custom specifications (computed at most once per project version)
+          const cacheKey = `${p.id}:${p.updated_at || ''}`
+          let rawJsonStr = searchJsonCacheRef.current.get(cacheKey)
+          if (rawJsonStr === undefined) {
             try {
-              const summaryStr = JSON.stringify(p.summary).toLowerCase()
-              if (summaryStr.includes(q)) return true
-            } catch {}
+              rawJsonStr = `${p.summary ? JSON.stringify(p.summary) : ''} ${p.inputs ? JSON.stringify(p.inputs) : ''}`.toLowerCase()
+            } catch {
+              rawJsonStr = ''
+            }
+            searchJsonCacheRef.current.set(cacheKey, rawJsonStr)
           }
-
-          if (p.inputs) {
-            try {
-              const inputsStr = JSON.stringify(p.inputs).toLowerCase()
-              if (inputsStr.includes(q)) return true
-            } catch {}
-          }
+          if (rawJsonStr.includes(q)) return true
 
           return false
         }
@@ -511,12 +552,16 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
       .sort((a, b) => {
         let cmp = 0
         if (sortBy === 'name') cmp = a.name.localeCompare(b.name)
-        else if (sortBy === 'total') cmp = resolveQuotationAmounts(a).withGst - resolveQuotationAmounts(b).withGst
-        else if (sortBy === 'created_at') cmp = new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-        else cmp = new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime()
+        else if (sortBy === 'total') {
+          cmp = (amountsById.get(a.id)?.withGst || 0) - (amountsById.get(b.id)?.withGst || 0)
+        } else if (sortBy === 'created_at') {
+          cmp = new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        } else {
+          cmp = new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime()
+        }
         return sortAsc ? cmp : -cmp
       })
-  }, [projects, isAdminOrOwner, session.username, session.user_id, scopeFilter, selectedFys, dateFrom, dateTo, search, searchType, statusFilter, showArchived, sortBy, sortAsc, savedClients, viewMode])
+  }, [projects, isAdminOrOwner, session.username, session.user_id, scopeFilter, selectedFys, dateFrom, dateTo, debouncedSearch, searchType, statusFilter, showArchived, sortBy, sortAsc, savedClientMaps, amountsById, viewMode])
 
   // Group filtered projects into Project Folders
   const projectFolders = useMemo(() => {
@@ -524,12 +569,25 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     return folders.sort((a, b) => {
       let cmp = 0
       if (sortBy === 'name') cmp = a.folderName.localeCompare(b.folderName)
-      else if (sortBy === 'total') cmp = resolveQuotationAmounts(a.latestRevision).withGst - resolveQuotationAmounts(b.latestRevision).withGst
-      else if (sortBy === 'created_at') cmp = new Date(a.revisions[0].created_at).getTime() - new Date(b.revisions[0].created_at).getTime()
-      else cmp = new Date(a.latestRevision.updated_at).getTime() - new Date(b.latestRevision.updated_at).getTime()
+      else if (sortBy === 'total') {
+        cmp = (amountsById.get(a.latestRevision.id)?.withGst || 0) - (amountsById.get(b.latestRevision.id)?.withGst || 0)
+      } else if (sortBy === 'created_at') {
+        cmp = new Date(a.revisions[0].created_at).getTime() - new Date(b.revisions[0].created_at).getTime()
+      } else {
+        cmp = new Date(a.latestRevision.updated_at).getTime() - new Date(b.latestRevision.updated_at).getTime()
+      }
       return sortAsc ? cmp : -cmp
     })
-  }, [filteredProjects, currentProjectId, sortBy, sortAsc])
+  }, [filteredProjects, currentProjectId, sortBy, sortAsc, amountsById])
+
+  const visibleFolders = useMemo(
+    () => projectFolders.slice(0, visibleLimit),
+    [projectFolders, visibleLimit],
+  )
+  const visibleFlatProjects = useMemo(
+    () => filteredProjects.slice(0, visibleLimit),
+    [filteredProjects, visibleLimit],
+  )
   // Sales Pipeline Kanban Board States & Data
   const [dragOverColumn, setDragOverColumn] = useState<string | null>(null)
   const [draggedProjectId, setDraggedProjectId] = useState<string | null>(null)
@@ -560,6 +618,13 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
       [orderColId]: [],
       loss: [],
     }
+    if (viewMode !== 'pipeline') {
+      return {
+        groups,
+        totals: { draft: 0, quoted: 0, negotiating: 0, [orderColId]: 0, loss: 0 },
+        activePipelineTotal: 0,
+      }
+    }
     for (const p of filteredProjects) {
       if (p.is_archived || p.status === 'loss' || p.status === 'lost' || p.status === 'archived') {
         groups.loss.push(p)
@@ -573,16 +638,17 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
         groups.quoted.push(p)
       }
     }
+    const sumAmounts = (arr: Project[]) => arr.reduce((sum, p) => sum + (amountsById.get(p.id)?.withGst || 0), 0)
     const totals = {
-      draft: groups.draft.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
-      quoted: groups.quoted.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
-      negotiating: groups.negotiating.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
-      [orderColId]: groups[orderColId].reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
-      loss: groups.loss.reduce((sum, p) => sum + resolveQuotationAmounts(p).withGst, 0),
+      draft: sumAmounts(groups.draft),
+      quoted: sumAmounts(groups.quoted),
+      negotiating: sumAmounts(groups.negotiating),
+      [orderColId]: sumAmounts(groups[orderColId]),
+      loss: sumAmounts(groups.loss),
     }
     const activePipelineTotal = totals.draft + totals.quoted + totals.negotiating
     return { groups, totals, activePipelineTotal }
-  }, [filteredProjects, isAdminOrOwner])
+  }, [filteredProjects, isAdminOrOwner, viewMode, amountsById])
 
   const handleUpdateProjectStatus = async (projectId: string, newStatus: ProjectStatus) => {
     const target = projects.find((p) => p.id === projectId)
@@ -712,18 +778,21 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     const nm = revName.trim()
     if (!nm) return toast('Revision name cannot be empty', 'err')
     try {
+      const fullSrc = reviseProj.template_snapshot?.definition
+        ? reviseProj
+        : await api.projectGet(session.token, reviseProj.id).catch(() => reviseProj)
       const res = await api.projectDuplicate(session.token, reviseProj.id, nm, false)
       const revNow = new Date()
-      const revSummary = buildRevisionSummary(reviseProj.summary, res.name || nm, revNow)
+      const revSummary = buildRevisionSummary(fullSrc.summary, res.name || nm, revNow)
       try {
         await api.projectUpdate(
           session.token,
           res.id,
           res.name,
           'quoted',
-          reviseProj.inputs,
-          reviseProj.formula_overrides,
-          reviseProj.total,
+          fullSrc.inputs,
+          fullSrc.formula_overrides,
+          fullSrc.total,
           revSummary,
           `Revision ${res.name} created - Status set to Quoted`,
         )
@@ -733,9 +802,9 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
           res.id,
           res.name,
           'quoted',
-          reviseProj.inputs,
-          reviseProj.formula_overrides,
-          reviseProj.total,
+          fullSrc.inputs,
+          fullSrc.formula_overrides,
+          fullSrc.total,
           revSummary,
           `Revision ${res.name} created`,
         )
@@ -1209,9 +1278,21 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
             </div>
           )}
         </div>
-        <button className="btn primary sm" onClick={onNewProject} style={{ height: '32px', padding: '0 12px', fontSize: '12.5px' }}>
-          {Icon.plus} New Project
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadProjects(true)}
+            disabled={refreshing}
+            title="Refresh quotations list from server"
+            style={{ height: '32px', padding: '0 10px', fontSize: '12px' }}
+          >
+            {refreshing ? 'Refreshing…' : '↻ Refresh'}
+          </button>
+          <button className="btn primary sm" onClick={onNewProject} style={{ height: '32px', padding: '0 12px', fontSize: '12.5px' }}>
+            {Icon.plus} New Project
+          </button>
+        </div>
       </div>
 
       {/* Slim Minimal Toolbar: Search + FY + Filters Toggle Button + Select Toggle Button */}
@@ -1846,7 +1927,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
             </thead>
             <tbody>
               {viewMode === 'folders' ? (
-                projectFolders.map((folder) => {
+                visibleFolders.map((folder) => {
                   const isOpen = Boolean(openFolders[folder.id])
                   const latest = folder.latestRevision
                   const hasNewer = (org.current_template_version || 1) > latest.template_version
@@ -2010,10 +2091,45 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
                   )
                 })
               ) : (
-                filteredProjects.map((p) => renderProjectRow(p, false))
+                visibleFlatProjects.map((p) => renderProjectRow(p, false))
               )}
             </tbody>
           </table>
+          {(viewMode === 'folders' ? projectFolders.length > visibleLimit : filteredProjects.length > visibleLimit) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '10px',
+                padding: '10px 14px',
+                borderTop: '1px solid #e2e8f0',
+                background: '#f8fafc',
+              }}
+            >
+              <span className="tiny muted">
+                Showing {Math.min(visibleLimit, viewMode === 'folders' ? projectFolders.length : filteredProjects.length)} of{' '}
+                {viewMode === 'folders' ? projectFolders.length : filteredProjects.length} {viewMode === 'folders' ? 'folders' : 'quotations'}
+              </span>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => setVisibleLimit((prev) => prev + DEFAULT_VISIBLE_LIMIT)}
+                >
+                  Show {DEFAULT_VISIBLE_LIMIT} more
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => setVisibleLimit(viewMode === 'folders' ? projectFolders.length : filteredProjects.length)}
+                >
+                  Show all ({viewMode === 'folders' ? projectFolders.length : filteredProjects.length})
+                </button>
+              </div>
+            </div>
+          )}
           </div>
         )}
       </div>

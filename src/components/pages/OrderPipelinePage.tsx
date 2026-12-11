@@ -111,7 +111,7 @@ export function OrderPipelinePage({
     setLoading(true)
     try {
       const [projList, memberList, vendorList] = await Promise.all([
-        api.projectList(session.token, org.id),
+        api.projectList(session.token, org.id, true),
         api.orgMembers(session.token, org.id).catch(() => [] as Member[]),
         api.orderVendorList(session.token, org.id).catch(() => [] as OrderVendor[]),
       ])

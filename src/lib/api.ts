@@ -199,11 +199,13 @@ const worksheetsMemCache = new Map<
   }>
 >()
 const projectListMemCache = new Map<string, { ts: number; promise: Promise<Project[]> }>()
-const PROJECT_LIST_CACHE_TTL_MS = 3000
+const PROJECT_LIST_CACHE_TTL_MS = 60_000
+const slimListProjectIds = new Set<string>()
 
 export function clearApiSessionCaches() {
   worksheetsMemCache.clear()
   projectListMemCache.clear()
+  slimListProjectIds.clear()
 }
 
 export function invalidateProjectListCache(orgId?: string) {
@@ -430,9 +432,9 @@ export const api = {
     }),
 
   // ---- Projects
-  projectList: (token: string, org: string, includeArchived = false) => {
+  projectList: (token: string, org: string, includeArchived = false, forceRefresh = false) => {
     const cacheKey = `${token}:${org}:${includeArchived ? '1' : '0'}`
-    const cached = projectListMemCache.get(cacheKey)
+    const cached = !forceRefresh ? projectListMemCache.get(cacheKey) : undefined
     if (cached && Date.now() - cached.ts < PROJECT_LIST_CACHE_TTL_MS) {
       return cached.promise
     }
@@ -440,16 +442,31 @@ export const api = {
       p_token: token,
       p_org: org,
       p_include_archived: includeArchived,
-    }).catch((err) => {
-      if (projectListMemCache.get(cacheKey)?.promise === promise) {
-        projectListMemCache.delete(cacheKey)
-      }
-      throw err
     })
+      .then((rows) => {
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            if (row?.id && !row.template_snapshot?.definition) {
+              slimListProjectIds.add(row.id)
+            }
+          }
+        }
+        return rows
+      })
+      .catch((err) => {
+        if (projectListMemCache.get(cacheKey)?.promise === promise) {
+          projectListMemCache.delete(cacheKey)
+        }
+        throw err
+      })
     projectListMemCache.set(cacheKey, { ts: Date.now(), promise })
     return promise
   },
-  projectGet: (token: string, id: string) => rpc<Project>('project_get', { p_token: token, p_id: id }),
+  projectGet: async (token: string, id: string) => {
+    const proj = await rpc<Project>('project_get', { p_token: token, p_id: id })
+    if (proj?.id) slimListProjectIds.delete(proj.id)
+    return proj
+  },
   projectCreate: async (
     token: string,
     org: string,
@@ -484,15 +501,43 @@ export const api = {
     summary: any = {},
     note?: string | null,
   ) => {
+    let effFormulaOverrides = formulaOverrides
+    let effSummary = summary
+    if (slimListProjectIds.has(id)) {
+      const hasRichPdfFields =
+        summary &&
+        (summary.proposal_specs !== undefined ||
+          summary.body_items !== undefined ||
+          summary.red_specs !== undefined ||
+          summary.terms_list !== undefined)
+      if (!hasRichPdfFields || Object.keys(formulaOverrides || {}).length === 0) {
+        try {
+          const full = await rpc<Project>('project_get', { p_token: token, p_id: id })
+          if (Object.keys(formulaOverrides || {}).length === 0 && full?.formula_overrides) {
+            effFormulaOverrides = full.formula_overrides
+          }
+          if (!hasRichPdfFields && full?.summary) {
+            effSummary = {
+              ...(full.summary.proposal_specs !== undefined ? { proposal_specs: full.summary.proposal_specs } : {}),
+              ...(full.summary.body_items !== undefined ? { body_items: full.summary.body_items } : {}),
+              ...(full.summary.red_specs !== undefined ? { red_specs: full.summary.red_specs } : {}),
+              ...(full.summary.terms_list !== undefined ? { terms_list: full.summary.terms_list } : {}),
+              ...(summary || {}),
+            }
+          }
+          slimListProjectIds.delete(id)
+        } catch {}
+      }
+    }
     const res = await rpc<void>('project_update', {
       p_token: token,
       p_id: id,
       p_name: name,
       p_status: status,
       p_inputs: inputs,
-      p_formula_overrides: formulaOverrides,
+      p_formula_overrides: effFormulaOverrides,
       p_total: total,
-      p_summary: summary,
+      p_summary: effSummary,
       p_note: note ?? null,
     })
     invalidateProjectListCache()
