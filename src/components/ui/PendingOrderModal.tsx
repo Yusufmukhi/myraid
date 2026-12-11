@@ -3,6 +3,7 @@ import { Member, Org, Project, api } from '../../lib/api'
 import { Workbook } from '../../lib/engine'
 import { inr, resolveQuotationAmounts } from '../../lib/format'
 import {
+  addOrderPayment,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
@@ -43,6 +44,7 @@ export function PendingOrderModal({
   const [draft, setDraft] = useState<OrderDetails>({})
   const [remDate, setRemDate] = useState('')
   const [remNote, setRemNote] = useState('')
+  const [advanceInput, setAdvanceInput] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -52,6 +54,7 @@ export function PendingOrderModal({
       od.order_date = new Date().toISOString().slice(0, 10)
     }
     setDraft(od)
+    setAdvanceInput(od.paid_amount && od.paid_amount > 0 ? String(od.paid_amount) : '')
     const rem = project.summary?.reminder
     if (rem && !rem.dismissed && rem.date) {
       const d = new Date(rem.date)
@@ -104,16 +107,22 @@ export function PendingOrderModal({
     setSubmitting(true)
     try {
       const nowIso = new Date().toISOString()
-      const finalDetails: OrderDetails = {
+      const typedAdvance = Math.max(0, Math.round(Number(advanceInput) || 0))
+      let updatedDraft: OrderDetails = {
         ...draft,
         order_date: draft.order_date || nowIso.slice(0, 10),
         pending_at: draft.pending_at || nowIso,
         without_bill: isNoGst,
       }
+      if (typedAdvance > 0 && (!updatedDraft.payments || updatedDraft.payments.length === 0)) {
+        updatedDraft = addOrderPayment(updatedDraft, typedAdvance, 'Advance received', undefined, updatedDraft.order_date)
+      } else if (advanceInput !== '' && (!updatedDraft.payments || updatedDraft.payments.length === 0)) {
+        updatedDraft.paid_amount = typedAdvance
+      }
       const nextRem = remDate
         ? { date: new Date(remDate).toISOString(), note: remNote.trim() || 'Follow up on Pending Order', dismissed: false }
         : (project.summary?.reminder || null)
-      await onConfirm(finalDetails, nextRem)
+      await onConfirm(updatedDraft, nextRem)
     } finally {
       setSubmitting(false)
     }
@@ -170,8 +179,13 @@ export function PendingOrderModal({
                 <strong style={{ color: '#0f172a', wordBreak: 'break-word' }}>{clientName}</strong>
               </div>
               <div style={{ textAlign: 'right' }}>
-                <div className="tiny muted">{isNoGst ? 'Amount (Without Bill)' : 'Amount (Incl. GST)'}</div>
+                <div className="tiny muted">Amount</div>
                 <strong className="font-mono" style={{ color: '#0f766e' }}>{inr(amounts.withGst)}</strong>
+                {Number(advanceInput) > 0 && (
+                  <div className="tiny font-mono" style={{ color: '#475569' }}>
+                    Bal: {inr(Math.round((amounts.withGst || 0) - Math.max(0, Number(advanceInput) || 0)))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -252,7 +266,7 @@ export function PendingOrderModal({
                 />
               </label>
 
-              <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
+              <label className="tiny font-bold">
                 Color
                 <input
                   type="text"
@@ -268,6 +282,19 @@ export function PendingOrderModal({
                     <option key={c} value={c} />
                   ))}
                 </datalist>
+              </label>
+
+              <label className="tiny font-bold">
+                Paid / Minus Amount (₹, Optional)
+                <input
+                  type="number"
+                  min={0}
+                  className="input sm font-mono"
+                  placeholder="e.g. 50000 advance paid"
+                  value={advanceInput}
+                  onChange={(e) => setAdvanceInput(e.target.value)}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
               </label>
 
               <label className="tiny font-bold">

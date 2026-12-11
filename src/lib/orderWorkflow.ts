@@ -1,5 +1,6 @@
 import { Project } from './api'
 import { Overrides, Workbook } from './engine'
+import { resolveQuotationAmounts } from './format'
 
 export const ORDER_PIPELINE_STATUSES = [
   'pending_order',
@@ -27,6 +28,14 @@ export interface OrderFloorTask {
   done_at?: string | null
 }
 
+export interface OrderPaymentEntry {
+  id: string
+  amount: number
+  date: string
+  note?: string
+  recorded_by?: string | null
+}
+
 export interface OrderDetails {
   order_no?: string
   order_date?: string
@@ -40,6 +49,8 @@ export interface OrderDetails {
   tasks?: OrderFloorTask[]
   bill_no?: string
   without_bill?: boolean
+  paid_amount?: number
+  payments?: OrderPaymentEntry[]
   fitter_id?: string
   fitter_name?: string
   transporter_id?: string
@@ -270,6 +281,23 @@ export function normalizeOrderDetails(
       }))
     : buildDefaultFloorTasks()
 
+  const existingPayments: OrderPaymentEntry[] = Array.isArray(existing.payments)
+    ? existing.payments
+        .map((pm) => ({
+          id: String(pm.id || `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+          amount: Math.max(0, Number(pm.amount) || 0),
+          date: String(pm.date || isoDateOnly),
+          note: pm.note ? String(pm.note) : '',
+          recorded_by: pm.recorded_by || null,
+        }))
+        .filter((pm) => pm.amount > 0)
+    : []
+  const sumPayments = existingPayments.reduce((acc, pm) => acc + pm.amount, 0)
+  const resolvedPaidAmount =
+    existingPayments.length > 0
+      ? sumPayments
+      : Math.max(0, Number(existing.paid_amount) || 0)
+
   return {
     order_no: existing.order_no || '',
     order_date: isoDateOnly,
@@ -286,6 +314,8 @@ export function normalizeOrderDetails(
     tasks: existingTasks,
     bill_no: existing.bill_no || '',
     without_bill: existing.without_bill ?? isSpecialDiscountProject(proj),
+    paid_amount: resolvedPaidAmount,
+    payments: existingPayments,
     fitter_id: existing.fitter_id || '',
     fitter_name: existing.fitter_name || '',
     transporter_id: existing.transporter_id || '',
@@ -386,11 +416,121 @@ export function validateDispatchOrder(
     return {
       valid: false,
       withoutBill: false,
-      error:
-        'Bill No is required before dispatching standard GST orders. For Without-Bill orders, enable Special Discount (No GST) on the quotation.',
+      error: 'Bill No is required before dispatching this order.',
     }
   }
   return { valid: true, withoutBill }
+}
+
+export function computeOrderFinancials(
+  proj: { total?: number | null; inputs?: Overrides; summary?: any },
+  details?: OrderDetails | null,
+): {
+  totalAmount: number
+  paidAmount: number
+  balanceAmount: number
+} {
+  const totalAmount = Math.round(
+    resolveQuotationAmounts({
+      total: proj?.total ?? null,
+      inputs: proj?.inputs,
+      summary: proj?.summary,
+    }).withGst || 0,
+  )
+  const od = details || proj?.summary?.order_details || {}
+  const entries = Array.isArray(od?.payments) ? od.payments : []
+  const sumEntries = entries.reduce((acc: number, p: any) => acc + Math.max(0, Number(p?.amount) || 0), 0)
+  const paidAmount = Math.round(
+    entries.length > 0 ? sumEntries : Math.max(0, Number(od?.paid_amount) || 0),
+  )
+  return {
+    totalAmount,
+    paidAmount,
+    balanceAmount: Math.round(totalAmount - paidAmount),
+  }
+}
+
+export function addOrderPayment(
+  details: OrderDetails,
+  amount: number,
+  note?: string,
+  actor?: string | null,
+  date?: string,
+): OrderDetails {
+  const cleanAmt = Math.max(0, Math.round(Number(amount) || 0))
+  if (cleanAmt <= 0) return details
+  const prevPayments = Array.isArray(details.payments) ? [...details.payments] : []
+  if (prevPayments.length === 0 && Number(details.paid_amount) > 0) {
+    prevPayments.push({
+      id: `pay_init_${Date.now()}`,
+      amount: Math.round(Number(details.paid_amount)),
+      date: details.order_date || new Date().toISOString().slice(0, 10),
+      note: 'Previous payment',
+      recorded_by: actor || null,
+    })
+  }
+  const entry: OrderPaymentEntry = {
+    id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    amount: cleanAmt,
+    date: date || new Date().toISOString().slice(0, 10),
+    note: note?.trim() || '',
+    recorded_by: actor || null,
+  }
+  const nextPayments = [...prevPayments, entry]
+  const paid_amount = nextPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0)
+  return {
+    ...details,
+    payments: nextPayments,
+    paid_amount,
+  }
+}
+
+export function removeOrderPayment(details: OrderDetails, paymentId: string): OrderDetails {
+  const prevPayments = Array.isArray(details.payments) ? details.payments : []
+  const nextPayments = prevPayments.filter((p) => p.id !== paymentId)
+  const paid_amount = nextPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0)
+  return {
+    ...details,
+    payments: nextPayments,
+    paid_amount,
+  }
+}
+
+export function getOrderNumberSeq(orderNo?: string | null): number {
+  const m = String(orderNo || '').match(/(\d+)\s*$/)
+  return m ? parseInt(m[1], 10) || 0 : 0
+}
+
+export function sortOrdersNewestFirst<T extends { project: Project; details: OrderDetails }>(
+  rows: T[],
+  stage: 'pending' | 'manufacturing' | 'dispatched',
+): T[] {
+  const toMs = (iso?: string | null) => {
+    if (!iso) return 0
+    const t = new Date(iso).getTime()
+    return Number.isNaN(t) ? 0 : t
+  }
+  return [...rows].sort((a, b) => {
+    if (stage === 'manufacturing') {
+      const seqDiff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+      if (seqDiff !== 0) return seqDiff
+      const mfgDiff =
+        toMs(b.details.manufacturing_started_at || b.project.updated_at || b.project.created_at) -
+        toMs(a.details.manufacturing_started_at || a.project.updated_at || a.project.created_at)
+      return mfgDiff
+    }
+    if (stage === 'dispatched') {
+      const dispDiff =
+        toMs(b.details.dispatched_at || b.project.updated_at) -
+        toMs(a.details.dispatched_at || a.project.updated_at)
+      if (dispDiff !== 0) return dispDiff
+      return getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+    }
+    const pendDiff =
+      toMs(b.details.pending_at || b.details.order_date || b.project.updated_at || b.project.created_at) -
+      toMs(a.details.pending_at || a.details.order_date || a.project.updated_at || a.project.created_at)
+    return pendDiff
+  })
 }
 
 /**

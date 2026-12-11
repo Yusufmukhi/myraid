@@ -4,6 +4,8 @@ import { Workbook } from '../../lib/engine'
 import { inr, resolveQuotationAmounts } from '../../lib/format'
 import {
   addCustomFloorTask,
+  addOrderPayment,
+  computeOrderFinancials,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
@@ -49,6 +51,8 @@ export function ManufacturingStartModal({
   const { toast } = useUI()
   const [draft, setDraft] = useState<OrderDetails>({})
   const [customTaskText, setCustomTaskText] = useState('')
+  const [extraPaymentInput, setExtraPaymentInput] = useState('')
+  const [extraPaymentNote, setExtraPaymentNote] = useState('')
   const [inlineAddKind, setInlineAddKind] = useState<OrderVendorKind | null>(null)
   const [inlineVendorName, setInlineVendorName] = useState('')
   const [inlineVendorPhone, setInlineVendorPhone] = useState('')
@@ -60,6 +64,8 @@ export function ManufacturingStartModal({
     const od = normalizeOrderDetails(project, wb)
     setDraft(od)
     setCustomTaskText('')
+    setExtraPaymentInput('')
+    setExtraPaymentNote('')
     setInlineAddKind(null)
     setInlineVendorName('')
     setInlineVendorPhone('')
@@ -128,11 +134,15 @@ export function ManufacturingStartModal({
     try {
       const matchedFitter = fitters.find((f) => f.id === draft.fitter_id)
       const matchedTrans = transporters.find((t) => t.id === draft.transporter_id)
-      const finalDetails: OrderDetails = {
+      let finalDetails: OrderDetails = {
         ...draft,
         fitter_name: matchedFitter?.name || draft.fitter_name || '',
         transporter_name: matchedTrans?.name || draft.transporter_name || '',
         without_bill: isNoGst,
+      }
+      const addPayAmt = Math.max(0, Math.round(Number(extraPaymentInput) || 0))
+      if (addPayAmt > 0) {
+        finalDetails = addOrderPayment(finalDetails, addPayAmt, extraPaymentNote || 'Payment received')
       }
       await onConfirm(finalDetails)
     } finally {
@@ -193,8 +203,21 @@ export function ManufacturingStartModal({
                 <strong style={{ color: '#0f172a', wordBreak: 'break-word' }}>{clientName}</strong>
               </div>
               <div style={{ textAlign: 'right' }}>
-                <div className="tiny muted">{isNoGst ? 'Direct (No GST)' : 'Amount (GST)'}</div>
+                <div className="tiny muted">Amount</div>
                 <strong className="font-mono" style={{ color: '#0f766e' }}>{inr(amounts.withGst)}</strong>
+                {(() => {
+                  const fin = computeOrderFinancials(project, draft)
+                  const typedPay = Math.max(0, Math.round(Number(extraPaymentInput) || 0))
+                  const bal = fin.balanceAmount - typedPay
+                  if (fin.paidAmount > 0 || typedPay > 0) {
+                    return (
+                      <div className="tiny font-mono" style={{ color: '#475569' }}>
+                        Bal: {inr(bal)}
+                      </div>
+                    )
+                  }
+                  return null
+                })()}
               </div>
             </div>
 
@@ -381,6 +404,31 @@ export function ManufacturingStartModal({
                   </button>
                 </div>
               )}
+
+              <label className="tiny font-bold">
+                Minus / Received Payment (₹, Optional)
+                <input
+                  type="number"
+                  min={0}
+                  className="input sm font-mono"
+                  placeholder="e.g. 50000"
+                  value={extraPaymentInput}
+                  onChange={(e) => setExtraPaymentInput(e.target.value)}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+
+              <label className="tiny font-bold">
+                Payment Note
+                <input
+                  type="text"
+                  className="input sm"
+                  placeholder="e.g. Advance / Bank transfer"
+                  value={extraPaymentNote}
+                  onChange={(e) => setExtraPaymentNote(e.target.value)}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
 
               <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
                 Special Notes

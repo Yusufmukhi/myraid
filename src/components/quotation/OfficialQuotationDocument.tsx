@@ -6611,18 +6611,18 @@ export function OfficialQuotationDocument({
                           marginTop: '8px',
                           padding: '6px 8px',
                           borderRadius: '6px',
-                          background: specialDiscount ? '#fef3c7' : '#f8fafc',
-                          border: `1px solid ${specialDiscount ? '#f59e0b' : '#e2e8f0'}`,
+                          background: '#f8fafc',
+                          border: `1px solid ${specialDiscount ? '#0f172a' : '#e2e8f0'}`,
                         }}
-                        title="Without Bill / No GST mode (Owner & Admin Only)"
+                        title="Special Discount (Owner & Admin Only)"
                       >
                         <input
                           type="checkbox"
                           checked={specialDiscount}
                           onChange={(e) => setSpecialDiscount(e.target.checked)}
                         />
-                        <span style={{ fontSize: '11.5px', fontWeight: 700, color: specialDiscount ? '#92400e' : '#334155' }}>
-                          Special Discount (Without Bill / No GST)
+                        <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#0f172a' }}>
+                          Special Discount
                         </span>
                       </label>
                     )}

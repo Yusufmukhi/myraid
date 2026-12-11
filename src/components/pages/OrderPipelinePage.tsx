@@ -13,13 +13,17 @@ import { Workbook } from '../../lib/engine'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import {
   addCustomFloorTask,
+  addOrderPayment,
   applyFloorTaskToggle,
   computeHeightSummary,
   computeOrderBodyTotal,
+  computeOrderFinancials,
   getFloorTaskProgress,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
+  removeOrderPayment,
+  sortOrdersNewestFirst,
   validateDispatchOrder,
 } from '../../lib/orderWorkflow'
 import { Spinner, useUI } from '../ui'
@@ -56,6 +60,7 @@ export function OrderPipelinePage({
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
 
   const [subTab, setSubTab] = useState<OrderSubTab>('pending')
+  const [mfgFilter, setMfgFilter] = useState<'all' | 'manufacturing' | 'ready'>('all')
   const [projects, setProjects] = useState<Project[]>([])
   const [members, setMembers] = useState<Member[]>([])
   const [vendors, setVendors] = useState<OrderVendor[]>([])
@@ -82,6 +87,10 @@ export function OrderPipelinePage({
   const [quoteSearch, setQuoteSearch] = useState('')
   const [pendingPopupProject, setPendingPopupProject] = useState<Project | null>(null)
   const [mfgStartPopupProject, setMfgStartPopupProject] = useState<Project | null>(null)
+  const [paymentModalProjectId, setPaymentModalProjectId] = useState<string | null>(null)
+  const [payAmountInput, setPayAmountInput] = useState('')
+  const [payDateInput, setPayDateInput] = useState(() => new Date().toISOString().slice(0, 10))
+  const [payNoteInput, setPayNoteInput] = useState('')
 
   // Quick Add Vendor (Fitter / Transporter)
   const [quickVendorModal, setQuickVendorModal] = useState<{
@@ -147,6 +156,7 @@ export function OrderPipelinePage({
     (p: Project) => {
       const details = normalizeOrderDetails(p, wb)
       const amounts = resolveQuotationAmounts(p)
+      const financials = computeOrderFinancials(p, details)
       const isNoGst = isSpecialDiscountProject(p)
       const heightStr = details.height_display || computeHeightSummary(p, wb)
       const bodyTotal = details.body_total || computeOrderBodyTotal(p)
@@ -154,6 +164,7 @@ export function OrderPipelinePage({
         project: p,
         details,
         amounts,
+        financials,
         isNoGst,
         heightStr,
         bodyTotal,
@@ -167,7 +178,7 @@ export function OrderPipelinePage({
 
   const pendingOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return projects
+    const rows = projects
       .filter((p) => {
         if (p.is_archived) return false
         const st = String(p.status || '').toLowerCase()
@@ -179,15 +190,17 @@ export function OrderPipelinePage({
           .includes(q)
       })
       .map(getEnrichedOrder)
+    return sortOrdersNewestFirst(rows, 'pending')
   }, [projects, search, getEnrichedOrder])
 
   const manufacturingOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return projects
+    const rows = projects
       .filter((p) => {
         if (p.is_archived) return false
         const st = String(p.status || '').toLowerCase()
         if (st !== 'manufacturing' && st !== 'ready') return false
+        if (mfgFilter !== 'all' && st !== mfgFilter) return false
         if (!q) return true
         const od = p.summary?.order_details || {}
         return `${od.order_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''}`
@@ -195,11 +208,22 @@ export function OrderPipelinePage({
           .includes(q)
       })
       .map(getEnrichedOrder)
-  }, [projects, search, getEnrichedOrder])
+    return sortOrdersNewestFirst(rows, 'manufacturing')
+  }, [projects, search, mfgFilter, getEnrichedOrder])
+
+  const allManufacturingCount = useMemo(
+    () =>
+      projects.filter((p) => {
+        if (p.is_archived) return false
+        const st = String(p.status || '').toLowerCase()
+        return st === 'manufacturing' || st === 'ready'
+      }).length,
+    [projects],
+  )
 
   const dispatchedOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return projects
+    const rows = projects
       .filter((p) => {
         if (p.is_archived) return false
         if (String(p.status || '').toLowerCase() !== 'dispatched') return false
@@ -210,6 +234,7 @@ export function OrderPipelinePage({
           .includes(q)
       })
       .map(getEnrichedOrder)
+    return sortOrdersNewestFirst(rows, 'dispatched')
   }, [projects, search, getEnrichedOrder])
 
   const openQuotedDeals = useMemo(() => {
@@ -225,20 +250,32 @@ export function OrderPipelinePage({
 
   const kpiStats = useMemo(() => {
     const sumVal = (arr: ReturnType<typeof getEnrichedOrder>[]) =>
-      arr.reduce((acc, item) => acc + (item.amounts.withGst || 0), 0)
-    const mfgOnly = manufacturingOrders.filter((o) => String(o.project.status) === 'manufacturing')
-    const readyOnly = manufacturingOrders.filter((o) => String(o.project.status) === 'ready')
+      arr.reduce((acc, item) => acc + (item.financials.totalAmount || 0), 0)
+    const sumBal = (arr: ReturnType<typeof getEnrichedOrder>[]) =>
+      arr.reduce((acc, item) => acc + (item.financials.balanceAmount || 0), 0)
+    const allMfgReady = sortOrdersNewestFirst(
+      projects
+        .filter((p) => !p.is_archived && (p.status === 'manufacturing' || p.status === 'ready'))
+        .map(getEnrichedOrder),
+      'manufacturing',
+    )
+    const mfgOnly = allMfgReady.filter((o) => String(o.project.status) === 'manufacturing')
+    const readyOnly = allMfgReady.filter((o) => String(o.project.status) === 'ready')
     return {
       pendingCount: pendingOrders.length,
       pendingVal: sumVal(pendingOrders),
+      pendingBal: sumBal(pendingOrders),
       mfgCount: mfgOnly.length,
       mfgVal: sumVal(mfgOnly),
+      mfgBal: sumBal(mfgOnly),
       readyCount: readyOnly.length,
       readyVal: sumVal(readyOnly),
+      readyBal: sumBal(readyOnly),
       dispatchedCount: dispatchedOrders.length,
       dispatchedVal: sumVal(dispatchedOrders),
+      dispatchedBal: sumBal(dispatchedOrders),
     }
-  }, [pendingOrders, manufacturingOrders, dispatchedOrders])
+  }, [projects, pendingOrders, dispatchedOrders, getEnrichedOrder])
 
   const persistOrderProject = async (
     proj: Project,
@@ -438,14 +475,55 @@ export function OrderPipelinePage({
       updated,
       updated.bill_no
         ? `Order dispatched (Bill No: ${updated.bill_no})`
-        : 'Order dispatched (Without Bill / Special Discount)',
+        : 'Order dispatched',
     )
     setDispatchProjectId(null)
     toast(
       updated.bill_no
         ? `Dispatched ${updated.order_no || proj.name} · Bill #${updated.bill_no}`
-        : `Dispatched ${updated.order_no || proj.name} (Without Bill)`,
+        : `Dispatched ${updated.order_no || proj.name}`,
     )
+  }
+
+  const openPaymentModal = (projId: string) => {
+    setPaymentModalProjectId(projId)
+    setPayAmountInput('')
+    setPayDateInput(new Date().toISOString().slice(0, 10))
+    setPayNoteInput('')
+  }
+
+  const handleAddOrderPayment = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const proj = projects.find((p) => p.id === paymentModalProjectId)
+    if (!proj) return
+    const amt = Math.round(Number(payAmountInput) || 0)
+    if (amt <= 0) {
+      toast('Enter a valid amount to minus', 'err')
+      return
+    }
+    const od = normalizeOrderDetails(proj, wb)
+    const updated = addOrderPayment(od, amt, payNoteInput, session.username, payDateInput)
+    await persistOrderProject(
+      proj,
+      proj.status,
+      updated,
+      `Recorded payment ₹${amt.toLocaleString('en-IN')}${payNoteInput ? ` (${payNoteInput})` : ''}`,
+    )
+    setPayAmountInput('')
+    setPayNoteInput('')
+    toast(`Minused ${inr(amt)} from balance`)
+  }
+
+  const handleDeleteOrderPayment = async (proj: Project, paymentId: string) => {
+    const od = normalizeOrderDetails(proj, wb)
+    const updated = removeOrderPayment(od, paymentId)
+    await persistOrderProject(
+      proj,
+      proj.status,
+      updated,
+      `Removed payment entry`,
+    )
+    toast('Payment entry removed')
   }
 
   const handleInlineVendorChange = async (
@@ -567,6 +645,55 @@ export function OrderPipelinePage({
   const activeTaskEnriched = activeTaskProject ? getEnrichedOrder(activeTaskProject) : null
   const dispatchTargetProject = dispatchProjectId ? projects.find((p) => p.id === dispatchProjectId) : null
   const dispatchTargetEnriched = dispatchTargetProject ? getEnrichedOrder(dispatchTargetProject) : null
+  const paymentTargetProject = paymentModalProjectId ? projects.find((p) => p.id === paymentModalProjectId) : null
+  const paymentTargetEnriched = paymentTargetProject ? getEnrichedOrder(paymentTargetProject) : null
+
+  const renderAmountCell = (row: ReturnType<typeof getEnrichedOrder>) => {
+    const { project: p, financials } = row
+    const hasPaid = financials.paidAmount > 0
+    return (
+      <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+        <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>
+          {inr(financials.totalAmount)}
+        </div>
+        {hasPaid && (
+          <>
+            <div className="font-mono" style={{ fontSize: 10.5, color: '#15803d', fontWeight: 600 }}>
+              −{inr(financials.paidAmount)} paid
+            </div>
+            <div
+              className="font-mono"
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                color: financials.balanceAmount <= 0 ? '#15803d' : '#0f172a',
+              }}
+            >
+              {financials.balanceAmount <= 0 ? 'Cleared' : `Bal: ${inr(financials.balanceAmount)}`}
+            </div>
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => openPaymentModal(p.id)}
+          style={{
+            marginTop: 2,
+            background: 'transparent',
+            border: '1px solid #e2e8f0',
+            borderRadius: 4,
+            padding: '1px 6px',
+            fontSize: 10.5,
+            fontWeight: 600,
+            color: '#475569',
+            cursor: 'pointer',
+          }}
+          title="Minus received payment & view balance"
+        >
+          {hasPaid ? 'Edit Paid' : '− ₹ Paid'}
+        </button>
+      </div>
+    )
+  }
 
   return (
     <div style={{ padding: '16px 20px', maxWidth: '100%', boxSizing: 'border-box' }}>
@@ -619,10 +746,10 @@ export function OrderPipelinePage({
         }}
       >
         {[
-          { tab: 'pending' as OrderSubTab, label: 'Pending Orders', count: kpiStats.pendingCount, val: kpiStats.pendingVal },
-          { tab: 'manufacturing' as OrderSubTab, label: 'Manufacturing', count: kpiStats.mfgCount, val: kpiStats.mfgVal },
-          { tab: 'manufacturing' as OrderSubTab, label: 'Ready to Dispatch', count: kpiStats.readyCount, val: kpiStats.readyVal },
-          { tab: 'dispatched' as OrderSubTab, label: 'Dispatched', count: kpiStats.dispatchedCount, val: kpiStats.dispatchedVal },
+          { tab: 'pending' as OrderSubTab, label: 'Pending Orders', count: kpiStats.pendingCount, val: kpiStats.pendingVal, bal: kpiStats.pendingBal },
+          { tab: 'manufacturing' as OrderSubTab, label: 'Manufacturing', count: kpiStats.mfgCount, val: kpiStats.mfgVal, bal: kpiStats.mfgBal },
+          { tab: 'manufacturing' as OrderSubTab, label: 'Ready to Dispatch', count: kpiStats.readyCount, val: kpiStats.readyVal, bal: kpiStats.readyBal },
+          { tab: 'dispatched' as OrderSubTab, label: 'Dispatched', count: kpiStats.dispatchedCount, val: kpiStats.dispatchedVal, bal: kpiStats.dispatchedBal },
         ].map((kpi) => (
           <button
             key={kpi.label}
@@ -646,6 +773,11 @@ export function OrderPipelinePage({
               <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', fontFamily: 'monospace', marginTop: 2 }}>
                 {inr(kpi.val)}
               </div>
+              {kpi.bal !== kpi.val && (
+                <div style={{ fontSize: 10.5, color: '#475569', fontFamily: 'monospace' }}>
+                  Bal: {inr(kpi.bal)}
+                </div>
+              )}
             </div>
             <span
               style={{
@@ -675,14 +807,14 @@ export function OrderPipelinePage({
           flexWrap: 'wrap',
         }}
       >
-        {(
-          [
-            { id: 'pending', label: 'Pending Orders', count: pendingOrders.length },
-            { id: 'manufacturing', label: 'Manufacturing & Ready', count: manufacturingOrders.length },
-            { id: 'dispatched', label: 'Dispatched', count: dispatchedOrders.length },
-            { id: 'vendors', label: 'Fitters & Transporters', count: vendors.length },
-          ] as Array<{ id: OrderSubTab; label: string; count: number }>
-        ).map((t) => {
+            {(
+              [
+                { id: 'pending', label: 'Pending Orders', count: pendingOrders.length },
+                { id: 'manufacturing', label: 'Manufacturing & Ready', count: allManufacturingCount },
+                { id: 'dispatched', label: 'Dispatched', count: dispatchedOrders.length },
+                { id: 'vendors', label: 'Fitters & Transporters', count: vendors.length },
+              ] as Array<{ id: OrderSubTab; label: string; count: number }>
+            ).map((t) => {
           const active = subTab === t.id
           return (
             <button
@@ -745,7 +877,7 @@ export function OrderPipelinePage({
                 </tr>
               ) : (
                 pendingOrders.map((row) => {
-                  const { project: p, details, amounts, isNoGst, heightStr, bodyTotal, clientName, qtnNo } = row
+                  const { project: p, details, heightStr, bodyTotal, clientName, qtnNo } = row
                   const rem = p.summary?.reminder
                   const hasRem = Boolean(rem && !rem.dismissed && rem.date)
                   return (
@@ -782,11 +914,8 @@ export function OrderPipelinePage({
                           </div>
                         )}
                       </td>
-                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>{inr(amounts.withGst)}</div>
-                        <div style={{ fontSize: 10, color: isNoGst ? '#b45309' : '#64748b', fontWeight: isNoGst ? 700 : 500 }}>
-                          {isNoGst ? 'Without Bill · No GST' : 'Incl. GST'}
-                        </div>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
+                        {renderAmountCell(row)}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5 }}>
@@ -815,7 +944,38 @@ export function OrderPipelinePage({
 
       {/* 2. MANUFACTURING & READY — FIT-VIEW MINIMAL TABLE */}
       {subTab === 'manufacturing' && (
-        <div className="card" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+            <div style={{ display: 'inline-flex', gap: 4, background: '#f8fafc', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0' }}>
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'manufacturing', label: 'In Manufacturing' },
+                  { id: 'ready', label: 'Ready' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setMfgFilter(f.id)}
+                  style={{
+                    border: 'none',
+                    borderRadius: 5,
+                    padding: '4px 10px',
+                    fontSize: 11.5,
+                    fontWeight: mfgFilter === f.id ? 700 : 500,
+                    background: mfgFilter === f.id ? '#0f172a' : 'transparent',
+                    color: mfgFilter === f.id ? '#ffffff' : '#475569',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <span style={{ fontSize: 11, color: '#64748b' }}>Newest orders shown first</span>
+          </div>
+          <div className="card" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
           <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
@@ -837,8 +997,9 @@ export function OrderPipelinePage({
                 </tr>
               ) : (
                 manufacturingOrders.map((row) => {
-                  const { project: p, details, amounts, isNoGst, heightStr, bodyTotal, clientName, qtnNo, progress } = row
+                  const { project: p, details, isNoGst, heightStr, bodyTotal, clientName, qtnNo, progress } = row
                   const isReady = p.status === 'ready'
+                  const pct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0
                   return (
                     <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
@@ -864,13 +1025,21 @@ export function OrderPipelinePage({
                             border: `1px solid ${isReady ? '#86efac' : '#cbd5e1'}`,
                             background: isReady ? '#f0fdf4' : '#f8fafc',
                             color: isReady ? '#166534' : '#334155',
-                            borderRadius: 999,
-                            padding: '3px 9px',
+                            borderRadius: 6,
+                            padding: '4px 8px',
                             fontSize: 11,
                             fontWeight: 700,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 3,
+                            minWidth: 88,
+                            textAlign: 'left',
                           }}
                         >
-                          {isReady ? `✓ Ready (${progress.completed}/${progress.total})` : `${progress.completed}/${progress.total} Tasks`}
+                          <span>{isReady ? `✓ Ready` : `${progress.completed}/${progress.total} Tasks`}</span>
+                          <span style={{ display: 'block', width: '100%', height: 3, borderRadius: 99, background: '#e2e8f0', overflow: 'hidden' }}>
+                            <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: isReady ? '#16a34a' : '#0f172a' }} />
+                          </span>
                         </button>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
@@ -887,7 +1056,7 @@ export function OrderPipelinePage({
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
                         <div><span style={{ color: '#64748b' }}>PI:</span> {details.pi_no || '—'}</div>
                         <div><span style={{ color: '#64748b' }}>PO:</span> {details.po_no || '—'}</div>
-                        <div><span style={{ color: '#64748b' }}>Bill:</span> {details.bill_no || (isNoGst ? 'Optional' : 'At Dispatch')}</div>
+                        <div><span style={{ color: '#64748b' }}>Bill:</span> {details.bill_no || (isNoGst ? '—' : 'At Dispatch')}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 165 }}>
@@ -939,12 +1108,9 @@ export function OrderPipelinePage({
                           </div>
                         </div>
                       </td>
-                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>{inr(amounts.withGst)}</div>
-                        {isNoGst && (
-                          <div style={{ fontSize: 10, color: '#b45309', fontWeight: 700 }}>Without Bill</div>
-                        )}
-                        <div style={{ fontSize: 11, color: '#64748b' }}>{details.assigned_to || '—'}</div>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right' }}>
+                        {renderAmountCell(row)}
+                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{details.assigned_to || '—'}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5 }}>
@@ -968,6 +1134,7 @@ export function OrderPipelinePage({
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
@@ -995,7 +1162,7 @@ export function OrderPipelinePage({
                 </tr>
               ) : (
                 dispatchedOrders.map((row) => {
-                  const { project: p, details, amounts, isNoGst, heightStr, bodyTotal, clientName, qtnNo } = row
+                  const { project: p, details, heightStr, bodyTotal, clientName, qtnNo } = row
                   return (
                     <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
@@ -1004,7 +1171,7 @@ export function OrderPipelinePage({
                           {details.bill_no ? (
                             <span className="font-mono" style={{ color: '#334155' }}>Bill: {details.bill_no}</span>
                           ) : (
-                            <span style={{ color: '#b45309', fontWeight: 600 }}>{isNoGst ? 'Without Bill' : '—'}</span>
+                            <span style={{ color: '#94a3b8' }}>—</span>
                           )}
                         </div>
                       </td>
@@ -1038,8 +1205,8 @@ export function OrderPipelinePage({
                         <div>{details.assigned_to || '—'}</div>
                         <div style={{ color: '#64748b' }}>{details.dispatched_at ? timeAgo(details.dispatched_at) : '—'}</div>
                       </td>
-                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <strong className="font-mono" style={{ color: '#0f172a' }}>{inr(amounts.withGst)}</strong>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
+                        {renderAmountCell(row)}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right' }}>
                         <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
@@ -1347,19 +1514,18 @@ export function OrderPipelinePage({
               <div>
                 <h3 style={{ margin: 0, fontSize: 15 }}>Dispatch Order {dispatchTargetEnriched.details.order_no || ''}</h3>
                 <div className="tiny muted">
-                  {dispatchTargetEnriched.clientName} · {inr(dispatchTargetEnriched.amounts.withGst)}
-                  {dispatchTargetEnriched.isNoGst ? ' (Without Bill / No GST)' : ' (Incl. 18% GST)'}
+                  {dispatchTargetEnriched.clientName} · {inr(dispatchTargetEnriched.financials.totalAmount)}
                 </div>
               </div>
               <button type="button" className="btn ghost sm" onClick={() => setDispatchProjectId(null)}>✕</button>
             </div>
             <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
               <label className="tiny font-bold">
-                Bill No {dispatchTargetEnriched.isNoGst ? '(Optional — Without Bill)' : '(Required *)'}
+                Bill No {dispatchTargetEnriched.isNoGst ? '(Optional)' : '(Required *)'}
                 <input
                   type="text"
                   className="input sm"
-                  placeholder={dispatchTargetEnriched.isNoGst ? 'Optional (leave blank if without bill)' : 'Enter Invoice / Bill No'}
+                  placeholder={dispatchTargetEnriched.isNoGst ? 'Optional Bill / Reference No' : 'Enter Invoice / Bill No'}
                   value={dispatchBillNo}
                   onChange={(e) => setDispatchBillNo(e.target.value)}
                   style={{ width: '100%', marginTop: 3 }}
@@ -1484,7 +1650,6 @@ export function OrderPipelinePage({
                         <strong>{q.name}</strong>
                         <div className="tiny muted">
                           {resolveClientName(q)} · {inr(resolveQuotationAmounts(q).withGst)}
-                          {isSpecialDiscountProject(q) ? ' (Without Bill / No GST)' : ''}
                         </div>
                       </div>
                       <button
@@ -1501,6 +1666,142 @@ export function OrderPipelinePage({
                   ))
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: RECORD PAYMENT / MINUS AMOUNT */}
+      {paymentTargetEnriched && (
+        <div className="overlay" onMouseDown={() => setPaymentModalProjectId(null)}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 480, width: '94vw' }}>
+            <div className="dialog-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15 }}>
+                  Payment &amp; Balance — {paymentTargetEnriched.details.order_no || paymentTargetEnriched.qtnNo}
+                </h3>
+                <div className="tiny muted">{paymentTargetEnriched.clientName}</div>
+              </div>
+              <button type="button" className="btn ghost sm" onClick={() => setPaymentModalProjectId(null)}>✕</button>
+            </div>
+            <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 8,
+                  padding: '9px 12px',
+                  borderRadius: 6,
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  fontSize: 12,
+                }}
+              >
+                <div>
+                  <div className="tiny muted">Order Total</div>
+                  <strong className="font-mono">{inr(paymentTargetEnriched.financials.totalAmount)}</strong>
+                </div>
+                <div>
+                  <div className="tiny muted">Paid / Minus</div>
+                  <strong className="font-mono" style={{ color: '#15803d' }}>
+                    −{inr(paymentTargetEnriched.financials.paidAmount)}
+                  </strong>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div className="tiny muted">Balance Due</div>
+                  <strong className="font-mono" style={{ color: '#0f172a' }}>
+                    {inr(paymentTargetEnriched.financials.balanceAmount)}
+                  </strong>
+                </div>
+              </div>
+
+              <form onSubmit={handleAddOrderPayment} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <label className="tiny font-bold">
+                    Amount Paid / To Minus (₹)
+                    <input
+                      type="number"
+                      min={1}
+                      className="input sm font-mono"
+                      placeholder="e.g. 50000"
+                      value={payAmountInput}
+                      onChange={(e) => setPayAmountInput(e.target.value)}
+                      required
+                      autoFocus
+                      style={{ width: '100%', marginTop: 3 }}
+                    />
+                  </label>
+                  <label className="tiny font-bold">
+                    Date
+                    <input
+                      type="date"
+                      className="input sm"
+                      value={payDateInput}
+                      onChange={(e) => setPayDateInput(e.target.value)}
+                      style={{ width: '100%', marginTop: 3 }}
+                    />
+                  </label>
+                </div>
+                <div className="row gap">
+                  <input
+                    type="text"
+                    className="input sm"
+                    placeholder="Note (e.g. Advance received, NEFT, Cash)..."
+                    value={payNoteInput}
+                    onChange={(e) => setPayNoteInput(e.target.value)}
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="submit"
+                    className="btn primary sm"
+                    disabled={savingId === paymentTargetEnriched.project.id}
+                  >
+                    − Minus Amount
+                  </button>
+                </div>
+              </form>
+
+              {(paymentTargetEnriched.details.payments || []).length > 0 && (
+                <div>
+                  <div className="tiny font-bold muted" style={{ marginBottom: 4 }}>
+                    Payment History ({paymentTargetEnriched.details.payments?.length})
+                  </div>
+                  <div style={{ maxHeight: 170, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {(paymentTargetEnriched.details.payments || []).map((pm) => (
+                      <div
+                        key={pm.id}
+                        className="row between"
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: 6,
+                          border: '1px solid #f1f5f9',
+                          background: '#ffffff',
+                          fontSize: 12,
+                        }}
+                      >
+                        <div>
+                          <strong className="font-mono" style={{ color: '#15803d' }}>−{inr(pm.amount)}</strong>
+                          {pm.note && <span style={{ color: '#334155', marginLeft: 6 }}>{pm.note}</span>}
+                          <div className="tiny muted">{pm.date}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          onClick={() => handleDeleteOrderPayment(paymentTargetEnriched.project, pm.id)}
+                          title="Remove payment entry"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="dialog-footer">
+              <button type="button" className="btn primary sm" onClick={() => setPaymentModalProjectId(null)}>
+                Done
+              </button>
             </div>
           </div>
         </div>

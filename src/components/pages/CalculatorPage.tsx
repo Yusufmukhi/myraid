@@ -6662,33 +6662,37 @@ export function CalculatorPage({
                       </td>
                       <td className="r font-mono font-bold">{renderLiveVal(allSystemsTotals.beforeGst)}</td>
                     </tr>
-                    <tr style={specialDiscount ? { background: '#fffbeb' } : undefined}>
-                      <td>
-                        <div className="row between" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                          <span>{specialDiscount ? 'Special Discount (Without Bill / No GST)' : 'GST (18%)'}</span>
-                          <label
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', fontSize: 11, fontWeight: 700, color: specialDiscount ? '#92400e' : '#475569' }}
-                            title="Without Bill / No GST mode (Owner & Admin Only)"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={specialDiscount}
-                              onChange={(e) => setSpecialDiscount(e.target.checked)}
-                              style={{ width: 13, height: 13, cursor: 'pointer' }}
-                            />
-                            <span>Special Discount (No GST)</span>
-                          </label>
-                        </div>
+                    {!specialDiscount && (
+                      <tr>
+                        <td>GST (18%)</td>
+                        <td className="r font-mono">{renderLiveVal(allSystemsTotals.gst)}</td>
+                      </tr>
+                    )}
+                    <tr>
+                      <td colSpan={2} style={{ padding: '5px 10px', background: '#f8fafc' }}>
+                        <label
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11.5, fontWeight: 600, color: '#334155', margin: 0 }}
+                          title="Special Discount (Owner & Admin Only)"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={specialDiscount}
+                            onChange={(e) => setSpecialDiscount(e.target.checked)}
+                            style={{ width: 13, height: 13, cursor: 'pointer' }}
+                          />
+                          <span>Special Discount</span>
+                        </label>
                       </td>
-                      <td className="r font-mono">{renderLiveVal(allSystemsTotals.gst)}</td>
                     </tr>
                     <tr className="final-sales-row" style={{ background: '#ecfdf5', borderTop: '2px solid #10b981' }}>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column' }}>
                           <strong style={{ color: '#065f46', fontSize: '14px' }}>Combined Total Quotation Value ({systems.length} Systems)</strong>
-                          <span className="tiny muted" style={{ fontSize: '10.5px' }}>
-                            {specialDiscount ? 'Direct Quotation Value (Without Bill / No GST)' : 'Combined Quotation Value (Inc. 18% GST)'}
-                          </span>
+                          {!specialDiscount && (
+                            <span className="tiny muted" style={{ fontSize: '10.5px' }}>
+                              Combined Quotation Value (Inc. 18% GST)
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="r font-mono font-bold text-green" style={{ fontSize: 20, color: '#047857' }}>
@@ -7060,37 +7064,34 @@ export function CalculatorPage({
 
                 </tr>
 
-                <tr style={specialDiscount ? { background: '#fffbeb' } : undefined}>
-
-                  <td>
-                    <div className="row between" style={{ alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                      <span>
-                        {specialDiscount ? 'Special Discount (Without Bill / No GST)' : `GST (18%)${activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}`}
-                      </span>
-                      <label
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', fontSize: 11, fontWeight: 700, color: specialDiscount ? '#92400e' : '#475569' }}
-                        title="Without Bill / No GST mode (Owner & Admin Only)"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={specialDiscount}
-                          onChange={(e) => setSpecialDiscount(e.target.checked)}
-                          style={{ width: 13, height: 13, cursor: 'pointer' }}
-                        />
-                        <span>Special Discount (No GST)</span>
-                      </label>
-                    </div>
+                {!specialDiscount && (
+                  <tr>
+                    <td>{`GST (18%)${activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}`}</td>
+                    <td className="r font-mono">
+                      {renderLiveVal((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18)}
+                    </td>
+                  </tr>
+                )}
+                <tr>
+                  <td colSpan={2} style={{ padding: '5px 10px', background: '#f8fafc' }}>
+                    <label
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11.5, fontWeight: 600, color: '#334155', margin: 0 }}
+                      title="Special Discount (Owner & Admin Only)"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={specialDiscount}
+                        onChange={(e) => setSpecialDiscount(e.target.checked)}
+                        style={{ width: 13, height: 13, cursor: 'pointer' }}
+                      />
+                      <span>Special Discount</span>
+                    </label>
                   </td>
-
-                  <td className="r font-mono">
-                    {renderLiveVal(specialDiscount ? 0 : (compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18)}
-                  </td>
-
                 </tr>
 
                 <tr className="final-sales-row">
                   <td>
-                    <strong>Total Quotation Value ({activeSysName}){specialDiscount ? ' — Direct / No GST' : ''}</strong>
+                    <strong>Total Quotation Value ({activeSysName})</strong>
                   </td>
                   <td className="r font-mono font-bold text-green" style={{ fontSize: 18 }}>
                     {renderLiveVal(Math.round((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * (specialDiscount ? 1 : 1.18)), inr)}

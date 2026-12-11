@@ -1325,8 +1325,8 @@ export function exportMultiSystemWorkbookToXLSX(
     ['Subtotal With Profit (Before Discount)', `Q${totalExcelRow}`, cellMoneyFmt, grandWithProfit],
     [`Discount (${globalOptions.discountPct}%)`, `S${totalExcelRow}`, cellMoneyFmt, grandDiscAmt],
     ['Net Quotation Total (Before GST)', `U${totalExcelRow}`, cellMoneyFmt, grandNetBeforeGst],
-    [globalOptions.specialDiscount ? 'GST @ 0% (Special Discount / Without Bill)' : 'GST @ 18%', `V${totalExcelRow}`, cellMoneyFmt, grandGstAmt],
-    [globalOptions.specialDiscount ? 'GRAND TOTAL (WITHOUT BILL / DIRECT)' : 'GRAND TOTAL (INCL. 18% GST)', `W${totalExcelRow}`, cellMoneyFmt, grandInclGst],
+    [globalOptions.specialDiscount ? 'GST' : 'GST @ 18%', `V${totalExcelRow}`, cellMoneyFmt, grandGstAmt],
+    [globalOptions.specialDiscount ? 'GRAND TOTAL' : 'GRAND TOTAL (INCL. 18% GST)', `W${totalExcelRow}`, cellMoneyFmt, grandInclGst],
   ]
   summaryPairs.forEach(([label, formulaExpr, fmt, cachedVal], idx) => {
     const rIdx = masterRows.length

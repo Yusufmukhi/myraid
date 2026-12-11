@@ -393,9 +393,9 @@ export function detectPdfEditChanges(
     pushDiff(
       changes,
       'pdf:special_discount',
-      'Special Discount (No GST)',
-      oldSnap.specialDiscount ? 'Without Bill (No GST)' : 'Standard 18% GST',
-      newSnap.specialDiscount ? 'Without Bill (No GST)' : 'Standard 18% GST',
+      'Special Discount',
+      oldSnap.specialDiscount ? 'Applied' : 'Standard',
+      newSnap.specialDiscount ? 'Applied' : 'Standard',
       '[Edit PDF]',
     )
   }

@@ -6235,6 +6235,10 @@ async function runAllTests() {
       normalizeOrderDetails,
       applyFloorTaskToggle,
       addCustomFloorTask,
+      addOrderPayment,
+      removeOrderPayment,
+      computeOrderFinancials,
+      sortOrdersNewestFirst,
       validateDispatchOrder,
       isSpecialDiscountProject,
     } = await import('../src/lib/orderWorkflow')
@@ -6334,7 +6338,45 @@ async function runAllTests() {
       failures95.push(`resolveQuotationAmounts should not inject 18% GST for special_discount: ${JSON.stringify(amtNoGst)}`)
     }
 
-    // 5. Strict Admin/Owner-only enforcement across UI, API, Edge, and Postgres SQL
+    // 5. Payment minus / balance calculation, newest-first Manufacturing sorting & clean Special Discount labels
+    let payDet = addOrderPayment(od, 50000, 'Advance paid', 'owner1', '2026-12-10')
+    payDet = addOrderPayment(payDet, 25000, '2nd payment', 'owner1', '2026-12-11')
+    const fin1 = computeOrderFinancials({ total: 500000, inputs: {}, summary: { sales: 500000, beforeGst: 500000 / 1.18 } }, payDet)
+    if (fin1.totalAmount !== 500000 || fin1.paidAmount !== 75000 || fin1.balanceAmount !== 425000) {
+      failures95.push(`Payment deduction mismatch: ${JSON.stringify(fin1)}`)
+    }
+    const remId = payDet.payments?.[0]?.id || ''
+    const payDetAfterDel = removeOrderPayment(payDet, remId)
+    const fin2 = computeOrderFinancials({ total: 500000, inputs: {}, summary: { sales: 500000, beforeGst: 500000 / 1.18 } }, payDetAfterDel)
+    if (fin2.paidAmount !== 25000 || fin2.balanceAmount !== 475000) {
+      failures95.push(`Payment removal balance mismatch: ${JSON.stringify(fin2)}`)
+    }
+    const sortedMfg = sortOrdersNewestFirst(
+      [
+        { project: { id: '1', updated_at: '2026-12-01' } as any, details: { order_no: 'ORD-0002' } },
+        { project: { id: '2', updated_at: '2026-12-02' } as any, details: { order_no: 'ORD-0010' } },
+        { project: { id: '3', updated_at: '2026-12-03' } as any, details: { order_no: 'ORD-0005' } },
+      ],
+      'manufacturing',
+    )
+    if (sortedMfg.map((x) => x.details.order_no).join(',') !== 'ORD-0010,ORD-0005,ORD-0002') {
+      failures95.push(`Manufacturing sort newest-first failed: ${sortedMfg.map((x) => x.details.order_no).join(',')}`)
+    }
+    for (const uiFile of [
+      'src/components/pages/CalculatorPage.tsx',
+      'src/components/quotation/OfficialQuotationDocument.tsx',
+      'src/components/pages/OrderPipelinePage.tsx',
+      'src/components/ui/PendingOrderModal.tsx',
+      'src/components/ui/ManufacturingStartModal.tsx',
+      'src/lib/excelExport.ts',
+    ]) {
+      const uiTxt = fs.readFileSync(uiFile, 'utf8')
+      if (/Without Bill|No GST|WITHOUT BILL/.test(uiTxt)) {
+        failures95.push(`${uiFile} still contains user-facing Without Bill / No GST text`)
+      }
+    }
+
+    // 6. Strict Admin/Owner-only enforcement across UI, API, Edge, and Postgres SQL
     const wsSrc95 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
     const navSrc95 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
     const ordPipeSrc95 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
