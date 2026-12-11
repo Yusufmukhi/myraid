@@ -397,6 +397,19 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         } catch {}
       }
       const p = await api.projectGet(session.token, projectId)
+      if (p.template_snapshot?.definition) {
+        const defs = extractTemplateDefaults(p.template_snapshot.definition)
+        const tplFormulas = extractTemplateFormulaOverrides(p.template_snapshot.definition)
+        const c2cDefs = extractC2CTemplateDefaults(p.template_snapshot.definition)
+        const c2cTplFormulas = extractC2CTemplateFormulaOverrides(p.template_snapshot.definition)
+        const mergedFormulas = { ...tplFormulas, ...(p.formula_overrides || {}) }
+        baseWb.setTemplateDefaults(defs)
+        baseWb.setFormulaOverrides(mergedFormulas)
+        baseWb.setOverrides(p.inputs || {})
+        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(defs, c2cDefs))
+        c2cWb.setFormulaOverrides({ ...tplFormulas, ...c2cTplFormulas, ...(p.formula_overrides || {}), ...(p.summary?.c2c_formula_overrides || {}) })
+        c2cWb.setOverrides({ ...filterCutToCutOverrides(p.inputs || {}, c2cDefs), ...(p.summary?.c2c_overrides || {}) })
+      }
       recordUserRecentProject(org.id, session.user_id || session.username, p.id)
       setHasUnsavedChanges(false)
       setCalculatorDirty(false)
@@ -950,7 +963,9 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     } else {
       setDetailsSystemIdx(0)
     }
-    if (currentProject && !hasUnsavedChanges) {
+    if (currentProject) {
+      setHasUnsavedChanges(false)
+      setCalculatorDirty(false)
       try {
         const cloned = JSON.parse(JSON.stringify(currentProject))
         lastSavedProjectSnapshotRef.current = cloned
@@ -1747,6 +1762,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                     setSavedProjectBaseline(p)
                   }
                   setHasUnsavedChanges(false)
+                  setCalculatorDirty(false)
                   setCurrentProject(p)
                   await loadProjects(p.id)
                 }}
@@ -2676,18 +2692,18 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
           {showWorkspaceUnsavedModal && (
         <div className="overlay" onMouseDown={() => setShowWorkspaceUnsavedModal(false)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
-            <div className="dialog-header">
-              <div className="avatar md" style={{ background: '#fef3c7', color: '#b45309', fontWeight: 800 }}>⚠️</div>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 420 }}>
+            <div className="dialog-header" style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: 16 }}>Unsaved Changes</h3>
-                <p className="tiny muted" style={{ margin: 0 }}>Please save your changes before leaving</p>
+                <h3 style={{ margin: 0, fontSize: 15, color: '#0f172a' }}>Unsaved Changes</h3>
+                <p className="tiny muted" style={{ margin: '2px 0 0 0' }}>Save changes before leaving?</p>
               </div>
+              <button type="button" className="btn ghost xs" onClick={() => { setShowWorkspaceUnsavedModal(false); setPendingTab(null) }}>✕</button>
             </div>
-            <div className="dialog-body" style={{ padding: '16px 20px', color: '#475569', fontSize: 13, lineHeight: 1.5 }}>
-              You have unsaved changes in this calculation. If you leave without saving, any modified inputs or matrices will be lost.
+            <div className="dialog-body" style={{ padding: '14px 18px', color: '#475569', fontSize: 13, lineHeight: 1.5 }}>
+              You have unsaved edits in this calculation. Leaving without saving will discard those edits.
             </div>
-            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 20px', background: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
+            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 18px', background: '#ffffff', borderTop: '1px solid #e2e8f0' }}>
               <button
                 type="button"
                 className="btn ghost sm"
@@ -2696,12 +2712,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                   setPendingTab(null)
                 }}
               >
-                Cancel & Stay
+                Cancel
               </button>
               <button
                 type="button"
-                className="btn sm"
-                style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }}
+                className="btn ghost sm"
+                style={{ border: '1px solid #cbd5e1', color: '#334155' }}
                 onClick={() => {
                   if (tab === 'details' && lastSavedProjectSnapshotRef.current) {
                     const reverted = JSON.parse(JSON.stringify(lastSavedProjectSnapshotRef.current))

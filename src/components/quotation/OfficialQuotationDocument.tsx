@@ -1810,35 +1810,15 @@ export function OfficialQuotationDocument({
     return list
   }, [clientInfo.kind_att, clientInfo.buyer_contact, clientInfo.contacts, selectedClientId, visibleSavedClients])
 
-  // Keep saved clients synchronized across components/tabs without overwriting quotation-specific overrides or custom rows
+  // Keep saved clients list synchronized in background
+  // Preserve quotation-specific custom rows and client info; never overwrite from background directory sync
   useEffect(() => {
     const handleUpdate = () => {
-      const freshList = getSavedClients(effectiveOrgId)
-      setSavedClients(freshList)
-
-      const matching = selectedClientId
-        ? freshList.find((c) => c.id === selectedClientId)
-        : freshList.find((c) => fuzzyTextMatch(c.name, clientInfo.buyer_name))
-
-      if (matching) {
-        setClientInfo((prev) => ({
-          ...prev,
-          buyer_name: prev.buyer_name || matching.name,
-          buyer_address: prev.buyer_address || matching.address || '',
-          buyer_gst: prev.buyer_gst || matching.gst || '',
-          buyer_email: prev.buyer_email !== undefined && prev.buyer_email !== '' ? prev.buyer_email : (matching.email || ''),
-          show_buyer_email: Boolean(prev.buyer_email || matching.email),
-          kind_att: prev.kind_att || matching.kind_att || '',
-          buyer_contact: prev.buyer_contact || matching.contact || '',
-          contacts: (Array.isArray(prev.contacts) && prev.contacts.length > 0) ? prev.contacts : (Array.isArray(matching.contacts) ? matching.contacts : []),
-          // Preserve quotation-specific custom rows; never overwrite with global directory on background sync
-          extra_fields: prev.extra_fields,
-        }))
-      }
+      setSavedClients(getSavedClients(effectiveOrgId))
     }
     window.addEventListener('examcalc:clients-updated', handleUpdate)
     return () => window.removeEventListener('examcalc:clients-updated', handleUpdate)
-  }, [effectiveOrgId, selectedClientId, clientInfo.buyer_name])
+  }, [effectiveOrgId])
 
   const handleSaveCurrentAsClient = async () => {
     if (!clientInfo.buyer_name || !clientInfo.buyer_name.trim()) {
@@ -3116,11 +3096,22 @@ export function OfficialQuotationDocument({
   const [pdfBaselineSnap, setPdfBaselineSnap] = useState<PdfEditSnapshot | null>(null)
   const [blockedExportAction, setBlockedExportAction] = useState<string | null>(null)
 
+  const pdfProjectVersionKey = `${project.id}:${project.updated_at || ''}:${project.total ?? ''}`
+  const settledVersionRef = useRef<string | null>(null)
   useEffect(() => {
-    const snap = buildPdfAuditSnapshot()
-    lastSavedPdfSnapshotRef.current = snap
-    setPdfBaselineSnap(snap)
-  }, [project.id])
+    settledVersionRef.current = null
+  }, [pdfProjectVersionKey])
+
+  useEffect(() => {
+    if (settledVersionRef.current === pdfProjectVersionKey) return
+    const timer = setTimeout(() => {
+      const snap = buildPdfAuditSnapshot()
+      lastSavedPdfSnapshotRef.current = snap
+      setPdfBaselineSnap(snap)
+      settledVersionRef.current = pdfProjectVersionKey
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [pdfProjectVersionKey, initialSets, defaultBodyItems, initialTermsList, defaultRedSpecs])
 
   const pdfDirtyChanges = useMemo<ValueChange[]>(() => {
     if (!pdfBaselineSnap) return []
@@ -3169,12 +3160,18 @@ export function OfficialQuotationDocument({
   }
 
   const handleSaveFromWarningModal = async (): Promise<boolean> => {
+    const hadPdfEdits = hasPdfUnsaved
     if (hasCalcUnsaved && onSaveFromParent) {
       const ok = await onSaveFromParent()
       if (ok === false) return false
     }
-    if (hasPdfUnsaved) {
+    if (hadPdfEdits) {
       await handleSave()
+    } else {
+      settledVersionRef.current = null
+      const snap = buildPdfAuditSnapshot()
+      lastSavedPdfSnapshotRef.current = snap
+      setPdfBaselineSnap(snap)
     }
     return true
   }
@@ -4094,20 +4091,17 @@ export function OfficialQuotationDocument({
           ========================================================================= */}
       <div className={`official-document-scroll-container ${mobileView === 'sidebar' ? 'mobile-hidden' : ''}`} id="official-quotation-pages" style={{ '--pdf-table-font-size': tableFontSize, '--pdf-table-padding': tablePadding } as React.CSSProperties}>
         {hasAnyUnsaved && (
-          <div className="no-print" style={{ background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca', padding: '10px 14px', fontSize: '12px', borderRadius: '6px', margin: '0 auto 12px auto', maxWidth: '210mm', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span>⚠️</span>
-              <span>
-                <strong>Quotation is Unsaved</strong> ({combinedUnsavedDiffs.length > 0 ? `${combinedUnsavedDiffs.length} pending change${combinedUnsavedDiffs.length > 1 ? 's' : ''}` : 'pending edits'}). Preview reflects last saved baseline — <strong>Download &amp; WhatsApp are blocked until saved.</strong>
-              </span>
-            </div>
+          <div className="no-print" style={{ background: '#f8fafc', color: '#0f172a', border: '1px solid #cbd5e1', padding: '10px 14px', fontSize: '12px', borderRadius: '6px', margin: '0 auto 12px auto', maxWidth: '210mm', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+            <span>
+              <strong>Unsaved changes</strong> ({combinedUnsavedDiffs.length > 0 ? `${combinedUnsavedDiffs.length} change${combinedUnsavedDiffs.length > 1 ? 's' : ''}` : 'pending'}). Save before downloading or sharing.
+            </span>
             <button
               type="button"
               className="btn primary sm"
-              onClick={() => setBlockedExportAction('Review & Save Changes')}
+              onClick={() => setBlockedExportAction('Download PDF')}
               style={{ fontSize: '11px', padding: '4px 10px', whiteSpace: 'nowrap' }}
             >
-              View Differences &amp; Save
+              Review &amp; Save
             </button>
           </div>
         )}

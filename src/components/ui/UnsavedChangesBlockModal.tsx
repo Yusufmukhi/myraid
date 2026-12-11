@@ -50,52 +50,29 @@ export function UnsavedChangesBlockModal({
         <div
           className="dialog-header"
           style={{
-            background: '#fffbeb',
-            borderBottom: '1px solid #fde68a',
-            padding: '16px 20px',
+            background: '#ffffff',
+            borderBottom: '1px solid #e2e8f0',
+            padding: '14px 18px',
             display: 'flex',
             alignItems: 'center',
+            justifyContent: 'space-between',
             gap: '12px',
           }}
         >
-          <div
-            className="avatar md"
-            style={{
-              background: '#fef3c7',
-              color: '#b45309',
-              fontWeight: 800,
-              border: '1px solid #fcd34d',
-              flexShrink: 0,
-            }}
-          >
-            ⚠️
-          </div>
           <div>
-            <h3 style={{ margin: 0, fontSize: '16px', color: '#92400e', fontWeight: 700 }}>
-              Quotation Is Unsaved — {actionLabel} Blocked
+            <h3 style={{ margin: 0, fontSize: '15px', color: '#0f172a', fontWeight: 700 }}>
+              Unsaved Changes
             </h3>
-            <p className="tiny" style={{ margin: '2px 0 0 0', color: '#b45309' }}>
-              Save your changes before downloading or sharing on WhatsApp.
+            <p className="tiny muted" style={{ margin: '2px 0 0 0' }}>
+              Please save before {actionLabel.toLowerCase()}.
             </p>
           </div>
+          <button type="button" className="btn ghost xs" onClick={onClose} disabled={savingNow} title="Close">
+            ✕
+          </button>
         </div>
 
-        <div className="dialog-body" style={{ padding: '16px 20px', maxHeight: '62vh', overflowY: 'auto' }}>
-          <div
-            style={{
-              background: '#fef2f2',
-              border: '1px solid #fecaca',
-              borderRadius: '8px',
-              padding: '10px 12px',
-              fontSize: '12.5px',
-              color: '#991b1b',
-              marginBottom: '14px',
-              lineHeight: 1.5,
-            }}
-          >
-            <strong>{actionLabel} stopped:</strong> Your workspace currently has unsaved edits. To prevent sending or downloading mismatched numbers, please save your quotation first.
-          </div>
-
+        <div className="dialog-body" style={{ padding: '16px 18px', maxHeight: '62vh', overflowY: 'auto' }}>
           {note && (
             <div style={{ fontSize: '12px', color: '#475569', marginBottom: '10px' }}>
               {note}
@@ -104,9 +81,9 @@ export function UnsavedChangesBlockModal({
 
           <div
             style={{
-              fontSize: '11.5px',
-              fontWeight: 700,
-              color: '#334155',
+              fontSize: '11px',
+              fontWeight: 600,
+              color: '#64748b',
               textTransform: 'uppercase',
               letterSpacing: '0.04em',
               marginBottom: '8px',
@@ -116,65 +93,44 @@ export function UnsavedChangesBlockModal({
           </div>
 
           {diffs.length > 0 ? (
-            <div style={{ border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden' }}>
+            <div style={{ border: '1px solid #e2e8f0', borderRadius: '6px', overflow: 'hidden' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
                 <thead>
                   <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-                    <th style={{ textAlign: 'left', padding: '8px 10px', color: '#475569', fontWeight: 700, width: '38%' }}>
+                    <th style={{ textAlign: 'left', padding: '8px 10px', color: '#475569', fontWeight: 600, width: '38%' }}>
                       Field
                     </th>
-                    <th style={{ textAlign: 'left', padding: '8px 10px', color: '#15803d', fontWeight: 700, width: '31%' }}>
+                    <th style={{ textAlign: 'left', padding: '8px 10px', color: '#64748b', fontWeight: 600, width: '31%' }}>
                       Saved
                     </th>
-                    <th style={{ textAlign: 'left', padding: '8px 10px', color: '#b45309', fontWeight: 700, width: '31%' }}>
+                    <th style={{ textAlign: 'left', padding: '8px 10px', color: '#0f172a', fontWeight: 700, width: '31%' }}>
                       Unsaved (Current)
                     </th>
                   </tr>
                 </thead>
                 <tbody>
-                  {diffs.map((d, idx) => (
-                    <tr
-                      key={`${d.key}-${idx}`}
-                      style={{
-                        borderBottom: idx < diffs.length - 1 ? '1px solid #f1f5f9' : 'none',
-                        background: idx % 2 === 0 ? '#ffffff' : '#fafafa',
-                      }}
-                    >
-                      <td style={{ padding: '8px 10px', fontWeight: 600, color: '#0f172a', wordBreak: 'break-word' }}>
-                        {d.label}
-                      </td>
-                      <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: '#166534' }}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            background: '#dcfce7',
-                            border: '1px solid #bbf7d0',
-                            borderRadius: '4px',
-                            padding: '2px 6px',
-                            fontWeight: 600,
-                            wordBreak: 'break-word',
-                          }}
-                        >
+                  {diffs.map((d, idx) => {
+                    const cleanLabel = String(d.label || d.key || '').replace(/^\[Edit PDF\]\s*/i, '').trim()
+                    return (
+                      <tr
+                        key={`${d.key}-${idx}`}
+                        style={{
+                          borderBottom: idx < diffs.length - 1 ? '1px solid #f1f5f9' : 'none',
+                          background: idx % 2 === 0 ? '#ffffff' : '#f8fafc',
+                        }}
+                      >
+                        <td style={{ padding: '8px 10px', fontWeight: 500, color: '#334155', wordBreak: 'break-word' }}>
+                          {cleanLabel}
+                        </td>
+                        <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: '#64748b', wordBreak: 'break-word' }}>
                           {String(d.oldVal ?? '—')}
-                        </span>
-                      </td>
-                      <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: '#92400e' }}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            background: '#fef3c7',
-                            border: '1px solid #fde68a',
-                            borderRadius: '4px',
-                            padding: '2px 6px',
-                            fontWeight: 700,
-                            wordBreak: 'break-word',
-                          }}
-                        >
+                        </td>
+                        <td style={{ padding: '8px 10px', fontFamily: 'monospace', color: '#0f172a', fontWeight: 700, wordBreak: 'break-word' }}>
                           {String(d.newVal ?? '—')}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -182,14 +138,14 @@ export function UnsavedChangesBlockModal({
             <div
               style={{
                 border: '1px solid #e2e8f0',
-                borderRadius: '8px',
+                borderRadius: '6px',
                 padding: '12px 14px',
                 background: '#f8fafc',
                 color: '#475569',
                 fontSize: '12.5px',
               }}
             >
-              Pending calculation or worksheet modifications have not been saved to the server yet. Click <strong>{saveButtonText}</strong> below, then retry {actionLabel}.
+              Some changes have not been saved yet. Click <strong>{saveButtonText}</strong>, then retry {actionLabel.toLowerCase()}.
             </div>
           )}
         </div>
@@ -200,8 +156,8 @@ export function UnsavedChangesBlockModal({
             display: 'flex',
             justifyContent: 'flex-end',
             gap: '8px',
-            padding: '12px 20px',
-            background: '#f8fafc',
+            padding: '12px 18px',
+            background: '#ffffff',
             borderTop: '1px solid #e2e8f0',
           }}
         >
@@ -216,7 +172,7 @@ export function UnsavedChangesBlockModal({
               disabled={savingNow}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
-              {savingNow ? <Spinner size={12} /> : '💾'}
+              {savingNow ? <Spinner size={12} /> : null}
               {savingNow ? 'Saving…' : saveButtonText}
             </button>
           )}

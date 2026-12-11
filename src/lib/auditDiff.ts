@@ -228,7 +228,8 @@ export function detectMultiSystemChanges(
     const allOvKeys = Array.from(new Set([...Object.keys(oldOv), ...Object.keys(newOv)]))
     for (const k of allOvKeys) {
       // Skip quotation-wide __* flags on idx===0 since already emitted above
-      if (idx === 0 && (k === '__profit_pct' || k === '__discount_pct' || k === '__include_installation' || k === '__extra_amount')) continue
+      if (idx === 0 && (k === '__profit_pct' || k === '__discount_pct' || k === '__include_installation' || k === '__extra_amount' || k === '__special_discount')) continue
+      if (k === '__special_discount') continue
       const def = getInitialCellValue(k, wb)
       const ov = oldOv[k] !== undefined && oldOv[k] !== null ? oldOv[k] : def
       const nv = newOv[k] !== undefined && newOv[k] !== null ? newOv[k] : def
@@ -421,10 +422,12 @@ export function detectPdfEditChanges(
     pushDiff(changes, 'pdf:sys_per_page', 'Systems Per Page', oldSnap.systemsPerPageSetting, newSnap.systemsPerPageSetting, '[Edit PDF]')
   }
   if (oldSnap.goodsColWidths && newSnap.goodsColWidths && JSON.stringify(oldSnap.goodsColWidths) !== JSON.stringify(newSnap.goodsColWidths)) {
-    pushDiff(changes, 'pdf:goods_cols', 'Goods Table Column Widths', JSON.stringify(oldSnap.goodsColWidths), JSON.stringify(newSnap.goodsColWidths), '[Edit PDF]')
+    const fmtCols = (w: any) => `Sl:${w.sl ?? 34}, Qty:${w.qty ?? 55}, Set:${w.set ?? 60}, Rate:${w.rate ?? 85}, Amt:${w.amount ?? 100}`
+    pushDiff(changes, 'pdf:goods_cols', 'Goods Table Column Widths', fmtCols(oldSnap.goodsColWidths), fmtCols(newSnap.goodsColWidths), '[Edit PDF]')
   }
   if (oldSnap.bodyColWidths && newSnap.bodyColWidths && JSON.stringify(oldSnap.bodyColWidths) !== JSON.stringify(newSnap.bodyColWidths)) {
-    pushDiff(changes, 'pdf:body_cols', 'Bodies Table Column Widths', JSON.stringify(oldSnap.bodyColWidths), JSON.stringify(newSnap.bodyColWidths), '[Edit PDF]')
+    const fmtBCols = (w: any) => `Sr:${w.sr ?? 40}, PerBay:${w.per_bay ?? 75}, Qty:${w.qty ?? 55}, Body:${w.body ?? 85}`
+    pushDiff(changes, 'pdf:body_cols', 'Bodies Table Column Widths', fmtBCols(oldSnap.bodyColWidths), fmtBCols(newSnap.bodyColWidths), '[Edit PDF]')
   }
 
   // 5. Sets (Multi-system title, quantity, rate, items)

@@ -769,66 +769,73 @@ export function CalculatorPage({
     return true
   }
 
-  const [overrides, setOverrides] = useState<Overrides>(() => {
-    const baseOv = sanitizeOverrides(project.inputs ?? {})
+  const buildNormalizedProjectOverrides = (srcProj: Project): Overrides => {
+    const baseOv = sanitizeOverrides(srcProj.inputs ?? {})
     if (baseOv['__include_installation'] === undefined) {
-      baseOv['__include_installation'] = resolveProjectIncludeInstallation(project) ? 1 : 0
+      baseOv['__include_installation'] = resolveProjectIncludeInstallation(srcProj) ? 1 : 0
     }
-    if (isAdminOrOwner && baseOv['__special_discount'] === undefined && isSpecialDiscountProject(project)) {
+    if (isAdminOrOwner && baseOv['__special_discount'] === undefined && isSpecialDiscountProject(srcProj)) {
       baseOv['__special_discount'] = 1
     }
     return baseOv
-  })
+  }
+
+  const normalizeProjectSystemsForSnapshot = (srcProj: Project, cleanBaseOv: Overrides) => {
+    const resolvedIncInst = resolveProjectIncludeInstallation(srcProj)
+    if (srcProj.summary?.quotation_mode === 'unit_wise') {
+      return [
+        {
+          id: '1',
+          name: 'SYSTEM A',
+          quantity: srcProj.summary?.systems?.[0]?.quantity ? Math.max(1, Number(srcProj.summary.systems[0].quantity)) : 1,
+          unit: 'SET',
+          overrides: cleanBaseOv,
+          formulaOverrides: srcProj.formula_overrides ?? {},
+          includeInstallation: resolvedIncInst,
+          extraAmount: Number(srcProj.inputs?.['__extra_amount'] ?? srcProj.summary?.extra_amount ?? 0),
+        },
+      ]
+    }
+    if (srcProj.summary?.systems && Array.isArray(srcProj.summary.systems) && srcProj.summary.systems.length > 0) {
+      return srcProj.summary.systems.map((s: any, idx: number) => ({
+        ...s,
+        quantity: (!s.quantity || Number(s.quantity) < 1) ? 1 : Number(s.quantity),
+        overrides: cleanOverrides(wb, sanitizeOverrides(s.overrides || {})),
+        formulaOverrides: s.formulaOverrides || {},
+        includeInstallation: s.includeInstallation ?? resolvedIncInst,
+        extraAmount: Number(s.extraAmount ?? (idx === 0 ? (srcProj.inputs?.['__extra_amount'] ?? srcProj.summary?.extra_amount ?? 0) : 0)),
+      }))
+    }
+    return [
+      {
+        id: '1',
+        name: 'SYSTEM A',
+        quantity: 1,
+        unit: 'SET',
+        overrides: cleanBaseOv,
+        formulaOverrides: srcProj.formula_overrides ?? {},
+        includeInstallation: resolvedIncInst,
+        extraAmount: Number(srcProj.inputs?.['__extra_amount'] ?? srcProj.summary?.extra_amount ?? 0),
+      },
+    ]
+  }
+
+  const [overrides, setOverrides] = useState<Overrides>(() => buildNormalizedProjectOverrides(project))
 
   const [formulaOverrides, setFormulaOverrides] = useState<Record<string, string>>(project.formula_overrides ?? {})
 
   const [baseline, setBaseline] = useState(() => {
     const baselineSrc = savedProjectBaseline || project
     const resolvedIncInst = resolveProjectIncludeInstallation(baselineSrc)
-    const rawBaseOv = sanitizeOverrides(baselineSrc.inputs ?? {})
-    if (rawBaseOv['__include_installation'] === undefined) {
-      rawBaseOv['__include_installation'] = resolvedIncInst ? 1 : 0
-    }
+    const rawBaseOv = buildNormalizedProjectOverrides(baselineSrc)
     const cleanBaseOv = cleanOverrides(wb, rawBaseOv)
-    const initSystems = (baselineSrc.summary?.quotation_mode === 'unit_wise')
-      ? [
-          {
-            id: '1',
-            name: 'SYSTEM A',
-            quantity: baselineSrc.summary?.systems?.[0]?.quantity ? Math.max(1, Number(baselineSrc.summary.systems[0].quantity)) : 1,
-            unit: 'SET',
-            overrides: cleanBaseOv,
-            formulaOverrides: baselineSrc.formula_overrides ?? {},
-            includeInstallation: resolvedIncInst,
-            extraAmount: Number(baselineSrc.inputs?.['__extra_amount'] ?? baselineSrc.summary?.extra_amount ?? 0),
-          },
-        ]
-      : (baselineSrc.summary?.systems && Array.isArray(baselineSrc.summary.systems) && baselineSrc.summary.systems.length > 0)
-      ? baselineSrc.summary.systems.map((s: any, idx: number) => ({
-          ...s,
-          quantity: (!s.quantity || Number(s.quantity) < 1) ? 1 : Number(s.quantity),
-          overrides: cleanOverrides(wb, sanitizeOverrides(s.overrides || {})),
-          formulaOverrides: s.formulaOverrides || {},
-          includeInstallation: s.includeInstallation ?? resolvedIncInst,
-          extraAmount: Number(s.extraAmount ?? (idx === 0 ? (baselineSrc.inputs?.['__extra_amount'] ?? baselineSrc.summary?.extra_amount ?? 0) : 0)),
-        }))
-      : [
-          {
-            id: '1',
-            name: 'SYSTEM A',
-            quantity: 1,
-            unit: 'SET',
-            overrides: cleanBaseOv,
-            formulaOverrides: baselineSrc.formula_overrides ?? {},
-            includeInstallation: resolvedIncInst,
-            extraAmount: Number(baselineSrc.inputs?.['__extra_amount'] ?? baselineSrc.summary?.extra_amount ?? 0),
-          },
-        ]
+    const initSystems = normalizeProjectSystemsForSnapshot(baselineSrc, cleanBaseOv)
+    const normalizedInitMode = baselineSrc.summary?.quotation_mode === 'unit_wise' ? 'unit_wise' : 'set_wise'
 
     return computeProjectSnapshot(
       baselineSrc.name,
       baselineSrc.status,
-      baselineSrc.summary?.quotation_mode || 'set_wise',
+      normalizedInitMode,
       initSystems,
       0,
       cleanBaseOv,
@@ -838,6 +845,11 @@ export function CalculatorPage({
       wb,
     )
   })
+
+  const userEditedCalcRef = useRef(false)
+  useEffect(() => {
+    userEditedCalcRef.current = false
+  }, [project.id])
 
   const [showUnsavedLeaveModal, setShowUnsavedLeaveModal] = useState(false)
   const [unsavedDownloadAction, setUnsavedDownloadAction] = useState<string | null>(null)
@@ -1138,6 +1150,7 @@ export function CalculatorPage({
 
   const setSpecialDiscount = (enabled: boolean) => {
     if (!isAdminOrOwner) return
+    userEditedCalcRef.current = true
     setOverrides((prev) => ({ ...prev, __special_discount: enabled ? 1 : 0 }))
     setSystems((prev) =>
       prev.map((s) => ({
@@ -1214,6 +1227,7 @@ export function CalculatorPage({
         : 0))
 
   const setExtraAmount = (val: number) => {
+    userEditedCalcRef.current = true
     const cleanVal = isNaN(val) ? 0 : Math.max(0, val)
     setOverrides((prev) => ({ ...prev, __extra_amount: cleanVal }))
     setSystems((prev) =>
@@ -1411,7 +1425,7 @@ export function CalculatorPage({
 
 
   const handleUpdateSystemMeta = (idx: number, patch: Record<string, any>) => {
-
+    userEditedCalcRef.current = true
     setSystems((prev) =>
 
       prev.map((s, i) => (i === idx ? { ...s, ...patch } : s))
@@ -1423,6 +1437,7 @@ export function CalculatorPage({
 
 
   const handleQuotationModeChange = (mode: 'set_wise' | 'unit_wise') => {
+    userEditedCalcRef.current = true
     setQuotationMode(mode)
     const updatedSummary = {
       ...project.summary,
@@ -1450,6 +1465,7 @@ export function CalculatorPage({
 
 
   const setProfitPct = (pct: number) => {
+    userEditedCalcRef.current = true
     const cleanPct = isNaN(pct) ? 0 : pct
     setOverrides((prev) => ({ ...prev, __profit_pct: cleanPct, 'Total cal!C26': cleanPct }))
     setSystems((prev) =>
@@ -1462,6 +1478,7 @@ export function CalculatorPage({
   }
 
   const setDiscountPct = (pct: number) => {
+    userEditedCalcRef.current = true
     const cleanPct = isNaN(pct) ? 0 : Math.max(0, pct)
     setOverrides((prev) => ({ ...prev, __discount_pct: cleanPct }))
     setSystems((prev) =>
@@ -1652,7 +1669,7 @@ export function CalculatorPage({
 
 
   const setIncludeInstallation = (inc: boolean) => {
-
+    userEditedCalcRef.current = true
     setOverrides((prev) => ({ ...prev, __include_installation: inc ? 1 : 0 }))
 
     setSystems((prev) =>
@@ -2267,12 +2284,20 @@ export function CalculatorPage({
       includeInstallation,
       wb,
     )
-  }, [name, status, quotationMode, systems, activeSystemIdx, wb, overrides, formulaOverrides, extraAmount, includeInstallation])
+  }, [name, status, quotationMode, systems, activeSystemIdx, wb, wbVersion, overrides, formulaOverrides, extraAmount, includeInstallation])
 
+  // Keep baseline aligned when template defaults/worksheets finish hydrating on mount before any user edit
+  useEffect(() => {
+    if (wbVersion > 0 && !userEditedCalcRef.current && !workspaceUnsaved) {
+      setBaseline(currentSnapshot)
+    }
+  }, [wbVersion])
+
+  const normRemKey = (r: any) => (r ? `${r.date || ''}|${r.note || ''}|${Boolean(r.dismissed)}` : '')
   const dirty = currentSnapshot !== baseline ||
     projectNotes !== (project.summary?.notes || '') ||
     projectDescription !== (project.summary?.description || (project as any).description || '') ||
-    JSON.stringify(reminder || null) !== JSON.stringify(project.summary?.reminder || null)
+    normRemKey(reminder) !== normRemKey(project.summary?.reminder)
 
   const effectiveDirty = dirty || Boolean(workspaceUnsaved)
 
@@ -2285,7 +2310,7 @@ export function CalculatorPage({
   const setInput = useCallback(
 
     (key: string, value: number | null | undefined) => {
-
+      userEditedCalcRef.current = true
       setOverrides((prev) => {
 
         const next = { ...prev }
@@ -2858,6 +2883,20 @@ export function CalculatorPage({
 
       )
 
+      const savedActiveOverrides: Overrides = { ...(effectiveSystems[activeSystemIdx]?.overrides || serverCleanedOverrides) }
+      savedActiveOverrides['__include_installation'] = includeInstallation ? 1 : 0
+      if (isAdminOrOwner && specialDiscount) {
+        savedActiveOverrides['__special_discount'] = 1
+      } else {
+        delete savedActiveOverrides['__special_discount']
+      }
+      const syncedEffectiveSystems = effectiveSystems.map((s, idx) =>
+        idx === activeSystemIdx ? { ...s, overrides: savedActiveOverrides } : s,
+      )
+      setOverrides(savedActiveOverrides)
+      setSystems(syncedEffectiveSystems)
+      userEditedCalcRef.current = false
+
       toast(formattedDiffs.length > 0 ? `Saved: ${formattedDiffs.slice(0, 2).join(', ')}${formattedDiffs.length > 2 ? '…' : ''}` : 'Project saved')
 
       setBaseline(
@@ -2865,9 +2904,9 @@ export function CalculatorPage({
           nm,
           effectiveStatus,
           quotationMode,
-          effectiveSystems,
+          syncedEffectiveSystems,
           activeSystemIdx,
-          effectiveSystems[activeSystemIdx]?.overrides || serverCleanedOverrides,
+          cleanOverrides(wb, savedActiveOverrides),
           formulaOverrides,
           extraAmount,
           includeInstallation,
@@ -2883,7 +2922,7 @@ export function CalculatorPage({
 
         status: effectiveStatus,
 
-        inputs: (effectiveSystems[0]?.overrides || serverCleanedOverrides),
+        inputs: (syncedEffectiveSystems[0]?.overrides || savedActiveOverrides),
 
         formula_overrides: formulaOverrides,
 
@@ -2895,6 +2934,7 @@ export function CalculatorPage({
 
       }
 
+      onDirtyChange?.(false)
       onProjectUpdated(updatedProj)
       return true
 
@@ -3341,6 +3381,7 @@ export function CalculatorPage({
       inputs: cleanOverrides(wb, nextOverrides),
       total: finalSales,
       summary: updatedSummary,
+      updated_at: new Date().toISOString(),
     }
 
     setBaseline(
@@ -4663,7 +4704,7 @@ export function CalculatorPage({
                   type="text"
                   className="top-name-input"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => { userEditedCalcRef.current = true; setName(e.target.value) }}
                   placeholder="Project name…"
                   disabled={isApprovedLocked}
                 />
@@ -4716,6 +4757,7 @@ export function CalculatorPage({
                       setShowPendingOrderModal(true)
                       return
                     }
+                    userEditedCalcRef.current = true
                     setStatus(next)
                   }}
                   disabled={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked)}
@@ -8159,18 +8201,18 @@ export function CalculatorPage({
       {/* Unsaved Leave Guard Modal */}
       {showUnsavedLeaveModal && (
         <div className="overlay" onMouseDown={() => setShowUnsavedLeaveModal(false)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
-            <div className="dialog-header">
-              <div className="avatar md" style={{ background: '#fef3c7', color: '#b45309', fontWeight: 800 }}>⚠️</div>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 420 }}>
+            <div className="dialog-header" style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0' }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: 16 }}>Unsaved Changes</h3>
-                <p className="tiny muted" style={{ margin: 0 }}>Please save your changes before leaving</p>
+                <h3 style={{ margin: 0, fontSize: 15, color: '#0f172a' }}>Unsaved Changes</h3>
+                <p className="tiny muted" style={{ margin: '2px 0 0 0' }}>Save changes before leaving?</p>
               </div>
+              <button type="button" className="btn ghost xs" onClick={() => { setShowUnsavedLeaveModal(false); setPendingLeaveAction(null) }}>✕</button>
             </div>
-            <div className="dialog-body" style={{ padding: '16px 20px', color: '#475569', fontSize: 13, lineHeight: 1.5 }}>
-              You have unsaved changes in this calculation. If you leave without saving, any modified inputs or matrices will be lost.
+            <div className="dialog-body" style={{ padding: '14px 18px', color: '#475569', fontSize: 13, lineHeight: 1.5 }}>
+              You have unsaved edits in this calculation. Leaving without saving will discard those edits.
             </div>
-            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 20px', background: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
+            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 18px', background: '#ffffff', borderTop: '1px solid #e2e8f0' }}>
               <button
                 type="button"
                 className="btn ghost sm"
@@ -8179,12 +8221,12 @@ export function CalculatorPage({
                   setPendingLeaveAction(null)
                 }}
               >
-                Cancel & Stay
+                Cancel
               </button>
               <button
                 type="button"
-                className="btn sm"
-                style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca' }}
+                className="btn ghost sm"
+                style={{ border: '1px solid #cbd5e1', color: '#334155' }}
                 onClick={() => {
                   setShowUnsavedLeaveModal(false)
                   const action = pendingLeaveAction
@@ -8200,7 +8242,8 @@ export function CalculatorPage({
                 disabled={saving}
                 onClick={async () => {
                   try {
-                    await save()
+                    const ok = await save()
+                    if (!ok) return
                     setShowUnsavedLeaveModal(false)
                     const action = pendingLeaveAction
                     setPendingLeaveAction(null)
@@ -8210,7 +8253,7 @@ export function CalculatorPage({
                   }
                 }}
               >
-                {saving ? <Spinner size={14} /> : Icon.save} Save & Leave
+                {saving ? <Spinner size={14} /> : null} Save & Leave
               </button>
             </div>
           </div>

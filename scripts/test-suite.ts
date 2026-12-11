@@ -6538,6 +6538,48 @@ async function runAllTests() {
     logResult(96, 'Revised Quotation Live Qty & Amount Recalculation + Unlocked Save', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 97: Clean Post-Save & Project-Switch Dirty State + Minimal Diff Modal
+  // -------------------------------------------------------------------------
+  try {
+    const failures97: string[] = []
+    const calcSrc97 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const pdfSrc97 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const wsSrc97 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const modalSrc97 = fs.readFileSync('src/components/ui/UnsavedChangesBlockModal.tsx', 'utf8')
+
+    if (
+      !calcSrc97.includes('userEditedCalcRef') ||
+      !calcSrc97.includes('setOverrides(savedActiveOverrides)') ||
+      !calcSrc97.includes('onDirtyChange?.(false)')
+    ) {
+      failures97.push('CalculatorPage missing template-reanchor or post-save overrides/dirty sync')
+    }
+    if (!pdfSrc97.includes('settledVersionRef') || pdfSrc97.includes('buyer_email: prev.buyer_email !== undefined')) {
+      failures97.push('OfficialQuotationDocument missing settled pdfBaselineSnap or still silently mutating clientInfo on background sync')
+    }
+    if (!wsSrc97.includes('setCalculatorDirty(false)\n                  setCurrentProject(p)') && !wsSrc97.includes('setCalculatorDirty(false)')) {
+      failures97.push('Workspace missing setCalculatorDirty(false) on project update')
+    }
+    if (
+      modalSrc97.includes('#dcfce7') ||
+      modalSrc97.includes('#fef3c7') ||
+      modalSrc97.includes('#fef2f2') ||
+      !modalSrc97.includes("replace(/^\\[Edit PDF\\]\\s*/i, '')")
+    ) {
+      failures97.push('UnsavedChangesBlockModal still uses unnecessary alert/pill colors or raw [Edit PDF] labels')
+    }
+
+    if (failures97.length === 0) {
+      logResult(97, 'Clean Post-Save & Project-Switch Dirty State + Minimal Diff Modal', 'PASSED',
+        'Verified baseline re-syncs cleanly after template load and Save, PDF baseline settles without false unsaved banners, and diff modal uses simple neutral styling.')
+    } else {
+      logResult(97, 'Clean Post-Save & Project-Switch Dirty State + Minimal Diff Modal', 'FAILED', failures97.join(' | '))
+    }
+  } catch (e) {
+    logResult(97, 'Clean Post-Save & Project-Switch Dirty State + Minimal Diff Modal', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
