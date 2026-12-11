@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, initClient, Org, Session, tokenStore } from './lib/api'
+import { api, clearApiSessionCaches, initClient, Org, Session, tokenStore } from './lib/api'
 import { loadConfig, SupaConfig } from './lib/config'
 import { clearClientDirectoryCache } from './lib/clientDirectory'
 import { clearBusinessProfileCache } from './lib/businessProfile'
@@ -10,6 +10,7 @@ const ORG_KEY = 'examcalc.org'
 const ORGS_CACHE_KEY = 'examcalc.orgs_cache'
 
 function clearSensitiveBrowserCaches() {
+  clearApiSessionCaches()
   clearClientDirectoryCache()
   clearBusinessProfileCache()
   try { localStorage.removeItem(ORGS_CACHE_KEY) } catch {}

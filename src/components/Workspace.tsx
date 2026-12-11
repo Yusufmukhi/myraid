@@ -11,7 +11,7 @@ function validateMixedPassword(pwd: string): { valid: boolean; error?: string } 
   return { valid: true }
 }
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import data from '../lib/clientWorkbook.json'
 import c2cData from '../lib/clientWorkbook_c2c.json'
 import { api, Member, Org, Project, Session, Template } from '../lib/api'
@@ -35,21 +35,21 @@ import {
   recordUserRecentProject,
 } from '../lib/userRecent'
 import { Navigation, NavTab } from './Navigation'
-import { ActivityPage } from './pages/ActivityPage'
-import { ApprovalsPage } from './pages/ApprovalsPage'
-import { CalculationDetails } from './pages/CalculationDetails'
-import { CalculatorPage } from './pages/CalculatorPage'
 import { Dashboard } from './pages/Dashboard'
-import { CalendarPage } from './pages/CalendarPage'
-import { MembersPage } from './pages/MembersPage'
-import { OrganisationSettings } from './pages/OrganisationSettings'
-import { ProjectsPage } from './pages/ProjectsPage'
-import { ClientsPage } from './pages/ClientsPage'
-import { ClientRelationsPage } from './pages/ClientRelationsPage'
-import { BusinessProfilePage } from './pages/BusinessProfilePage'
-import { StaffPerformancePage } from './pages/StaffPerformancePage'
-import { OrderProfitAnalyticsPage } from './pages/OrderProfitAnalyticsPage'
-import { OrderPipelinePage } from './pages/OrderPipelinePage'
+const ActivityPage = lazy(() => import('./pages/ActivityPage').then((m) => ({ default: m.ActivityPage })))
+const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })))
+const CalculationDetails = lazy(() => import('./pages/CalculationDetails').then((m) => ({ default: m.CalculationDetails })))
+const CalculatorPage = lazy(() => import('./pages/CalculatorPage').then((m) => ({ default: m.CalculatorPage })))
+const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })))
+const MembersPage = lazy(() => import('./pages/MembersPage').then((m) => ({ default: m.MembersPage })))
+const OrganisationSettings = lazy(() => import('./pages/OrganisationSettings').then((m) => ({ default: m.OrganisationSettings })))
+const ProjectsPage = lazy(() => import('./pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage })))
+const ClientsPage = lazy(() => import('./pages/ClientsPage').then((m) => ({ default: m.ClientsPage })))
+const ClientRelationsPage = lazy(() => import('./pages/ClientRelationsPage').then((m) => ({ default: m.ClientRelationsPage })))
+const BusinessProfilePage = lazy(() => import('./pages/BusinessProfilePage').then((m) => ({ default: m.BusinessProfilePage })))
+const StaffPerformancePage = lazy(() => import('./pages/StaffPerformancePage').then((m) => ({ default: m.StaffPerformancePage })))
+const OrderProfitAnalyticsPage = lazy(() => import('./pages/OrderProfitAnalyticsPage').then((m) => ({ default: m.OrderProfitAnalyticsPage })))
+const OrderPipelinePage = lazy(() => import('./pages/OrderPipelinePage').then((m) => ({ default: m.OrderPipelinePage })))
 import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useUI } from './ui'
 
@@ -75,6 +75,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   const [tab, setTab] = useState<NavTab>('dashboard')
   const [calculatorDirty, setCalculatorDirty] = useState(false)
+  const hydratedProjectIdRef = useRef<string | null>(null)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const calculatorSaveRef = useRef<(() => Promise<boolean>) | null>(null)
   const [showWorkspaceUnsavedModal, setShowWorkspaceUnsavedModal] = useState(false)
@@ -368,6 +369,61 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     loadProjects()
   }, [org.id])
 
+  // Lazy-hydrate full project payload (template_snapshot.definition, formula_overrides, PDF specs)
+  // only when entering Calculator or Calculation Details, keeping lightweight project_list fast.
+  useEffect(() => {
+    if (tab !== 'calculator' && tab !== 'details') return
+    if (!currentProject?.id || !session?.token) return
+    if (currentProject.template_snapshot?.definition) return
+    if (hydratedProjectIdRef.current === currentProject.id) return
+    hydratedProjectIdRef.current = currentProject.id
+    let cancelled = false
+    api
+      .projectGet(session.token, currentProject.id)
+      .then((full) => {
+        if (cancelled || !full) return
+        if (full.template_snapshot?.definition) {
+          const defs = extractTemplateDefaults(full.template_snapshot.definition)
+          const tplFormulas = extractTemplateFormulaOverrides(full.template_snapshot.definition)
+          const c2cDefs = extractC2CTemplateDefaults(full.template_snapshot.definition)
+          const c2cTplFormulas = extractC2CTemplateFormulaOverrides(full.template_snapshot.definition)
+          baseWb.setTemplateDefaults(defs)
+          baseWb.setFormulaOverrides({ ...tplFormulas, ...(full.formula_overrides || {}) })
+          baseWb.setOverrides(full.inputs || {})
+          c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(defs, c2cDefs))
+          c2cWb.setFormulaOverrides({
+            ...tplFormulas,
+            ...c2cTplFormulas,
+            ...(full.formula_overrides || {}),
+            ...(full.summary?.c2c_formula_overrides || {}),
+          })
+          c2cWb.setOverrides({
+            ...filterCutToCutOverrides(full.inputs || {}, c2cDefs),
+            ...(full.summary?.c2c_overrides || {}),
+          })
+        }
+        try {
+          const cloned = JSON.parse(JSON.stringify(full))
+          lastSavedProjectSnapshotRef.current = cloned
+          setSavedProjectBaseline(cloned)
+        } catch {
+          lastSavedProjectSnapshotRef.current = full
+          setSavedProjectBaseline(full)
+        }
+        setHasUnsavedChanges(false)
+        setCalculatorDirty(false)
+        setCurrentProject(full)
+      })
+      .catch(() => {
+        if (hydratedProjectIdRef.current === currentProject.id) {
+          hydratedProjectIdRef.current = null
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [tab, currentProject?.id, currentProject?.template_snapshot?.definition, session?.token])
+
   const loadMembers = async () => {
     setMembers(null)
     try {
@@ -397,6 +453,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         } catch {}
       }
       const p = await api.projectGet(session.token, projectId)
+      hydratedProjectIdRef.current = p.id
       if (p.template_snapshot?.definition) {
         const defs = extractTemplateDefaults(p.template_snapshot.definition)
         const tplFormulas = extractTemplateFormulaOverrides(p.template_snapshot.definition)
@@ -1178,6 +1235,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           setSavedProjectBaseline(nextSavedProj)
         }
         setCurrentProject((prev) => (prev ? { ...prev, total: serverTotal, summary: finalSummaryWithChanges } : null))
+        setProjects((prev) =>
+          prev.map((item) =>
+            item.id === proj.id
+              ? {
+                  ...item,
+                  name: proj.name,
+                  status: proj.status,
+                  inputs: proj.inputs,
+                  total: serverTotal,
+                  summary: finalSummaryWithChanges,
+                  updated_at: new Date().toISOString(),
+                }
+              : item,
+          ),
+        )
         setHasUnsavedChanges(false)
         if (showToast) toast('Saved & synced with server')
         return true
@@ -1674,6 +1746,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
         {/* Main Content Area */}
         <main className="main-content">
+          <Suspense
+            fallback={
+              <div style={{ padding: '40px 24px', display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
+                <Spinner /> Loading view…
+              </div>
+            }
+          >
           {tab === 'dashboard' && (
             <Dashboard
               session={session}
@@ -1742,6 +1821,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
           {tab === 'calculator' && (
             currentProject ? (
+              currentProject.template_snapshot?.definition ? (
               <CalculatorPage
                 key={`${currentProject.id}-${worksheetsLoaded ? 'full' : 'basic'}`}
                 session={session}
@@ -1764,7 +1844,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                   setHasUnsavedChanges(false)
                   setCalculatorDirty(false)
                   setCurrentProject(p)
-                  await loadProjects(p.id)
+                  setProjects((prev) => {
+                    const idx = prev.findIndex((item) => item.id === p.id)
+                    if (idx === -1) return [p, ...prev]
+                    const next = [...prev]
+                    next[idx] = { ...next[idx], ...p }
+                    return next
+                  })
                 }}
                 onSaveAsCopy={handleSaveAsCopy}
                 onNavigateToSheets={(sysIdx) => {
@@ -1777,6 +1863,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 onDirtyChange={(d) => setCalculatorDirty(d)}
                 saveTriggerRef={calculatorSaveRef}
               />
+              ) : (
+                <div style={{ padding: '40px 24px', display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
+                  <Spinner /> Loading quotation…
+                </div>
+              )
             ) : (
               <div style={{ padding: '60px 20px', display: 'flex', justifyContent: 'center' }}>
                 <div
@@ -1867,7 +1958,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           )}
 
           {tab === 'details' && isAdminOrOwner && (
-            currentProject ? (() => {
+            currentProject ? (
+              !currentProject.template_snapshot?.definition ? (
+                <div style={{ padding: '40px 24px', display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
+                  <Spinner /> Loading calculation sheets…
+                </div>
+              ) : (() => {
               const detailSystems = currentProject.summary?.systems
               const safeDetailIdx = Array.isArray(detailSystems) && detailSystems.length > 0
                 ? Math.min(Math.max(0, detailsSystemIdx), detailSystems.length - 1)
@@ -1947,7 +2043,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                   isSavingProject={isSavingProject}
                 />
               )
-            })() : (
+            })() ) : (
               <div style={{ padding: '40px 20px', textAlign: 'center', color: '#64748b' }}>
                 Please select or create a project first to view calculation sheets.
               </div>
@@ -2002,6 +2098,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               onOpenProject={handleOpenProject}
             />
           )}
+          </Suspense>
         </main>
       </div>
 

@@ -8,7 +8,7 @@ import { count, inr, inr2, kg } from '../../lib/format'
 
 import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, Summary, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../lib/model'
 
-import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX, MultiSystemExcelEntry } from '../../lib/excelExport'
+import type { MultiSystemExcelEntry } from '../../lib/excelExport'
 import { cleanCopiedNumber, cleanCopiedText } from '../../lib/cleanText'
 import {
   getAllowedQuoteSelectStatuses,
@@ -3533,6 +3533,7 @@ export function CalculatorPage({
     }
     try {
       toast('Generating Actual Quotation Excel workbook…', 'ok')
+      const { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX } = await import('../../lib/excelExport')
       let targetWb = wb
       const hasNamedConstants = targetWb && Object.keys(targetWb.getNamedConstants()).length > 0
       if ((!targetWb || targetWb.sheets.size <= 1 || !hasNamedConstants) && session?.token && org?.id) {
@@ -3753,6 +3754,7 @@ export function CalculatorPage({
     }
     try {
       toast('Generating Cut-to-Cut Excel workbook…', 'ok')
+      const { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX } = await import('../../lib/excelExport')
       let targetWb = c2cWb
       const hasNamedConstants = targetWb && Object.keys(targetWb.getNamedConstants()).length > 0
       if ((!targetWb || targetWb.sheets.size <= 1 || !hasNamedConstants) && session?.token && org?.id) {

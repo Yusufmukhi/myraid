@@ -6580,6 +6580,64 @@ async function runAllTests() {
     logResult(97, 'Clean Post-Save & Project-Switch Dirty State + Minimal Diff Modal', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 98: Bundle Splitting, Dynamic Excel Export, Request Dedup & Slim project_list
+  // -------------------------------------------------------------------------
+  try {
+    const failures98: string[] = []
+    const viteSrc98 = fs.readFileSync('vite.config.ts', 'utf8')
+    const wsSrc98 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const calcSrc98 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const detSrc98 = fs.readFileSync('src/components/pages/CalculationDetails.tsx', 'utf8')
+    const ordSrc98 = fs.readFileSync('src/components/pages/OrderProfitAnalyticsPage.tsx', 'utf8')
+    const apiSrc98 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const appSrc98 = fs.readFileSync('src/App.tsx', 'utf8')
+    const schemaSrc98 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSql98 = fs.readFileSync('supabase/patch_lightweight_project_list.sql', 'utf8')
+
+    if (!viteSrc98.includes('manualChunks') || !viteSrc98.includes('vendor-xlsx')) {
+      failures98.push('vite.config.ts missing manualChunks / vendor-xlsx splitting')
+    }
+    if (!wsSrc98.includes('lazy(() => import(') || !wsSrc98.includes('<Suspense')) {
+      failures98.push('Workspace.tsx missing React.lazy / Suspense code-splitting for pages')
+    }
+    if (wsSrc98.includes('await loadProjects(p.id)')) {
+      failures98.push('Workspace.tsx still re-fetches full project_list on every project update')
+    }
+    if (!calcSrc98.includes("await import('../../lib/excelExport')") || !detSrc98.includes("await import('../../lib/excelExport')")) {
+      failures98.push('CalculatorPage / CalculationDetails still statically importing excelExport')
+    }
+    if (!ordSrc98.includes("await import('xlsx-js-style')")) {
+      failures98.push('OrderProfitAnalyticsPage still statically importing xlsx-js-style')
+    }
+    if (
+      !apiSrc98.includes('worksheetsMemCache') ||
+      !apiSrc98.includes('projectListMemCache') ||
+      !apiSrc98.includes('clearApiSessionCaches') ||
+      !appSrc98.includes('clearApiSessionCaches()')
+    ) {
+      failures98.push('Missing strictly in-memory API caches or logout cleanup in api.ts / App.tsx')
+    }
+    for (const sqlFile of [schemaSrc98, patchSql98]) {
+      if (
+        !sqlFile.includes("array['proposal_specs', 'body_items', 'red_specs', 'terms_list']") ||
+        !sqlFile.includes('_sanitize_summary_for_staff') ||
+        !sqlFile.includes("coalesce(creator_member.role, '') not in ('owner', 'admin')")
+      ) {
+        failures98.push('SQL project_list missing lightweight projection or security guards')
+      }
+    }
+
+    if (failures98.length === 0) {
+      logResult(98, 'Bundle Splitting, Dynamic Excel Export, Request Dedup & Slim project_list', 'PASSED',
+        'Verified Vite manualChunks, lazy-loaded Workspace pages, on-click dynamic xlsx-js-style imports, strictly in-memory API deduplication cleared on logout, local project state patching on Save, and slim security-preserving project_list RPC.')
+    } else {
+      logResult(98, 'Bundle Splitting, Dynamic Excel Export, Request Dedup & Slim project_list', 'FAILED', failures98.join(' | '))
+    }
+  } catch (e) {
+    logResult(98, 'Bundle Splitting, Dynamic Excel Export, Request Dedup & Slim project_list', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

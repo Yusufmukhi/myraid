@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import XLSX from 'xlsx-js-style'
+// xlsx-js-style is loaded dynamically on export click to keep initial bundles small
 import { api, Member, Org, Project, Session } from '../../lib/api'
 import { Workbook } from '../../lib/engine'
 import { fetchClientsFromSupabase, getSavedClients } from '../../lib/clientDirectory'
@@ -193,12 +193,14 @@ export function OrderProfitAnalyticsPage({
     return Array.from(set).sort((a, b) => a.localeCompare(b))
   }, [analyzedOrders])
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     if (filteredOrders.length === 0) {
       toast('No orders match the current filter to export.', 'err')
       return
     }
     try {
+      const xlsxMod = await import('xlsx-js-style')
+      const XLSX = xlsxMod.default || (xlsxMod as any)
       const sliceLabel = statusSlice.toUpperCase()
       const timeLabel = timeSlice === 'fy' ? `FY ${selectedFy}` : timeSlice === 'year' ? String(selectedYear) : timeSlice === 'month' ? selectedMonth : 'Overall'
       const staffLabel = staffFilter === 'all' ? 'All Staff' : `@${staffFilter}`

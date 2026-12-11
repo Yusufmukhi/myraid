@@ -3,7 +3,7 @@ import { addr, CellStyle, ErrVal, Overrides, parseAddr, Workbook } from '../../l
 import { fmtCell } from '../../lib/format'
 import { EXTRA_EDITABLE } from '../../lib/inputs'
 import { filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../lib/model'
-import { exportWorkbookToXLSX } from '../../lib/excelExport'
+// excelExport is loaded dynamically on click to keep xlsx-js-style out of initial bundles
 import { api, Org, Session } from '../../lib/api'
 import { ValueChange } from '../../lib/revision'
 import { Icon, NumField, useUI } from '../ui'
@@ -328,7 +328,7 @@ export function CalculationDetails({
     return { profit, total, ratio, costBase: c2cCostBase, labour: c2cLabour, steelWeight: c2cWeight, actualBeforeGst }
   }, [serverWb, wb, c2cWb, renderVer, effectiveSysOverrides, effectiveSysFormulaOverrides, effectiveSysC2COverrides, effectiveSysC2CFormulaOverrides])
 
-  const handleDownloadExcel = () => {
+  const handleDownloadExcel = async () => {
     if (hasUnsavedChanges) {
       toast('Quotation has unsaved changes. Save first before downloading Excel.', 'err')
       setShowUnsavedDownloadModal(true)
@@ -377,6 +377,7 @@ export function CalculationDetails({
         ? Number(effectiveSysOverrides['__extra_amount'])
         : (Number(activeSys?.extraAmount) || 0)
 
+      const { exportWorkbookToXLSX } = await import('../../lib/excelExport')
       if (isC2C) {
         const c2cData = {
           profit: c2cAnalysis.profit,

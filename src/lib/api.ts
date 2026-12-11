@@ -187,6 +187,36 @@ const REMEMBER_KEY = 'examcalc.remember'
 const EXPIRY_KEY = 'examcalc.token_exp'
 const SESSION_MAX_AGE_MS = 12 * 3600 * 1000
 
+// Strictly in-memory session caches (never persisted to localStorage/IndexedDB).
+// Cleared immediately on logout or expired session via clearApiSessionCaches().
+const worksheetsMemCache = new Map<
+  string,
+  Promise<{
+    actual_workbook: any
+    c2c_workbook: any
+    named_constants: Record<string, number>
+    metadata?: Record<string, { desc: string; category: string }>
+  }>
+>()
+const projectListMemCache = new Map<string, { ts: number; promise: Promise<Project[]> }>()
+const PROJECT_LIST_CACHE_TTL_MS = 3000
+
+export function clearApiSessionCaches() {
+  worksheetsMemCache.clear()
+  projectListMemCache.clear()
+}
+
+export function invalidateProjectListCache(orgId?: string) {
+  if (!orgId) {
+    projectListMemCache.clear()
+    return
+  }
+  const needle = `:${orgId}:`
+  for (const key of projectListMemCache.keys()) {
+    if (key.includes(needle)) projectListMemCache.delete(key)
+  }
+}
+
 export const tokenStore = {
   get(): string | null {
     try {
@@ -400,10 +430,27 @@ export const api = {
     }),
 
   // ---- Projects
-  projectList: (token: string, org: string, includeArchived = false) =>
-    rpc<Project[]>('project_list', { p_token: token, p_org: org, p_include_archived: includeArchived }),
+  projectList: (token: string, org: string, includeArchived = false) => {
+    const cacheKey = `${token}:${org}:${includeArchived ? '1' : '0'}`
+    const cached = projectListMemCache.get(cacheKey)
+    if (cached && Date.now() - cached.ts < PROJECT_LIST_CACHE_TTL_MS) {
+      return cached.promise
+    }
+    const promise = rpc<Project[]>('project_list', {
+      p_token: token,
+      p_org: org,
+      p_include_archived: includeArchived,
+    }).catch((err) => {
+      if (projectListMemCache.get(cacheKey)?.promise === promise) {
+        projectListMemCache.delete(cacheKey)
+      }
+      throw err
+    })
+    projectListMemCache.set(cacheKey, { ts: Date.now(), promise })
+    return promise
+  },
   projectGet: (token: string, id: string) => rpc<Project>('project_get', { p_token: token, p_id: id }),
-  projectCreate: (
+  projectCreate: async (
     token: string,
     org: string,
     name: string,
@@ -412,8 +459,8 @@ export const api = {
     formulaOverrides: Record<string, string> = {},
     total: number | null = null,
     summary: any = {},
-  ) =>
-    rpc<{ id: string; name: string; template_version: number }>('project_create', {
+  ) => {
+    const res = await rpc<{ id: string; name: string; template_version: number }>('project_create', {
       p_token: token,
       p_org: org,
       p_name: name,
@@ -422,8 +469,11 @@ export const api = {
       p_formula_overrides: formulaOverrides,
       p_total: total,
       p_summary: summary,
-    }),
-  projectUpdate: (
+    })
+    invalidateProjectListCache(org)
+    return res
+  },
+  projectUpdate: async (
     token: string,
     id: string,
     name: string,
@@ -433,8 +483,8 @@ export const api = {
     total: number | null = null,
     summary: any = {},
     note?: string | null,
-  ) =>
-    rpc<void>('project_update', {
+  ) => {
+    const res = await rpc<void>('project_update', {
       p_token: token,
       p_id: id,
       p_name: name,
@@ -444,15 +494,21 @@ export const api = {
       p_total: total,
       p_summary: summary,
       p_note: note ?? null,
-    }),
-  projectDuplicate: (token: string, id: string, newName: string, useLatestTemplate = false) =>
-    rpc<{ id: string; name: string; template_version: number }>('project_duplicate', {
+    })
+    invalidateProjectListCache()
+    return res
+  },
+  projectDuplicate: async (token: string, id: string, newName: string, useLatestTemplate = false) => {
+    const res = await rpc<{ id: string; name: string; template_version: number }>('project_duplicate', {
       p_token: token,
       p_id: id,
       p_new_name: newName,
       p_use_latest_template: useLatestTemplate,
-    }),
-  projectRecalculateTemplate: (
+    })
+    invalidateProjectListCache()
+    return res
+  },
+  projectRecalculateTemplate: async (
     token: string,
     id: string,
     targetTemplateId: string,
@@ -460,8 +516,8 @@ export const api = {
     formulaOverrides: Record<string, string>,
     total: number | null,
     summary: any,
-  ) =>
-    rpc<void>('project_recalculate_template', {
+  ) => {
+    const res = await rpc<void>('project_recalculate_template', {
       p_token: token,
       p_id: id,
       p_target_template_id: targetTemplateId,
@@ -469,10 +525,20 @@ export const api = {
       p_formula_overrides: formulaOverrides,
       p_total: total,
       p_summary: summary,
-    }),
-  projectArchive: (token: string, id: string, archive: boolean) =>
-    rpc<void>('project_archive', { p_token: token, p_id: id, p_archive: archive }),
-  projectDelete: (token: string, id: string) => rpc<void>('project_delete', { p_token: token, p_id: id }),
+    })
+    invalidateProjectListCache()
+    return res
+  },
+  projectArchive: async (token: string, id: string, archive: boolean) => {
+    const res = await rpc<void>('project_archive', { p_token: token, p_id: id, p_archive: archive })
+    invalidateProjectListCache()
+    return res
+  },
+  projectDelete: async (token: string, id: string) => {
+    const res = await rpc<void>('project_delete', { p_token: token, p_id: id })
+    invalidateProjectListCache()
+    return res
+  },
   projectVerifyQuotation: (projectId: string, revision?: number, claimedTotal?: number) =>
     rpc<QuotationVerificationResult>('project_verify_quotation', {
       p_project_id: projectId,
@@ -582,36 +648,50 @@ export const api = {
     return api.serverCalculate(token, signal ? { ...payload, _signal: signal } : payload)
   },
 
-  // ---- Server-Only Worksheets (Owner/Admin Only)
-  getFullWorksheets: async (token: string, orgId: string): Promise<{
+  // ---- Server-Only Worksheets (Owner/Admin Only, deduplicated strictly in-memory)
+  getFullWorksheets: (token: string, orgId: string): Promise<{
     actual_workbook: any
     c2c_workbook: any
     named_constants: Record<string, number>
     metadata?: Record<string, { desc: string; category: string }>
   }> => {
-    // 1. Authenticated Supabase Edge Function (Protected by owner/admin role validation)
-    if (client) {
-      try {
-        const { data, error } = await client.functions.invoke('calculate', {
-          body: { action: 'get_worksheets', org_id: orgId },
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'x-org-id': orgId,
-          },
-        })
-        if (!error && data?.actual_workbook) {
-          return data as any
-        }
-        if (error) {
-          console.warn('Edge function get_worksheets error, worksheets unavailable:', error)
-        }
-      } catch (e) {
-        console.warn('Edge function get_worksheets invoke failed, worksheets unavailable:', e)
-      }
-    }
+    const cacheKey = `${token}:${orgId}`
+    const existing = worksheetsMemCache.get(cacheKey)
+    if (existing) return existing
 
-    // No local or static fallback: worksheets come only from the authenticated edge function.
-    throw new Error('Engineering worksheets could not be loaded. Please ensure you are logged in as Owner/Admin.')
+    const promise = (async () => {
+      // 1. Authenticated Supabase Edge Function (Protected by owner/admin role validation)
+      if (client) {
+        try {
+          const { data, error } = await client.functions.invoke('calculate', {
+            body: { action: 'get_worksheets', org_id: orgId },
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'x-org-id': orgId,
+            },
+          })
+          if (!error && data?.actual_workbook) {
+            return data as any
+          }
+          if (error) {
+            console.warn('Edge function get_worksheets error, worksheets unavailable:', error)
+          }
+        } catch (e) {
+          console.warn('Edge function get_worksheets invoke failed, worksheets unavailable:', e)
+        }
+      }
+
+      // No local or static fallback: worksheets come only from the authenticated edge function.
+      throw new Error('Engineering worksheets could not be loaded. Please ensure you are logged in as Owner/Admin.')
+    })().catch((err) => {
+      if (worksheetsMemCache.get(cacheKey) === promise) {
+        worksheetsMemCache.delete(cacheKey)
+      }
+      throw err
+    })
+
+    worksheetsMemCache.set(cacheKey, promise)
+    return promise
   },
 
   // ---- Direct Email Staff Provisioning (Owner-Only)
