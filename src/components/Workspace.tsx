@@ -82,26 +82,31 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const [pendingTab, setPendingTab] = useState<NavTab | null>(null)
   const [worksheetsLoaded, setWorksheetsLoaded] = useState(false)
 
-  // Dynamically load full 15 worksheets into baseWb & c2cWb on mount (Owners/Admins only)
+  // Dynamically load full 15 worksheets into baseWb & c2cWb shortly after initial render
+  // so Edge Function + formula JSON parsing doesn't delay initial Dashboard paint.
   useEffect(() => {
     if (!isAdminOrOwner) return
     let active = true
-    api.getFullWorksheets(session.token, org.id)
-      .then((res) => {
-        if (!active) return
-        if (res.actual_workbook?.sheets) {
-          baseWb.loadSheets(res.actual_workbook.sheets, res.named_constants)
-        }
-        if (res.c2c_workbook?.sheets) {
-          c2cWb.loadSheets(res.c2c_workbook.sheets, res.named_constants)
-        }
-        setWorksheetsLoaded(true)
-      })
-      .catch((err) => {
-        console.warn('Could not load dynamic worksheets for workspace:', err)
-      })
+    const timer = setTimeout(() => {
+      if (!active) return
+      api.getFullWorksheets(session.token, org.id)
+        .then((res) => {
+          if (!active) return
+          if (res.actual_workbook?.sheets) {
+            baseWb.loadSheets(res.actual_workbook.sheets, res.named_constants)
+          }
+          if (res.c2c_workbook?.sheets) {
+            c2cWb.loadSheets(res.c2c_workbook.sheets, res.named_constants)
+          }
+          setWorksheetsLoaded(true)
+        })
+        .catch((err) => {
+          console.warn('Could not load dynamic worksheets for workspace:', err)
+        })
+    }, 120)
     return () => {
       active = false
+      clearTimeout(timer)
     }
   }, [session.token, org.id, isAdminOrOwner])
 
@@ -1757,6 +1762,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             <Dashboard
               session={session}
               org={org}
+              initialProjects={projects}
               onOpenProject={handleOpenProject}
               onNewProject={openCreateModal}
               onNavigate={(t) => handleTabSwitch(t as NavTab)}

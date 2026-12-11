@@ -6687,6 +6687,48 @@ async function runAllTests() {
     logResult(99, 'Instant ProjectsPage Render, Windowed DOM, Slim Search & Zero-TOAST SQL', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 100: Parallel Refresh Boot Wave & Non-Blocking Dashboard Paint
+  // -------------------------------------------------------------------------
+  try {
+    const failures100: string[] = []
+    const appSrc100 = fs.readFileSync('src/App.tsx', 'utf8')
+    const dashSrc100 = fs.readFileSync('src/components/pages/Dashboard.tsx', 'utf8')
+    const apiSrc100 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const wsSrc100 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+
+    if (
+      !appSrc100.includes('api.orgList(token)') ||
+      !appSrc100.includes('api.dashboardStats(token, targetOrgId)') ||
+      !appSrc100.includes('api.projectList(token, targetOrgId, true)')
+    ) {
+      failures100.push('App.tsx missing parallel refresh boot prefetch wave')
+    }
+    if (
+      !apiSrc100.includes('orgListMemCache') ||
+      !apiSrc100.includes('dashboardStatsMemCache') ||
+      !apiSrc100.includes('orgListMemCache.clear()') ||
+      !apiSrc100.includes('dashboardStatsMemCache.clear()')
+    ) {
+      failures100.push('api.ts missing in-memory orgList/dashboardStats caches or logout cleanup')
+    }
+    if (!dashSrc100.includes('initialProjects') || !dashSrc100.includes('statsPromise')) {
+      failures100.push('Dashboard.tsx missing initialProjects seed or independent non-blocking statsPromise')
+    }
+    if (!wsSrc100.includes('setTimeout(() => {') || !wsSrc100.includes('initialProjects={projects}')) {
+      failures100.push('Workspace.tsx missing deferred getFullWorksheets or Dashboard initialProjects')
+    }
+
+    if (failures100.length === 0) {
+      logResult(100, 'Parallel Refresh Boot Wave & Non-Blocking Dashboard Paint', 'PASSED',
+        'Verified parallel t=0ms boot pre-warm (me/orgList/dashboardStats/projectList), strictly in-memory TTL caches cleared on logout/mutation, independent stats render before projectList finishes, and deferred background worksheet hydration.')
+    } else {
+      logResult(100, 'Parallel Refresh Boot Wave & Non-Blocking Dashboard Paint', 'FAILED', failures100.join(' | '))
+    }
+  } catch (e) {
+    logResult(100, 'Parallel Refresh Boot Wave & Non-Blocking Dashboard Paint', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

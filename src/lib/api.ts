@@ -199,23 +199,32 @@ const worksheetsMemCache = new Map<
   }>
 >()
 const projectListMemCache = new Map<string, { ts: number; promise: Promise<Project[]> }>()
+const orgListMemCache = new Map<string, { ts: number; promise: Promise<Org[]> }>()
+const dashboardStatsMemCache = new Map<string, { ts: number; promise: Promise<DashboardStats> }>()
 const PROJECT_LIST_CACHE_TTL_MS = 60_000
+const SHORT_MEM_CACHE_TTL_MS = 20_000
 const slimListProjectIds = new Set<string>()
 
 export function clearApiSessionCaches() {
   worksheetsMemCache.clear()
   projectListMemCache.clear()
+  orgListMemCache.clear()
+  dashboardStatsMemCache.clear()
   slimListProjectIds.clear()
 }
 
 export function invalidateProjectListCache(orgId?: string) {
   if (!orgId) {
     projectListMemCache.clear()
+    dashboardStatsMemCache.clear()
     return
   }
-  const needle = `:${orgId}:`
+  const needle = `:${orgId}`
   for (const key of projectListMemCache.keys()) {
-    if (key.includes(needle)) projectListMemCache.delete(key)
+    if (key.includes(`:${orgId}:`)) projectListMemCache.delete(key)
+  }
+  for (const key of dashboardStatsMemCache.keys()) {
+    if (key.endsWith(needle)) dashboardStatsMemCache.delete(key)
   }
 }
 
@@ -321,10 +330,28 @@ export const api = {
     }),
 
   // ---- Organisations
-  orgCreate: (token: string, name: string, bootstrapKey?: string) =>
-    rpc<Org>('org_create', { p_token: token, p_name: name, p_bootstrap_key: bootstrapKey || null }),
-  orgJoin: (token: string, code: string) => rpc<OrgJoinResult>('org_join', { p_token: token, p_code: code }),
-  orgList: (token: string) => rpc<Org[]>('org_list', { p_token: token }),
+  orgCreate: async (token: string, name: string, bootstrapKey?: string) => {
+    const res = await rpc<Org>('org_create', { p_token: token, p_name: name, p_bootstrap_key: bootstrapKey || null })
+    orgListMemCache.clear()
+    return res
+  },
+  orgJoin: async (token: string, code: string) => {
+    const res = await rpc<OrgJoinResult>('org_join', { p_token: token, p_code: code })
+    orgListMemCache.clear()
+    return res
+  },
+  orgList: (token: string, forceRefresh = false) => {
+    const cached = !forceRefresh ? orgListMemCache.get(token) : undefined
+    if (cached && Date.now() - cached.ts < SHORT_MEM_CACHE_TTL_MS) {
+      return cached.promise
+    }
+    const promise = rpc<Org[]>('org_list', { p_token: token }).catch((err) => {
+      if (orgListMemCache.get(token)?.promise === promise) orgListMemCache.delete(token)
+      throw err
+    })
+    orgListMemCache.set(token, { ts: Date.now(), promise })
+    return promise
+  },
   orgMembers: (token: string, org: string) => rpc<Member[]>('org_members_list', { p_token: token, p_org: org }),
   orgUpdateRole: (token: string, org: string, userId: string, role: string) =>
     rpc<void>('org_update_member_role', { p_token: token, p_org: org, p_user_id: userId, p_new_role: role }),
@@ -817,8 +844,21 @@ export const api = {
   },
   activityList: (token: string, org: string, limit = 50) =>
     rpc<ActivityItem[]>('activity_list', { p_token: token, p_org: org, p_limit: limit }),
-  dashboardStats: (token: string, org: string) =>
-    rpc<DashboardStats>('dashboard_stats', { p_token: token, p_org: org }),
+  dashboardStats: (token: string, org: string, forceRefresh = false) => {
+    const cacheKey = `${token}:${org}`
+    const cached = !forceRefresh ? dashboardStatsMemCache.get(cacheKey) : undefined
+    if (cached && Date.now() - cached.ts < SHORT_MEM_CACHE_TTL_MS) {
+      return cached.promise
+    }
+    const promise = rpc<DashboardStats>('dashboard_stats', { p_token: token, p_org: org }).catch((err) => {
+      if (dashboardStatsMemCache.get(cacheKey)?.promise === promise) {
+        dashboardStatsMemCache.delete(cacheKey)
+      }
+      throw err
+    })
+    dashboardStatsMemCache.set(cacheKey, { ts: Date.now(), promise })
+    return promise
+  },
 
   // ---- Client Directory (Strictly RPC - No direct client-side table access)
   clientList: (token: string, org: string): Promise<any[]> =>

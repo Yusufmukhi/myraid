@@ -9,16 +9,35 @@ import { Icon, Spinner, useUI } from '../ui'
 interface Props {
   session: Session
   org: Org
+  initialProjects?: Project[]
   onOpenProject: (projectId: string) => void
   onNewProject: () => void
   onNavigate: (tab: string) => void
 }
 
-export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigate }: Props) {
+export function Dashboard({ session, org, initialProjects, onOpenProject, onNewProject, onNavigate }: Props) {
   const { toast } = useUI()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
+  const filterProjectsForRole = (projList: Project[]) => {
+    const safeProjList = Array.isArray(projList) ? projList : []
+    return !isAdminOrOwner
+      ? safeProjList.filter((p) => {
+          const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
+          const isShared =
+            Array.isArray(shared) &&
+            (shared.includes(session.username) || (session.user_id && shared.includes(session.user_id)))
+          return (
+            p.created_by === session.user_id ||
+            p.created_by === session.username ||
+            isShared
+          )
+        })
+      : safeProjList
+  }
   const [stats, setStats] = useState<DashboardStats | null>(null)
-  const [myProjects, setMyProjects] = useState<Project[]>([])
+  const [myProjects, setMyProjects] = useState<Project[]>(() =>
+    initialProjects && initialProjects.length > 0 ? filterProjectsForRole(initialProjects) : [],
+  )
   const [loading, setLoading] = useState(true)
 
   // Date range filtering for Owner & Admin (collapsed behind Filter button for minimal UI)
@@ -47,35 +66,31 @@ export function Dashboard({ session, org, onOpenProject, onNewProject, onNavigat
     return list
   }, [])
 
-  const loadStats = async () => {
+  const loadStats = async (forceRefresh = false) => {
     try {
-      setLoading(true)
-      const [data, projList] = await Promise.all([
-        api.dashboardStats(session.token, org.id),
-        api.projectList(session.token, org.id, true),
-      ])
-      setStats(data)
-      const safeProjList = Array.isArray(projList) ? projList : []
-      const userProjects = !isAdminOrOwner
-        ? safeProjList.filter((p) => {
-            const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
-            const isShared =
-              Array.isArray(shared) &&
-              (shared.includes(session.username) || (session.user_id && shared.includes(session.user_id)))
-            return (
-              p.created_by === session.user_id ||
-              p.created_by === session.username ||
-              isShared
-            )
-          })
-        : safeProjList
-      setMyProjects(userProjects)
+      if (!stats) setLoading(true)
+      const statsPromise = api.dashboardStats(session.token, org.id, forceRefresh)
+        .then((data) => {
+          setStats(data)
+          setLoading(false)
+        })
+      const projPromise = api.projectList(session.token, org.id, true, forceRefresh)
+        .then((projList) => {
+          setMyProjects(filterProjectsForRole(projList))
+        })
+      await Promise.all([statsPromise, projPromise])
     } catch (e) {
       toast((e as Error).message, 'err')
     } finally {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    if (initialProjects && initialProjects.length > 0) {
+      setMyProjects((prev) => (prev.length === 0 ? filterProjectsForRole(initialProjects) : prev))
+    }
+  }, [initialProjects])
 
   useEffect(() => {
     loadStats()

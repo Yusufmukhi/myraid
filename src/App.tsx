@@ -62,18 +62,31 @@ export default function App() {
   const [addingOrg, setAddingOrg] = useState(false)
   const [bootError, setBootError] = useState('')
 
-  // restore a previous session
+  // restore a previous session (fire auth + orgList + initial dashboard RPCs in 1 parallel wave)
   useEffect(() => {
     if (!cfg) return
     let alive = true
     ;(async () => {
       const token = tokenStore.get()
       if (!token) return setBooting(false)
+      const targetOrgId = getSavedOrg() || getCachedOrgs()?.[0]?.id
+      const orgsPromise = api.orgList(token).catch(() => null)
+      if (targetOrgId) {
+        void api.dashboardStats(token, targetOrgId).catch(() => {})
+        void api.projectList(token, targetOrgId, true).catch(() => {})
+      }
       try {
         const me = await api.me(token)
         if (!alive) return
-        if (me) setSession({ ...me, token })
-        else {
+        if (me) {
+          const freshOrgs = await orgsPromise
+          if (!alive) return
+          if (Array.isArray(freshOrgs) && freshOrgs.length > 0) {
+            setOrgs(freshOrgs)
+            setCachedOrgs(freshOrgs)
+          }
+          setSession({ ...me, token })
+        } else {
           tokenStore.clear()
           clearSensitiveBrowserCaches()
         }
