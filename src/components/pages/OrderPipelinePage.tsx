@@ -650,46 +650,26 @@ export function OrderPipelinePage({
 
   const renderAmountCell = (row: ReturnType<typeof getEnrichedOrder>) => {
     const { project: p, financials } = row
-    const hasPaid = financials.paidAmount > 0
+    const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
     return (
       <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-        <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>
-          {inr(financials.totalAmount)}
-        </div>
-        {hasPaid && (
-          <>
-            <div className="font-mono" style={{ fontSize: 10.5, color: '#15803d', fontWeight: 600 }}>
-              −{inr(financials.paidAmount)} paid
-            </div>
-            <div
-              className="font-mono"
-              style={{
-                fontSize: 11,
-                fontWeight: 700,
-                color: financials.balanceAmount <= 0 ? '#15803d' : '#0f172a',
-              }}
-            >
-              {financials.balanceAmount <= 0 ? 'Cleared' : `Bal: ${inr(financials.balanceAmount)}`}
-            </div>
-          </>
-        )}
         <button
           type="button"
           onClick={() => openPaymentModal(p.id)}
+          className="font-mono"
           style={{
-            marginTop: 2,
             background: 'transparent',
-            border: '1px solid #e2e8f0',
-            borderRadius: 4,
-            padding: '1px 6px',
-            fontSize: 10.5,
-            fontWeight: 600,
-            color: '#475569',
+            border: 'none',
+            borderBottom: '1px dashed #cbd5e1',
+            padding: 0,
+            fontSize: 13,
+            fontWeight: 700,
+            color: isSettled ? '#15803d' : '#0f172a',
             cursor: 'pointer',
           }}
-          title="Minus received payment & view balance"
+          title={`Total: ${inr(financials.totalAmount)} · Paid: ${inr(financials.paidAmount)} — Click to view payment history or minus amount`}
         >
-          {hasPaid ? 'Edit Paid' : '− ₹ Paid'}
+          {inr(financials.balanceAmount)}
         </button>
       </div>
     )
@@ -1761,11 +1741,15 @@ export function OrderPipelinePage({
                 </div>
               </form>
 
-              {(paymentTargetEnriched.details.payments || []).length > 0 && (
-                <div>
-                  <div className="tiny font-bold muted" style={{ marginBottom: 4 }}>
-                    Payment History ({paymentTargetEnriched.details.payments?.length})
+              <div>
+                <div className="tiny font-bold muted" style={{ marginBottom: 4 }}>
+                  Payment History ({(paymentTargetEnriched.details.payments || []).length})
+                </div>
+                {(paymentTargetEnriched.details.payments || []).length === 0 ? (
+                  <div className="tiny muted" style={{ padding: '8px 10px', borderRadius: 6, background: '#f8fafc', border: '1px solid #f1f5f9' }}>
+                    No payments recorded yet.
                   </div>
+                ) : (
                   <div style={{ maxHeight: 170, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {(paymentTargetEnriched.details.payments || []).map((pm) => (
                       <div
@@ -1782,7 +1766,9 @@ export function OrderPipelinePage({
                         <div>
                           <strong className="font-mono" style={{ color: '#15803d' }}>−{inr(pm.amount)}</strong>
                           {pm.note && <span style={{ color: '#334155', marginLeft: 6 }}>{pm.note}</span>}
-                          <div className="tiny muted">{pm.date}</div>
+                          <div className="tiny muted">
+                            {pm.date}{pm.recorded_by ? ` · ${pm.recorded_by}` : ''}
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -1795,8 +1781,8 @@ export function OrderPipelinePage({
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
             <div className="dialog-footer">
               <button type="button" className="btn primary sm" onClick={() => setPaymentModalProjectId(null)}>

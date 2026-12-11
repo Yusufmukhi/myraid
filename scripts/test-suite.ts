@@ -6398,6 +6398,9 @@ async function runAllTests() {
     if (!ordPipeSrc95.includes('PendingOrderModal') || !ordPipeSrc95.includes('ManufacturingStartModal')) {
       failures95.push('OrderPipelinePage missing PendingOrderModal or ManufacturingStartModal popups')
     }
+    if (!ordPipeSrc95.includes('{inr(financials.balanceAmount)}') || ordPipeSrc95.includes('Edit Paid')) {
+      failures95.push('OrderPipelinePage amount cell should compactly display only clickable balanceAmount')
+    }
     if (!apiSrc95.includes('res?.fitters') || !apiSrc95.includes('res?.transporters')) {
       failures95.push('api.orderVendorList missing normalization for { fitters, transporters } RPC payload')
     }
