@@ -18,7 +18,7 @@ import { api, Member, Org, Project, Session, Template } from '../lib/api'
 import { DEFAULT_NAMED_CONSTANTS, Overrides, SheetData, Workbook } from '../lib/engine'
 import { inr, timeAgo } from '../lib/format'
 import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
-import { buildOfficialQtnNo, formatInitialProjectName, formatPdfDate, getFiscalYear, parseRevision } from '../lib/revision'
+import { buildOfficialQtnNo, buildRevisionSummary, formatInitialProjectName, formatPdfDate, getFiscalYear, parseRevision } from '../lib/revision'
 import { detectMultiSystemChanges } from '../lib/auditDiff'
 import { cleanCopiedText, fuzzyTextMatch } from '../lib/cleanText'
 import {
@@ -380,10 +380,22 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   // Open an existing project and switch to calculator
   const handleOpenProject = async (projectId: string) => {
     try {
-      setJustCreatedProjectId(null)
+      let openAsEditableRevision = false
       try {
-        sessionStorage.removeItem('apollo_just_created_proj_id')
+        openAsEditableRevision = sessionStorage.getItem('apollo_just_revised_proj_id') === projectId
+        sessionStorage.removeItem('apollo_just_revised_proj_id')
       } catch {}
+      if (openAsEditableRevision) {
+        setJustCreatedProjectId(projectId)
+        try {
+          sessionStorage.setItem('apollo_just_created_proj_id', projectId)
+        } catch {}
+      } else {
+        setJustCreatedProjectId(null)
+        try {
+          sessionStorage.removeItem('apollo_just_created_proj_id')
+        } catch {}
+      }
       const p = await api.projectGet(session.token, projectId)
       recordUserRecentProject(org.id, session.user_id || session.username, p.id)
       setHasUnsavedChanges(false)
@@ -771,16 +783,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         ? { ...currentProject.summary, ...latestData.summary }
         : (currentProject.summary || {})
       const revNow = new Date()
-      const currentRevFy = getFiscalYear(revNow)
-      const summaryToSave = {
-        ...rawSummaryToSave,
-        fy: currentRevFy,
-        client_info: {
-          ...(rawSummaryToSave.client_info || {}),
-          qtn_no: buildOfficialQtnNo(res.name || copyName, revNow),
-          date: formatPdfDate(revNow),
-        },
-      }
+      const summaryToSave = buildRevisionSummary(rawSummaryToSave, res.name || copyName, revNow)
 
       try {
         await api.projectUpdate(
@@ -808,8 +811,22 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         )
       }
       toast(`Quotation “${res.name}” created successfully (Status: Quoted)!`)
+      setJustCreatedProjectId(res.id)
+      try {
+        sessionStorage.setItem('apollo_just_created_proj_id', res.id)
+      } catch {}
+      setHasUnsavedChanges(false)
+      setCalculatorDirty(false)
       await loadProjects(res.id)
       const newProj = await api.projectGet(session.token, res.id)
+      try {
+        const cloned = JSON.parse(JSON.stringify(newProj))
+        lastSavedProjectSnapshotRef.current = cloned
+        setSavedProjectBaseline(cloned)
+      } catch {
+        lastSavedProjectSnapshotRef.current = newProj
+        setSavedProjectBaseline(newProj)
+      }
       setCurrentProject(newProj)
       setTab('calculator')
     } catch (e) {
@@ -1041,6 +1058,28 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           return
         }
 
+        const syncedCalcSystems = Array.isArray(summary.systems) && summary.systems.length > 0
+          ? summary.systems.map((sys: any, idx: number) => ({
+              ...sys,
+              summary: calcRes.systems?.[idx]?.summary || sys.summary,
+            }))
+          : undefined
+        const syncedQuotationSets = Array.isArray(summary.quotation_sets) && summary.quotation_sets.length > 0 && Array.isArray(calcRes.systems) && calcRes.systems.length > 0
+          ? summary.quotation_sets.map((qSet: any, idx: number) => {
+              const srvSys = calcRes.systems[idx]
+              if (!srvSys) return qSet
+              const qty = Math.max(1, Number(qSet.quantity ?? srvSys.quantity ?? 1) || 1)
+              const rate = Math.round(Number(srvSys.rate ?? srvSys.summary?.beforeGst ?? qSet.rate ?? 0))
+              const amount = Math.round(Number(srvSys.amount ?? (rate * qty)))
+              return {
+                ...qSet,
+                rate,
+                amount,
+                summary: srvSys.summary || qSet.summary,
+              }
+            })
+          : summary.quotation_sets
+        const noGstFlag = isAdminRole && Boolean(summary.special_discount || summary.no_gst || Number(proj.inputs?.['__special_discount'] || 0) === 1)
         const serverSummary = {
           ...summary,
           ...calcRes.summary,
@@ -1064,11 +1103,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           profitPct: profitSetting,
           discount_pct: discountSetting,
           discountPct: discountSetting,
-          systems: summary.systems || undefined,
+          systems: syncedCalcSystems,
+          ...(syncedQuotationSets ? { quotation_sets: syncedQuotationSets } : {}),
           calculated_on_server: true,
         }
+        const gstFactor = noGstFlag ? 1 : 1.18
         const serverTotal = calcRes.computed_total !== undefined
-          ? Math.round(Number(calcRes.computed_total) * 1.18)
+          ? Math.round(Number(calcRes.computed_total) * gstFactor)
           : Math.round(Number(calcRes.summary.sales || 0))
 
         const sheetDiffs = lastSavedProjectSnapshotRef.current

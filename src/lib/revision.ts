@@ -264,6 +264,31 @@ export function parseRevision(name: string): RevisionInfo {
 }
 
 /**
+ * Builds a clean summary object for a newly created quotation revision.
+ * Resets fiscal year / QTN number / issue date and clears source-revision
+ * share locks or order lifecycle state so the new revision starts editable in Quoted stage.
+ */
+export function buildRevisionSummary(
+  baseSummary: Record<string, any> | undefined,
+  revisionName: string,
+  now: Date = new Date(),
+): Record<string, any> {
+  const next: Record<string, any> = { ...(baseSummary || {}) }
+  delete next.order_details
+  delete next.verified_total
+  delete next.verification_signature
+  next.shared_locked = false
+  next.locked_after_share = false
+  next.fy = getFiscalYear(now)
+  next.client_info = {
+    ...(next.client_info || {}),
+    qtn_no: buildOfficialQtnNo(revisionName, now),
+    date: formatPdfDate(now),
+  }
+  return next
+}
+
+/**
  * Formats a newly created project name without forcing - Rev A.
  */
 export function formatInitialProjectName(name: string): string {

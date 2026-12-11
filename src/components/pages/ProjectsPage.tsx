@@ -14,6 +14,7 @@ import { PendingOrderModal } from '../ui/PendingOrderModal'
 import { getReminderCreator, matchesDateRange } from '../../lib/userRecent'
 import {
   buildOfficialQtnNo,
+  buildRevisionSummary,
   formatPdfDate,
   getAvailableFiscalYears,
   getFiscalYear,
@@ -713,15 +714,7 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
     try {
       const res = await api.projectDuplicate(session.token, reviseProj.id, nm, false)
       const revNow = new Date()
-      const revSummary = {
-        ...(reviseProj.summary || {}),
-        fy: getFiscalYear(revNow),
-        client_info: {
-          ...(reviseProj.summary?.client_info || {}),
-          qtn_no: buildOfficialQtnNo(res.name || nm, revNow),
-          date: formatPdfDate(revNow),
-        },
-      }
+      const revSummary = buildRevisionSummary(reviseProj.summary, res.name || nm, revNow)
       try {
         await api.projectUpdate(
           session.token,
@@ -749,6 +742,9 @@ export function ProjectsPage({ session, org, currentProjectId, onOpenProject, on
       }
       toast(`Created revision “${res.name}” (Status: Quoted)`)
       setReviseProj(null)
+      try {
+        sessionStorage.setItem('apollo_just_revised_proj_id', res.id)
+      } catch {}
       await loadProjects()
       onProjectsChanged?.()
       onOpenProject(res.id)

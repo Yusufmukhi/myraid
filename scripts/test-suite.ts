@@ -12,8 +12,14 @@ import { resolveQuotationAmounts } from '../src/lib/format'
 import _XLSX from 'xlsx-js-style'
 const XLSX: any = (_XLSX as any)?.utils ? _XLSX : ((_XLSX as any)?.default || _XLSX)
 import { exportWorkbookToXLSX, exportMultiSystemWorkbookToXLSX } from '../src/lib/excelExport'
-import { detectSystemBayCount } from '../src/lib/calculatorCore'
-import { generateDefaultBodyItems } from '../src/components/quotation/OfficialQuotationDocument'
+import {
+  buildCalcRequestKey,
+  buildCompiledQuotationSets,
+  calculateSystemBodies,
+  detectSystemBayCount,
+} from '../src/lib/calculatorCore'
+import { buildRevisionSummary } from '../src/lib/revision'
+import { computeUnitWiseBreakdown, generateDefaultBodyItems } from '../src/components/quotation/OfficialQuotationDocument'
 
 interface TestResult {
   id: number
@@ -3350,11 +3356,12 @@ async function runAllTests() {
       pdfSrc.includes('ensureDownloadDateSynced') &&
       pdfSrc.includes('handleClientDateChange')
 
+    const revSrc61 = fs.readFileSync('src/lib/revision.ts', 'utf8')
     const reviseUpdatesDateAndFyOk =
-      wsSrc.includes('formatPdfDate(revNow)') &&
-      wsSrc.includes('buildOfficialQtnNo(res.name || copyName, revNow)') &&
-      projPageSrc.includes('formatPdfDate(revNow)') &&
-      projPageSrc.includes('buildOfficialQtnNo(res.name || nm, revNow)')
+      revSrc61.includes('formatPdfDate(now)') &&
+      revSrc61.includes('buildOfficialQtnNo(revisionName, now)') &&
+      wsSrc.includes('buildRevisionSummary(') &&
+      projPageSrc.includes('buildRevisionSummary(')
 
     const savedOnlyPdfOk =
       (calcSrc.includes('const savedProject: Project = effectiveDirty') || calcSrc.includes('const savedProject: Project = dirty')) &&
@@ -5152,9 +5159,11 @@ async function runAllTests() {
     }
 
     // 3. Multi-system 3000 vs 2600 dimension isolation in CalculatorPage & OfficialQuotationDocument
+    const coreSrc82 = fs.readFileSync('src/lib/calculatorCore.ts', 'utf8')
     if (
-      !calcSrc82.includes('resolveSystemDimensions') ||
-      !calcSrc82.includes('wb.setOverrides(sysOv)') ||
+      !calcSrc82.includes('buildCompiledQuotationSets') ||
+      !coreSrc82.includes('resolveSystemDimensions') ||
+      !coreSrc82.includes('wb.setOverrides(sysOv)') ||
       !pdfSrc82.includes('const itemDims = (ovW >= 500 || ovHt >= 500 || ovCols > 0)')
     ) {
       failures82.push('Multi-system non-active system dimensions not isolated cleanly from active system width')
@@ -5611,9 +5620,11 @@ async function runAllTests() {
     }
 
     // 3. Multi-system Track Count resolution (2+ systems show tracks cleanly under every system)
+    const coreSrc87 = fs.readFileSync('src/lib/calculatorCore.ts', 'utf8')
     if (
-      !calcSrc87.includes('baseTrackDefault') ||
-      !calcSrc87.includes('track_count: sysTrackCount') ||
+      !calcSrc87.includes('buildCompiledQuotationSets') ||
+      !coreSrc87.includes('baseTrackDefault') ||
+      !coreSrc87.includes('track_count: sysTrackCount') ||
       !calcSrc87.includes('resolveSetTrackCount') ||
       !pdfSrc87.includes('baseTrackDefault') ||
       !pdfSrc87.includes('perSystemTracks') ||
@@ -6410,6 +6421,118 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(95, 'Order Management Workflow (Pending->Mfg->Ready->Dispatch) & Special Discount (No GST)', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 96: Revised Quotation Live Qty & Amount Recalculation + Unlocked Save
+  // -------------------------------------------------------------------------
+  try {
+    const failures96: string[] = []
+    const revSum = buildRevisionSummary(
+      {
+        shared_locked: true,
+        locked_after_share: true,
+        order_details: { order_no: 'ORD-0001', stage: 'manufacturing' },
+        verified_total: 999999,
+        verification_signature: 'sig',
+        client_info: { buyer_name: 'ACME Corp', qtn_no: 'MSSLP/25-26/MT-SL/101', date: '01-01-2026' },
+      },
+      'QTN NO 101-A',
+      new Date('2026-12-11T10:00:00Z'),
+    )
+    if (revSum.shared_locked !== false || revSum.locked_after_share !== false || revSum.order_details !== undefined) {
+      failures96.push(`buildRevisionSummary left lock/order fields: ${JSON.stringify(revSum)}`)
+    }
+    if (!String(revSum.client_info?.qtn_no || '').endsWith('/101-A')) {
+      failures96.push(`buildRevisionSummary qtn_no mismatch: ${revSum.client_info?.qtn_no}`)
+    }
+
+    const wb96 = new Workbook(rawWb, SERVER_CONSTANTS)
+    const ov1 = { 'Total cal!A3': 8, 'Total cal!G4': 4 }
+    wb96.setOverrides(ov1)
+    const sum1 = summarize(wb96, 25, 0, true, 0, false)
+    const bd1 = computeUnitWiseBreakdown(sum1, wb96, true, 25, 0, sum1.bodies, 0)
+    const sys1 = [{ id: '1', name: 'SYSTEM A', quantity: 1, unit: 'SET', overrides: ov1, includeInstallation: true, extraAmount: 0 }]
+
+    const key1 = buildCalcRequestKey({
+      activeSystemIdx: 0,
+      overrides: ov1,
+      systems: sys1,
+      profitPct: 25,
+      discountPct: 0,
+      includeInstallation: true,
+      extraAmount: 0,
+      specialDiscount: false,
+    })
+
+    // Simulate qty edit after revision (model qty G4: 4 -> 8 and Sets Qty: 1 -> 2) while stale serverSystems exists
+    const staleSrvSystems = [{ rate: Math.round(sum1.beforeGst), amount: Math.round(sum1.beforeGst), quantity: 1, summary: sum1 }]
+    const ov2 = { 'Total cal!A3': 8, 'Total cal!G4': 8 }
+    wb96.setOverrides(ov2)
+    const sum2 = summarize(wb96, 25, 0, true, 0, false)
+    const bd2 = computeUnitWiseBreakdown(sum2, wb96, true, 25, 0, sum2.bodies, 0)
+    const sys2 = [{ id: '1', name: 'SYSTEM A', quantity: 2, unit: 'SET', overrides: ov2, includeInstallation: true, extraAmount: 0 }]
+    const sysBd2 = [calculateSystemBodies(sys2[0], ov2, wb96, true, sum2.bodies)]
+
+    const key2 = buildCalcRequestKey({
+      activeSystemIdx: 0,
+      overrides: ov2,
+      systems: sys2,
+      profitPct: 25,
+      discountPct: 0,
+      includeInstallation: true,
+      extraAmount: 0,
+      specialDiscount: false,
+    })
+    if (key1 === key2) {
+      failures96.push('buildCalcRequestKey failed to change when model qty / sets qty changed')
+    }
+
+    const compiledAfterEdit = buildCompiledQuotationSets({
+      liveSystems: sys2,
+      activeSystemIdx: 0,
+      activeOverrides: ov2,
+      activeFormulaOverrides: {},
+      templateFormulaOverrides: {},
+      activeSummary: sum2,
+      activeBreakdown: bd2,
+      wb: wb96,
+      profitPct: 25,
+      discountPct: 0,
+      includeInstallation: true,
+      extraAmount: 0,
+      specialDiscount: false,
+      isAdminOrOwner: true,
+      serverSystems: staleSrvSystems,
+      useServerSetRates: key1 === key2,
+      systemBreakdowns: sysBd2,
+      totalCombinedBodies: sysBd2[0].totalBodies,
+      computeBreakdown: computeUnitWiseBreakdown,
+    })
+
+    const expectedRate2 = Math.round(bd2.finalBeforeGst)
+    const expectedAmt2 = expectedRate2 * 2
+    if (compiledAfterEdit[0].rate !== expectedRate2 || compiledAfterEdit[0].amount !== expectedAmt2 || compiledAfterEdit[0].amount <= staleSrvSystems[0].amount) {
+      failures96.push(`Live compiled set stayed stale: got ${compiledAfterEdit[0].rate}/${compiledAfterEdit[0].amount}, expected ${expectedRate2}/${expectedAmt2}`)
+    }
+
+    const calcSrc96 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const schemaSrc96 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    if (!calcSrc96.includes('isServerQuoteCurrent') || !calcSrc96.includes('freshCompiledSets')) {
+      failures96.push('CalculatorPage missing isServerQuoteCurrent or freshCompiledSets save sync')
+    }
+    if (!schemaSrc96.includes("array['shared_locked', 'locked_after_share', 'order_details', 'verified_total', 'verification_signature']")) {
+      failures96.push('project_duplicate SQL missing strip of lock/order metadata on revision')
+    }
+
+    if (failures96.length === 0) {
+      logResult(96, 'Revised Quotation Live Qty & Amount Recalculation + Unlocked Save', 'PASSED',
+        `Updated live set amount from ₹${staleSrvSystems[0].amount} to ₹${compiledAfterEdit[0].amount} immediately on qty change (bd1=${Math.round(bd1.finalBeforeGst)}), synced save quotation_sets, and cleared share/order locks on revise.`)
+    } else {
+      logResult(96, 'Revised Quotation Live Qty & Amount Recalculation + Unlocked Save', 'FAILED', failures96.join(' | '))
+    }
+  } catch (e) {
+    logResult(96, 'Revised Quotation Live Qty & Amount Recalculation + Unlocked Save', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

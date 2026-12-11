@@ -11,7 +11,7 @@
  */
 
 import { Workbook, Overrides } from './engine'
-import { Summary } from './model'
+import { Summary, summarize } from './model'
 
 export interface ModelBodyInfo {
   code: string
@@ -564,4 +564,328 @@ export function generateCentralizedBodyItems(
   })
 
   return allItems
+}
+
+function stableSortRecord(obj: Record<string, any> | undefined | null): Record<string, any> {
+  if (!obj || typeof obj !== 'object') return {}
+  const sorted: Record<string, any> = {}
+  for (const key of Object.keys(obj).sort()) {
+    sorted[key] = obj[key]
+  }
+  return sorted
+}
+
+/**
+ * Produces a canonical string fingerprint of all inputs that affect calculation totals
+ * so the calculator can tell immediately whether a cached serverQuote is stale after any edit.
+ */
+export function buildCalcRequestKey(params: {
+  activeSystemIdx: number
+  overrides: Overrides
+  systems: any[]
+  profitPct: number
+  discountPct: number
+  includeInstallation: boolean
+  extraAmount: number
+  specialDiscount: boolean
+  formulaOverrides?: Record<string, string>
+  c2cOverrides?: Overrides
+  c2cFormulaOverrides?: Record<string, string>
+}): string {
+  const normSystems = (params.systems || []).map((s, idx) => ({
+    id: String(s?.id ?? idx + 1),
+    name: String(s?.name ?? ''),
+    quantity: s?.quantity === '' ? 1 : Math.max(1, Number(s?.quantity) || 1),
+    unit: String(s?.unit || 'SET'),
+    includeInstallation: s?.includeInstallation ?? params.includeInstallation,
+    extraAmount: Number(s?.extraAmount ?? (idx === params.activeSystemIdx ? params.extraAmount : 0)),
+    overrides: stableSortRecord(idx === params.activeSystemIdx ? params.overrides : s?.overrides),
+    formulaOverrides: stableSortRecord(idx === params.activeSystemIdx ? params.formulaOverrides : s?.formulaOverrides),
+  }))
+  return JSON.stringify({
+    activeSystemIdx: params.activeSystemIdx,
+    profitPct: Number(params.profitPct) || 0,
+    discountPct: Number(params.discountPct) || 0,
+    includeInstallation: Boolean(params.includeInstallation),
+    extraAmount: Number(params.extraAmount) || 0,
+    specialDiscount: Boolean(params.specialDiscount),
+    formulaOverrides: stableSortRecord(params.formulaOverrides),
+    c2cOverrides: stableSortRecord(params.c2cOverrides),
+    c2cFormulaOverrides: stableSortRecord(params.c2cFormulaOverrides),
+    systems: normSystems,
+  })
+}
+
+export interface CompileQuotationSetsParams {
+  liveSystems: any[]
+  activeSystemIdx: number
+  activeOverrides: Overrides
+  activeFormulaOverrides: Record<string, string>
+  templateFormulaOverrides: Record<string, string>
+  activeSummary: Summary
+  activeBreakdown: any
+  wb: Workbook
+  profitPct: number
+  discountPct: number
+  includeInstallation: boolean
+  extraAmount: number
+  specialDiscount: boolean
+  isAdminOrOwner: boolean
+  bayInput?: string
+  projectInputs?: Overrides
+  serverSystems?: any[] | null
+  useServerSetRates?: boolean
+  systemBreakdowns: SystemBodiesResult[]
+  totalCombinedBodies: number
+  computeBreakdown: (
+    sum: Summary,
+    wbInst: Workbook,
+    incInst: boolean,
+    profit: number,
+    disc: number,
+    bodies?: number,
+    extra?: number,
+  ) => any
+}
+
+/**
+ * Compiles all quotation systems into `quotation_sets` for both live UI display and persistence.
+ * Ensures changing unit qty, bay, sets qty, or commercial terms never reads stale `serverQuote` set totals.
+ */
+export function buildCompiledQuotationSets(params: CompileQuotationSetsParams): any[] {
+  const {
+    liveSystems,
+    activeSystemIdx,
+    activeOverrides,
+    activeFormulaOverrides,
+    templateFormulaOverrides,
+    activeSummary,
+    activeBreakdown,
+    wb,
+    profitPct,
+    discountPct,
+    includeInstallation,
+    extraAmount,
+    specialDiscount,
+    isAdminOrOwner,
+    bayInput,
+    projectInputs,
+    serverSystems,
+    useServerSetRates = true,
+    systemBreakdowns,
+    totalCombinedBodies,
+    computeBreakdown,
+  } = params
+
+  const projectTransport = activeOverrides['Total cal!N24'] !== undefined
+    ? Number(activeOverrides['Total cal!N24'])
+    : (wb.num('Total cal', 'N24') || 0)
+  const projectAccommodation = activeOverrides['Total cal!N25'] !== undefined
+    ? Number(activeOverrides['Total cal!N25'])
+    : (wb.num('Total cal', 'N25') || 0)
+  const labourPerBody = activeOverrides['Total cal!B49'] !== undefined
+    ? Number(activeOverrides['Total cal!B49'])
+    : (wb.num('Total cal', 'B49') || 300)
+  const baseTrackDefault = Number(wb.getTemplateDefaults()['Total cal!I3'] ?? wb.raw('Total cal', 2, 8) ?? 2) || 2
+  const applyNoGst = isAdminOrOwner && Boolean(specialDiscount)
+
+  return liveSystems.map((sys, idx) => {
+    const isCurrent = idx === activeSystemIdx
+    const sysOv: Overrides = { ...(sys.overrides || {}), ...(isCurrent ? activeOverrides : {}) }
+    if (activeOverrides['Total cal!B49'] !== undefined) sysOv['Total cal!B49'] = labourPerBody
+    const sysExtra = isCurrent
+      ? extraAmount
+      : (sys.extraAmount !== undefined
+        ? Number(sys.extraAmount)
+        : (sys.overrides?.['__extra_amount'] !== undefined
+          ? Number(sys.overrides['__extra_amount'])
+          : (idx === 0 ? (projectInputs?.['__extra_amount'] !== undefined ? Number(projectInputs['__extra_amount']) : 0) : 0)))
+    const sysIncInst = sys.includeInstallation ?? includeInstallation
+    sysOv['__extra_amount'] = sysExtra
+    sysOv['__include_installation'] = sysIncInst ? 1 : 0
+    delete sysOv['Total cal!B7']
+    delete sysOv['Total cal!B11']
+    delete sysOv['Total cal!B15']
+    delete sysOv['Total cal!B19']
+
+    const sysFO = isCurrent ? activeFormulaOverrides : (sys.formulaOverrides || {})
+    const sysQty = Math.max(1, Number(sys.quantity) || 1)
+
+    const sysBodiesInfo = systemBreakdowns[idx] || calculateSystemBodies(sys, sysOv, wb, isCurrent, activeSummary?.bodies)
+    const sysBodies = sysBodiesInfo.singleSetBodies
+    const sysA3 = Number(isCurrent ? (activeOverrides['Total cal!A3'] ?? sysOv['Total cal!A3']) : sysOv['Total cal!A3'])
+    const sysD3 = Number(isCurrent ? (activeOverrides['Total cal!D3'] ?? sysOv['Total cal!D3']) : sysOv['Total cal!D3'])
+    const rawSysI3 = isCurrent ? (activeOverrides['Total cal!I3'] ?? sysOv['Total cal!I3']) : sysOv['Total cal!I3']
+    const sysTrackCount = Math.max(1, Math.round(Number(rawSysI3 ?? baseTrackDefault) || 2))
+    const sysBay = (sysA3 && sysA3 > 0)
+      ? Math.max(1, Math.round(sysA3 / 2))
+      : (isCurrent && bayInput && Number(bayInput) > 0
+        ? Number(bayInput)
+        : (sys.bay ?? detectSystemBayCount(sys, sysOv) ?? (sysD3 && sysD3 > 0 ? Math.max(1, Math.round(sysD3 / 915)) : 4)))
+
+    const { allocatedTransport: sysTransport, allocatedAccommodation: sysAccommodation } = calculateAllocatedLogistics(
+      projectTransport,
+      projectAccommodation,
+      sysBodies,
+      totalCombinedBodies,
+      true,
+    )
+
+    sysOv['Total cal!N24'] = sysTransport
+    sysOv['Total cal!N25'] = sysAccommodation
+
+    let sysSummary: Summary
+    let sysBreakdown: any = null
+
+    const srvSys = Array.isArray(serverSystems) ? serverSystems[idx] : null
+    if (isCurrent) {
+      sysSummary = activeSummary
+      sysBreakdown = activeBreakdown
+    } else if (srvSys?.summary || (!isAdminOrOwner && sys.summary && Number(sys.summary.beforeGst || sys.summary.sales || 0) > 0)) {
+      const baseSum = srvSys?.summary || sys.summary
+      const liveInst = sysIncInst ? (baseSum.rawInstallation ?? baseSum.installation ?? 0) : 0
+      const sysModelsQtySum = baseSum.models?.reduce((a: number, m: any) => a + m.qty, 0) || 1
+      const isMaskedStaff = !isAdminOrOwner && baseSum.costBase === undefined && baseSum.sales !== undefined
+      if (isMaskedStaff) {
+        sysSummary = {
+          ...baseSum,
+          transport: sysTransport,
+          accommodation: sysAccommodation,
+        }
+      } else {
+        const effCostBase = (baseSum.subtotal || 0) + liveInst + sysTransport + sysAccommodation + sysExtra * sysModelsQtySum
+        const effProfitPct = profitPct !== undefined && !isNaN(profitPct) ? profitPct : (baseSum.profitPct || 25)
+        const effDiscountPct = discountPct !== undefined && !isNaN(discountPct) ? discountPct : (baseSum.discountPct || 0)
+        const effProfitAmt = effCostBase * (effProfitPct / 100)
+        const effSubWithProfit = effCostBase + effProfitAmt
+        const effDiscountAmt = effSubWithProfit * (effDiscountPct / 100)
+        const effBeforeGst = effSubWithProfit - effDiscountAmt
+        const effGst = applyNoGst ? 0 : effBeforeGst * 0.18
+        const effSales = Math.round(effBeforeGst + effGst)
+        sysSummary = {
+          ...baseSum,
+          installation: liveInst,
+          transport: sysTransport,
+          accommodation: sysAccommodation,
+          extraAmount: sysExtra,
+          costBase: effCostBase,
+          profitPct: effProfitPct,
+          profitAmount: effProfitAmt,
+          subtotalWithProfit: effSubWithProfit,
+          discountPct: effDiscountPct,
+          discountAmount: effDiscountAmt,
+          beforeGst: effBeforeGst,
+          gst: effGst,
+          sales: effSales,
+        }
+      }
+
+      const resolveSystemDimensions = (code: string, prevDim?: string): string | undefined => {
+        const rawW = Number(sysOv['Total cal!D3'] ?? wb.num('Total cal', 'D3'))
+        const rawHt = Number(sysOv['Total cal!C3'] ?? wb.num('Total cal', 'C3'))
+        const rawCols = Number(sysOv['Total cal!B3'] ?? wb.num('Total cal', 'B3'))
+        const dCell = code === 'SFMU' ? 'Total cal!E7' : code === 'SFFU' ? 'Total cal!E11' : (code === 'DFMU-D' || code === 'DFFU-D') ? 'Total cal!E19' : code === 'DFFU' ? 'Total cal!E15' : 'Total cal!E3'
+        const defaultD = (code === 'SFMU' || code === 'SFFU') ? 475 : 900
+        const rawD = Number(sysOv[dCell] ?? sysOv['Total cal!E3'] ?? wb.num('Total cal', dCell.split('!')[1]) ?? defaultD)
+        const w = rawW >= 500 ? rawW : undefined
+        const ht = rawHt >= 500 ? rawHt : undefined
+        const d = rawD >= 200 ? rawD : defaultD
+        const cols = rawCols > 0 ? rawCols : undefined
+        if (w && ht && cols) {
+          return `${ht} (HT) X ${w} (W)X ${d} (D) MM ${cols} Compartments`
+        }
+        return prevDim
+      }
+
+      if (!isAdminOrOwner && sys.breakdown?.rows?.length) {
+        sysBreakdown = {
+          ...sys.breakdown,
+          rows: sys.breakdown.rows.map((r: any) => ({
+            ...r,
+            dimensions: resolveSystemDimensions(r.model_code, r.dimensions) || r.dimensions,
+          })),
+        }
+      } else {
+        wb.setFormulaOverrides({ ...templateFormulaOverrides, ...sysFO })
+        wb.setOverrides(sysOv)
+        try {
+          sysBreakdown = computeBreakdown(
+            sysSummary,
+            wb,
+            sysIncInst,
+            profitPct,
+            discountPct,
+            sysBodies || undefined,
+            sysExtra,
+          )
+        } finally {
+          wb.setFormulaOverrides({ ...templateFormulaOverrides, ...activeFormulaOverrides })
+          wb.setOverrides(activeOverrides)
+        }
+      }
+    } else {
+      wb.setFormulaOverrides({ ...templateFormulaOverrides, ...sysFO })
+      wb.setOverrides(sysOv)
+      try {
+        const baseSum = summarize(wb, profitPct, discountPct, sysIncInst, sysExtra, applyNoGst)
+        sysSummary = {
+          ...baseSum,
+          transport: sysTransport,
+          accommodation: sysAccommodation,
+        }
+        sysBreakdown = computeBreakdown(
+          sysSummary,
+          wb,
+          sysIncInst,
+          profitPct,
+          discountPct,
+          sysBodies || undefined,
+          sysExtra,
+        )
+      } finally {
+        wb.setFormulaOverrides({ ...templateFormulaOverrides, ...activeFormulaOverrides })
+        wb.setOverrides(activeOverrides)
+      }
+    }
+
+    const canUseSrvRate = Boolean(useServerSetRates && srvSys && srvSys.rate !== undefined)
+    const canUseSrvAmount = Boolean(canUseSrvRate && Number(srvSys?.quantity || 1) === sysQty && srvSys?.amount !== undefined)
+    const rate = Math.round(canUseSrvRate ? srvSys.rate : (sysBreakdown?.finalBeforeGst ?? sysSummary?.beforeGst ?? 0))
+    const amount = Math.round(canUseSrvAmount ? srvSys.amount : (rate * sysQty))
+    const preDiscRate = Math.round(sysBreakdown?.totalPriceWithProfit || sysSummary?.subtotalWithProfit || (rate / Math.max(0.01, 1 - (discountPct / 100))))
+    const preDiscAmount = Math.round(preDiscRate * sysQty)
+    const activeRows = sysBreakdown?.rows && sysBreakdown.rows.length > 0 ? sysBreakdown.rows : []
+
+    return {
+      id: sys.id || String(idx + 1),
+      system_title: sys.name || ('SYSTEM ' + String.fromCharCode(65 + idx)),
+      set_label: (sysQty > 1 ? `${sysQty} ${sys.unit || 'SET'}S` : `1 ${sys.unit || 'SET'}`),
+      quantity: sys.quantity || 1,
+      unit: sys.unit || 'SET',
+      rate,
+      amount,
+      pre_discount_rate: preDiscRate,
+      pre_discount_amount: preDiscAmount,
+      bay: sysBay,
+      bay_count: sysBay,
+      track_count: sysTrackCount,
+      overrides: sysOv,
+      summary: sysSummary,
+      breakdown: sysBreakdown,
+      items: activeRows.map((r: any, rIdx: number) => ({
+        id: String(rIdx + 1),
+        model_code: r.model_code,
+        model_name: r.model_name,
+        dimensions: r.dimensions,
+        unit_qty: r.qty,
+        rows_per_unit: r.rows_per_unit,
+        rate: r.unit_rate_with_profit,
+        amount: r.total_price_with_profit,
+        final_unit_rate: r.final_unit_rate,
+        final_amount: r.final_amount,
+      })),
+      includeInstallation: sysIncInst,
+      extraAmount: sysExtra,
+    }
+  })
 }

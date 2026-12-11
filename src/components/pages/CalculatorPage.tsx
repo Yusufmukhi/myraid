@@ -18,7 +18,7 @@ import {
   normalizeOrderDetails,
   OrderDetails,
 } from '../../lib/orderWorkflow'
-import { parseRevision, ValueChange } from '../../lib/revision'
+import { buildRevisionSummary, parseRevision, ValueChange } from '../../lib/revision'
 import { detectMultiSystemChanges } from '../../lib/auditDiff'
 
 import { fetchClientIp, getCachedClientIp } from '../../lib/clientInfo'
@@ -63,6 +63,8 @@ import {
   calculateC2CAnalysis,
   generateCentralizedBodyItems,
   detectSystemBayCount,
+  buildCalcRequestKey,
+  buildCompiledQuotationSets,
 } from '../../lib/calculatorCore'
 
 
@@ -1898,12 +1900,45 @@ export function CalculatorPage({
     return null
   })
 
+  const hasFullLocalWorkbook = isAdminOrOwner && wb.sheets.size > 1
+  const calcRequestKey = useMemo(
+    () =>
+      buildCalcRequestKey({
+        activeSystemIdx,
+        overrides,
+        systems,
+        profitPct,
+        discountPct,
+        includeInstallation,
+        extraAmount,
+        specialDiscount,
+        formulaOverrides,
+        c2cOverrides: systems[activeSystemIdx]?.c2c_overrides || project.summary?.c2c_overrides,
+        c2cFormulaOverrides: systems[activeSystemIdx]?.c2c_formula_overrides || project.summary?.c2c_formula_overrides,
+      }),
+    [
+      activeSystemIdx,
+      overrides,
+      systems,
+      profitPct,
+      discountPct,
+      includeInstallation,
+      extraAmount,
+      specialDiscount,
+      formulaOverrides,
+      project.summary?.c2c_overrides,
+      project.summary?.c2c_formula_overrides,
+    ],
+  )
+  const isServerQuoteCurrent = Boolean(serverQuote && serverQuote.requestKey && serverQuote.requestKey === calcRequestKey)
+
 
 
   // Authoritative totals from server calculate function, with profit margin applied on Direct Cost Base
   const summary: Summary = useMemo(() => {
     const isServerQuoteValidForActive = serverQuote && (serverQuote.active_system_idx === undefined || serverQuote.active_system_idx === activeSystemIdx)
-    const raw: Summary = (isServerQuoteValidForActive && serverQuote?.summary?.models) ? serverQuote.summary : (actualSummary || (project.summary ?? null))
+    const canUseServerSummary = Boolean(isServerQuoteValidForActive && serverQuote?.summary?.models && (!hasFullLocalWorkbook || isServerQuoteCurrent))
+    const raw: Summary = canUseServerSummary ? serverQuote.summary : (actualSummary || (project.summary ?? null))
     if (!raw) return raw
 
     const projectTrans = (overrides['Total cal!N24'] !== undefined ? Number(overrides['Total cal!N24']) : (wb.num('Total cal', 'N24') || 0))
@@ -1952,7 +1987,7 @@ export function CalculatorPage({
     const subtotalWithProfit = effectiveCostBase + profitAmount
     const discountAmount = subtotalWithProfit * (effectiveDiscountPct / 100)
     const beforeGst = subtotalWithProfit - discountAmount
-    const gst = beforeGst * 0.18
+    const gst = (isAdminOrOwner && specialDiscount) ? 0 : beforeGst * 0.18
     const sales = Math.round(beforeGst + gst)
 
     return {
@@ -1969,7 +2004,7 @@ export function CalculatorPage({
       gst,
       sales,
     }
-  }, [serverQuote, serverCalculating, actualSummary, project.summary, profitPct, discountPct, activeSystemIdx, totalCombinedBodies, activeSysQty, systems.length, overrides])
+  }, [serverQuote, isServerQuoteCurrent, hasFullLocalWorkbook, serverCalculating, actualSummary, project.summary, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount, isAdminOrOwner, activeSystemIdx, totalCombinedBodies, activeSysQty, systems.length, overrides])
 
   const c2cSummary: Summary | null = useMemo(() => {
     if (!isAdminOrOwner) return null
@@ -2057,6 +2092,7 @@ export function CalculatorPage({
         const mergedC2COv = { ...(project.summary?.c2c_overrides || {}), ...activeSysC2C }
         const mergedC2CFO = { ...(project.summary?.c2c_formula_overrides || {}), ...activeSysC2CFormulas }
 
+        const reqKeyAtStart = calcRequestKey
         const result = await api.calculateServer(session.token, {
           org_id: org.id,
           project_id: project.id,
@@ -2119,6 +2155,7 @@ export function CalculatorPage({
           setServerQuote({
             ...result,
             active_system_idx: activeSystemIdx,
+            requestKey: reqKeyAtStart,
             summary: normalizedSummary,
             computed_total: systems.length > 1 ? (result.computed_total ?? s) : s,
           })
@@ -2141,6 +2178,7 @@ export function CalculatorPage({
       clearTimeout(timer)
     }
   }, [
+    calcRequestKey,
     overrides,
     systems,
     activeSystemIdx,
@@ -2155,6 +2193,7 @@ export function CalculatorPage({
     discountPct,
     includeInstallation,
     extraAmount,
+    specialDiscount,
     org.id,
     session.token,
     project.summary?.c2c_overrides,
@@ -2166,210 +2205,52 @@ export function CalculatorPage({
   // Compile all systems into quotation_sets for PDF and saving
   const compiledSets = useMemo(() => {
     const liveSystems = getEffectiveSystems(overrides, formulaOverrides)
-    const projectTransport = (overrides['Total cal!N24'] !== undefined ? Number(overrides['Total cal!N24']) : (wb.num('Total cal', 'N24') || 0))
-    const projectAccommodation = (overrides['Total cal!N25'] !== undefined ? Number(overrides['Total cal!N25']) : (wb.num('Total cal', 'N25') || 0))
-    const labourPerBody = (overrides['Total cal!B49'] !== undefined ? Number(overrides['Total cal!B49']) : (wb.num('Total cal', 'B49') || 300))
-    const baseTrackDefault = Number(wb.getTemplateDefaults()['Total cal!I3'] ?? wb.raw('Total cal', 2, 8) ?? 2) || 2
-
-    return liveSystems.map((sys, idx) => {
-      const isCurrent = idx === activeSystemIdx
-      const sysOv: Overrides = { ...(sys.overrides || {}), ...(isCurrent ? overrides : {}) }
-      if (overrides['Total cal!B49'] !== undefined) sysOv['Total cal!B49'] = labourPerBody
-      const sysExtra = isCurrent
-        ? extraAmount
-        : (sys.extraAmount !== undefined
-          ? Number(sys.extraAmount)
-          : (sys.overrides?.['__extra_amount'] !== undefined
-            ? Number(sys.overrides['__extra_amount'])
-            : (idx === 0 ? (project.inputs?.['__extra_amount'] !== undefined ? Number(project.inputs['__extra_amount']) : 0) : 0)))
-      const sysIncInst = sys.includeInstallation ?? includeInstallation
-      sysOv['__extra_amount'] = sysExtra
-      sysOv['__include_installation'] = sysIncInst ? 1 : 0
-      delete sysOv['Total cal!B7']
-      delete sysOv['Total cal!B11']
-      delete sysOv['Total cal!B15']
-      delete sysOv['Total cal!B19']
-
-      const sysFO = isCurrent ? formulaOverrides : (sys.formulaOverrides || {})
-      const sysQty = Math.max(1, Number(sys.quantity) || 1)
-
-      const sysBodiesInfo = systemBreakdowns[idx] || calculateSystemBodies(sys, sysOv, wb, isCurrent, summary?.bodies)
-      const sysBodies = sysBodiesInfo.singleSetBodies
-      const sysA3 = Number(isCurrent ? (overrides['Total cal!A3'] ?? sysOv['Total cal!A3']) : sysOv['Total cal!A3'])
-      const sysD3 = Number(isCurrent ? (overrides['Total cal!D3'] ?? sysOv['Total cal!D3']) : sysOv['Total cal!D3'])
-      const rawSysI3 = isCurrent ? (overrides['Total cal!I3'] ?? sysOv['Total cal!I3']) : sysOv['Total cal!I3']
-      const sysTrackCount = Math.max(1, Math.round(Number(rawSysI3 ?? baseTrackDefault) || 2))
-      const sysBay = (sysA3 && sysA3 > 0)
-        ? Math.max(1, Math.round(sysA3 / 2))
-        : (isCurrent && bayInput && Number(bayInput) > 0 ? Number(bayInput) : (sys.bay ?? detectSystemBayCount(sys, sysOv) ?? (sysD3 && sysD3 > 0 ? Math.max(1, Math.round(sysD3 / 915)) : 4)))
-
-      // Proportional shared transport and accommodation per set across total combined bodies
-      const { allocatedTransport: sysTransport, allocatedAccommodation: sysAccommodation } = calculateAllocatedLogistics(
-        projectTransport,
-        projectAccommodation,
-        sysBodies,
-        totalCombinedBodies,
-        true,
-      )
-
-      sysOv['Total cal!N24'] = sysTransport
-      sysOv['Total cal!N25'] = sysAccommodation
-
-      let sysSummary: Summary
-      let sysBreakdown: UnitWiseBreakdownResult | null = null
-
-      const srvSys = Array.isArray(serverQuote?.systems) ? serverQuote.systems[idx] : null
-      if (isCurrent) {
-        sysSummary = summary
-        sysBreakdown = calcBreakdown
-      } else if (srvSys?.summary || (!isAdminOrOwner && sys.summary && Number(sys.summary.beforeGst || sys.summary.sales || 0) > 0)) {
-        // Use authoritative server-calculated (or saved) summary for non-active systems,
-        // while keeping logistics, profit %, discount %, and this system's own WB dimensions synced live.
-        const baseSum = srvSys?.summary || sys.summary
-        const liveInst = sysIncInst ? (baseSum.rawInstallation ?? baseSum.installation ?? 0) : 0
-        const sysModelsQtySum = baseSum.models?.reduce((a: number, m: any) => a + m.qty, 0) || 1
-        const isMaskedStaff = !isAdminOrOwner && baseSum.costBase === undefined && baseSum.sales !== undefined
-        if (isMaskedStaff) {
-          sysSummary = {
-            ...baseSum,
-            transport: sysTransport,
-            accommodation: sysAccommodation,
-          }
-        } else {
-          const effCostBase = (baseSum.subtotal || 0) + liveInst + sysTransport + sysAccommodation + sysExtra * sysModelsQtySum
-          const effProfitPct = profitPct !== undefined && !isNaN(profitPct) ? profitPct : (baseSum.profitPct || 25)
-          const effDiscountPct = discountPct !== undefined && !isNaN(discountPct) ? discountPct : (baseSum.discountPct || 0)
-          const effProfitAmt = effCostBase * (effProfitPct / 100)
-          const effSubWithProfit = effCostBase + effProfitAmt
-          const effDiscountAmt = effSubWithProfit * (effDiscountPct / 100)
-          const effBeforeGst = effSubWithProfit - effDiscountAmt
-          const effGst = effBeforeGst * 0.18
-          const effSales = Math.round(effBeforeGst + effGst)
-          sysSummary = {
-            ...baseSum,
-            installation: liveInst,
-            transport: sysTransport,
-            accommodation: sysAccommodation,
-            extraAmount: sysExtra,
-            costBase: effCostBase,
-            profitPct: effProfitPct,
-            profitAmount: effProfitAmt,
-            subtotalWithProfit: effSubWithProfit,
-            discountPct: effDiscountPct,
-            discountAmount: effDiscountAmt,
-            beforeGst: effBeforeGst,
-            gst: effGst,
-            sales: effSales,
-          }
-        }
-
-        const resolveSystemDimensions = (code: string, prevDim?: string): string | undefined => {
-          const rawW = Number(sysOv['Total cal!D3'] ?? wb.num('Total cal', 'D3'))
-          const rawHt = Number(sysOv['Total cal!C3'] ?? wb.num('Total cal', 'C3'))
-          const rawCols = Number(sysOv['Total cal!B3'] ?? wb.num('Total cal', 'B3'))
-          const dCell = code === 'SFMU' ? 'Total cal!E7' : code === 'SFFU' ? 'Total cal!E11' : (code === 'DFMU-D' || code === 'DFFU-D') ? 'Total cal!E19' : code === 'DFFU' ? 'Total cal!E15' : 'Total cal!E3'
-          const defaultD = (code === 'SFMU' || code === 'SFFU') ? 475 : 900
-          const rawD = Number(sysOv[dCell] ?? sysOv['Total cal!E3'] ?? wb.num('Total cal', dCell.split('!')[1]) ?? defaultD)
-          const w = rawW >= 500 ? rawW : undefined
-          const ht = rawHt >= 500 ? rawHt : undefined
-          const d = rawD >= 200 ? rawD : defaultD
-          const cols = rawCols > 0 ? rawCols : undefined
-          if (w && ht && cols) {
-            return `${ht} (HT) X ${w} (W)X ${d} (D) MM ${cols} Compartments`
-          }
-          return prevDim
-        }
-
-        if (!isAdminOrOwner && sys.breakdown?.rows?.length) {
-          sysBreakdown = {
-            ...sys.breakdown,
-            rows: sys.breakdown.rows.map((r: any) => ({
-              ...r,
-              dimensions: resolveSystemDimensions(r.model_code, r.dimensions) || r.dimensions,
-            })),
-          }
-        } else {
-          wb.setFormulaOverrides({ ...templateFormulaOverrides, ...sysFO })
-          wb.setOverrides(sysOv)
-          try {
-            sysBreakdown = computeUnitWiseBreakdown(
-              sysSummary,
-              wb,
-              sysIncInst,
-              profitPct,
-              discountPct,
-              sysBodies || undefined,
-              sysExtra,
-            )
-          } finally {
-            wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
-            wb.setOverrides(overrides)
-          }
-        }
-      } else {
-        wb.setFormulaOverrides({ ...templateFormulaOverrides, ...sysFO })
-        wb.setOverrides(sysOv)
-        try {
-          const baseSum = summarize(wb, profitPct, discountPct, sysIncInst, sysExtra, specialDiscount)
-          sysSummary = {
-            ...baseSum,
-            transport: sysTransport,
-            accommodation: sysAccommodation,
-          }
-          sysBreakdown = computeUnitWiseBreakdown(
-            sysSummary,
-            wb,
-            sysIncInst,
-            profitPct,
-            discountPct,
-            sysBodies || undefined,
-            sysExtra,
-          )
-        } finally {
-          wb.setFormulaOverrides({ ...templateFormulaOverrides, ...formulaOverrides })
-          wb.setOverrides(overrides)
-        }
-      }
-
-      const rate = Math.round(srvSys?.rate ?? sysBreakdown?.finalBeforeGst ?? sysSummary?.beforeGst ?? 0)
-      const amount = Math.round(srvSys?.amount ?? (rate * sysQty))
-      const preDiscRate = Math.round(sysBreakdown?.totalPriceWithProfit || sysSummary?.subtotalWithProfit || (rate / Math.max(0.01, 1 - (discountPct / 100))))
-      const preDiscAmount = Math.round(preDiscRate * sysQty)
-      const activeRows = sysBreakdown?.rows && sysBreakdown.rows.length > 0 ? sysBreakdown.rows : []
-
-      return {
-        id: sys.id || String(idx + 1),
-        system_title: sys.name || ('SYSTEM ' + String.fromCharCode(65 + idx)),
-        set_label: (sysQty > 1 ? `${sysQty} ${sys.unit || 'SET'}S` : `1 ${sys.unit || 'SET'}`),
-        quantity: sys.quantity || 1,
-        unit: sys.unit || 'SET',
-        rate,
-        amount,
-        pre_discount_rate: preDiscRate,
-        pre_discount_amount: preDiscAmount,
-        bay: sysBay,
-        bay_count: sysBay,
-        track_count: sysTrackCount,
-        overrides: sysOv,
-        summary: sysSummary,
-        breakdown: sysBreakdown,
-        items: activeRows.map((r: any, rIdx: number) => ({
-          id: String(rIdx + 1),
-          model_code: r.model_code,
-          model_name: r.model_name,
-          dimensions: r.dimensions,
-          unit_qty: r.qty,
-          rows_per_unit: r.rows_per_unit,
-          rate: r.unit_rate_with_profit,
-          amount: r.total_price_with_profit,
-          final_unit_rate: r.final_unit_rate,
-          final_amount: r.final_amount,
-        })),
-        includeInstallation: sysIncInst,
-        extraAmount: sysExtra,
-      }
+    return buildCompiledQuotationSets({
+      liveSystems,
+      activeSystemIdx,
+      activeOverrides: overrides,
+      activeFormulaOverrides: formulaOverrides,
+      templateFormulaOverrides,
+      activeSummary: summary,
+      activeBreakdown: calcBreakdown,
+      wb,
+      profitPct,
+      discountPct,
+      includeInstallation,
+      extraAmount,
+      specialDiscount,
+      isAdminOrOwner,
+      bayInput,
+      projectInputs: project.inputs,
+      serverSystems: (isServerQuoteCurrent || !hasFullLocalWorkbook) ? serverQuote?.systems : null,
+      useServerSetRates: isServerQuoteCurrent,
+      systemBreakdowns,
+      totalCombinedBodies,
+      computeBreakdown: computeUnitWiseBreakdown,
     })
-  }, [systems, activeSystemIdx, summary, calcBreakdown, overrides, formulaOverrides, profitPct, discountPct, includeInstallation, extraAmount, totalCombinedBodies, wb, serverQuote])
+  }, [
+    systems,
+    activeSystemIdx,
+    summary,
+    calcBreakdown,
+    overrides,
+    formulaOverrides,
+    templateFormulaOverrides,
+    profitPct,
+    discountPct,
+    includeInstallation,
+    extraAmount,
+    specialDiscount,
+    isAdminOrOwner,
+    bayInput,
+    project.inputs,
+    serverQuote,
+    isServerQuoteCurrent,
+    hasFullLocalWorkbook,
+    systemBreakdowns,
+    totalCombinedBodies,
+    wb,
+  ])
 
 
 
@@ -2574,6 +2455,7 @@ export function CalculatorPage({
       let serverCleanedOverrides = cleaned
       let serverSystems: any[] = []
       let serverTotalBodies = totalCombinedBodies
+      let freshServerResult: any = null
 
       try {
         const serverResult = await api.serverCalculate(session.token, {
@@ -2643,6 +2525,7 @@ export function CalculatorPage({
           serverCleanedOverrides = serverResult.cleaned_overrides ?? cleaned
           serverSystems = serverResult.systems || []
           serverTotalBodies = serverResult.total_combined_bodies || totalCombinedBodies
+          freshServerResult = serverResult
         } else if (!isAdminOrOwner) {
           toast('Server calculation unavailable — quotation was not saved to protect pricing.', 'err')
           return false
@@ -2758,21 +2641,72 @@ export function CalculatorPage({
 
       setSystems(effectiveSystems)
 
+      const freshSaveBreakdowns = effectiveSystems.map((s, idx) =>
+        calculateSystemBodies(s, idx === activeSystemIdx ? serverCleanedOverrides : (s.overrides || {}), wb, idx === activeSystemIdx, serverSummary?.bodies),
+      )
+      const freshSaveTotalBodies = Math.max(
+        1,
+        serverTotalBodies || freshSaveBreakdowns.reduce((acc, b) => acc + b.totalBodies, 0),
+      )
+      const freshActiveBreakdown = computeUnitWiseBreakdown(
+        serverSummary,
+        activeWb,
+        includeInstallation,
+        profitPct,
+        discountPct,
+        serverSummary?.bodies || undefined,
+        extraAmount,
+      )
+      const freshCompiledSets = buildCompiledQuotationSets({
+        liveSystems: effectiveSystems,
+        activeSystemIdx,
+        activeOverrides: serverCleanedOverrides,
+        activeFormulaOverrides: formulaOverrides,
+        templateFormulaOverrides,
+        activeSummary: serverSummary,
+        activeBreakdown: freshActiveBreakdown,
+        wb,
+        profitPct,
+        discountPct,
+        includeInstallation,
+        extraAmount,
+        specialDiscount,
+        isAdminOrOwner,
+        bayInput,
+        projectInputs: project.inputs,
+        serverSystems: serverSystems.length > 0 ? serverSystems : (!hasFullLocalWorkbook ? serverQuote?.systems : null),
+        useServerSetRates: serverSystems.length > 0,
+        systemBreakdowns: freshSaveBreakdowns,
+        totalCombinedBodies: quotationMode === 'unit_wise' ? ((serverSummary.bodies || 36) * activeSysQty) : freshSaveTotalBodies,
+        computeBreakdown: computeUnitWiseBreakdown,
+      })
 
+      if (freshServerResult) {
+        setServerQuote({
+          ...freshServerResult,
+          active_system_idx: activeSystemIdx,
+          requestKey: calcRequestKey,
+          summary: serverSummary,
+          systems: serverSystems,
+          computed_total: effectiveSystems.length > 1 ? (freshServerResult.computed_total ?? serverTotal) : serverSummary.sales,
+          total_combined_bodies: freshSaveTotalBodies,
+        })
+        setServerSynced(true)
+      }
 
       // ── Step 4: Build final summary with server-calculated values ──
 
       const primaryInputs = effectiveSystems[0]?.overrides || serverCleanedOverrides
-      const primaryBay = compiledSets[0]?.bay || (bayInput ? Number(bayInput) : 4)
+      const primaryBay = freshCompiledSets[0]?.bay || (bayInput ? Number(bayInput) : 4)
       let cleanedBodyItems = project.summary?.body_items
       if (cleanedBodyItems && Array.isArray(cleanedBodyItems)) {
-        if (!areBodyItemsValidForSets(cleanedBodyItems, compiledSets, primaryInputs, wb, serverSummary)) {
+        if (!areBodyItemsValidForSets(cleanedBodyItems, freshCompiledSets, primaryInputs, wb, serverSummary)) {
           cleanedBodyItems = undefined
         }
       }
 
-      const allSystemBays = compiledSets.length > 0
-        ? compiledSets.map((s: any, idx: number) => getSetBayCount(s, idx, primaryInputs, wb, serverSummary))
+      const allSystemBays = freshCompiledSets.length > 0
+        ? freshCompiledSets.map((s: any, idx: number) => getSetBayCount(s, idx, primaryInputs, wb, serverSummary))
         : [primaryBay]
       const expectedBayPart = formatSubjectBayPart(allSystemBays)
 
@@ -2858,7 +2792,7 @@ export function CalculatorPage({
 
         systems: effectiveSystems,
 
-        quotation_sets: compiledSets,
+        quotation_sets: freshCompiledSets,
 
         quotation_mode: quotationMode,
 
@@ -2893,7 +2827,7 @@ export function CalculatorPage({
 
         calculated_on_server: true,
 
-        ...(cleanedBodyItems ? { body_items: cleanedBodyItems } : { body_items: generateDefaultBodyItems(serverSummary, wb, primaryInputs, compiledSets) }),
+        ...(cleanedBodyItems ? { body_items: cleanedBodyItems } : { body_items: generateDefaultBodyItems(serverSummary, wb, primaryInputs, freshCompiledSets) }),
         ...(cleanedClientInfo ? { client_info: cleanedClientInfo } : {}),
 
       }
@@ -7959,7 +7893,7 @@ export function CalculatorPage({
                   setShowReviseModal(false)
                   const liveCleanedOverrides = cleanOverrides(wb, overrides)
                   const liveSystems = getEffectiveSystems(overrides, formulaOverrides)
-                  const liveSummary = {
+                  const liveSummary = buildRevisionSummary({
                     ...project.summary,
                     ...summary,
                     systems: liveSystems,
@@ -7969,11 +7903,11 @@ export function CalculatorPage({
                     include_installation: includeInstallation,
                     profit_pct: profitPct,
                     discount_pct: discountPct,
-                  }
+                  }, revTarget)
                   const livePayload = {
                     inputs: liveCleanedOverrides,
                     formula_overrides: formulaOverrides,
-                    total: summary.sales,
+                    total: allSystemsTotals.sales || (summary.sales * Math.max(1, activeSysQty)),
                     summary: liveSummary,
                   }
                   if (dirty) {
@@ -8061,7 +7995,7 @@ export function CalculatorPage({
                   setShowCopyModal(false)
                   const liveCleanedOverrides = cleanOverrides(wb, overrides)
                   const liveSystems = getEffectiveSystems(overrides, formulaOverrides)
-                  const liveSummary = {
+                  const liveSummary = buildRevisionSummary({
                     ...project.summary,
                     ...summary,
                     systems: liveSystems,
@@ -8071,11 +8005,11 @@ export function CalculatorPage({
                     include_installation: includeInstallation,
                     profit_pct: profitPct,
                     discount_pct: discountPct,
-                  }
+                  }, copyTarget)
                   const livePayload = {
                     inputs: liveCleanedOverrides,
                     formula_overrides: formulaOverrides,
-                    total: summary.sales,
+                    total: allSystemsTotals.sales || (summary.sales * Math.max(1, activeSysQty)),
                     summary: liveSummary,
                   }
                   if (dirty) {
