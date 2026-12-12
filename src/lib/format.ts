@@ -138,3 +138,14 @@ export function resolveQuotationAmounts(p: {
     gstAmount: Math.max(0, withGst - beforeGst),
   }
 }
+
+/**
+ * Normalizes legacy "Apollo" organisation names to "Myriad Storage Systems" in the UI.
+ */
+export function formatOrgDisplayName(name?: string | null): string {
+  const clean = (name || '').trim()
+  if (!clean || /^apollo(\s+storage\s+systems?)?$/i.test(clean)) {
+    return 'Myriad Storage Systems'
+  }
+  return clean
+}

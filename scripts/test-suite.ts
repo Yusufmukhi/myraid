@@ -6786,6 +6786,48 @@ async function runAllTests() {
     logResult(101, 'Client-to-Staff Quotation Accessibility (DB, Edge & ClientsPage QTN Drawer)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 102: Edge Function Projects Column Fix, Fast Set-Based Staff SQL & Myriad Org Name
+  // -------------------------------------------------------------------------
+  try {
+    const failures102: string[] = []
+    const edgeSrc102 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    const schemaSrc102 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchShare102 = fs.readFileSync('supabase/patch_client_shared_quotations.sql', 'utf8')
+    const patchSlim102 = fs.readFileSync('supabase/patch_lightweight_project_list.sql', 'utf8')
+    const formatSrc102 = fs.readFileSync('src/lib/format.ts', 'utf8')
+    const wsSrc102 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const dashSrc102 = fs.readFileSync('src/components/pages/Dashboard.tsx', 'utf8')
+
+    if (edgeSrc102.includes("id, org_id, created_by, client_id,") || !edgeSrc102.includes('error: projErr')) {
+      failures102.push('Edge calculate still selects non-existent projects.client_id column or ignores projErr')
+    }
+    for (const sqlDoc of [schemaSrc102, patchShare102, patchSlim102]) {
+      if (!sqlDoc.includes('v_shared_client_ids') || !sqlDoc.includes('= any(v_shared_client_ids)')) {
+        failures102.push('SQL project_list/dashboard_stats/activity_list missing fast set-based v_shared_client_ids')
+      }
+    }
+    if (!patchShare102.includes("set name = 'Myriad Storage Systems'")) {
+      failures102.push('patch_client_shared_quotations.sql missing Myriad Storage Systems org rename')
+    }
+    if (
+      !formatSrc102.includes('export function formatOrgDisplayName') ||
+      !wsSrc102.includes('formatOrgDisplayName(org.name)') ||
+      !dashSrc102.includes('formatOrgDisplayName(org.name)')
+    ) {
+      failures102.push('Missing formatOrgDisplayName normalization across Dashboard/Workspace')
+    }
+
+    if (failures102.length === 0) {
+      logResult(102, 'Edge Function Projects Column Fix, Fast Set-Based Staff SQL & Myriad Org Name', 'PASSED',
+        'Verified Edge calculate removed nonexistent projects.client_id column, fast set-based v_shared_client_ids across project_list/dashboard_stats/activity_list, and Myriad Storage Systems normalization.')
+    } else {
+      logResult(102, 'Edge Function Projects Column Fix, Fast Set-Based Staff SQL & Myriad Org Name', 'FAILED', failures102.join(' | '))
+    }
+  } catch (e) {
+    logResult(102, 'Edge Function Projects Column Fix, Fast Set-Based Staff SQL & Myriad Org Name', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

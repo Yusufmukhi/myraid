@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, DashboardStats, Org, Project, Session } from '../../lib/api'
-import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
+import { inr, resolveQuotationAmounts, timeAgo, formatOrgDisplayName } from '../../lib/format'
 import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import { parseRevision } from '../../lib/revision'
 import { getRecentProjectsForUser, getUserRecentProjectIds } from '../../lib/userRecent'
@@ -286,7 +286,7 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
       <div className="card minimal-toolbar-card">
         <div className="minimal-toolbar-row" style={{ justifyContent: 'space-between' }}>
           <div className="row gap" style={{ flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-            <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0, color: '#0f172a' }}>{org.name}</h2>
+            <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0, color: '#0f172a' }}>{formatOrgDisplayName(org.name)}</h2>
             {isAdminOrOwner && (
               <>
                 <span

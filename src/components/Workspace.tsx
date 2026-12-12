@@ -16,7 +16,7 @@ import data from '../lib/clientWorkbook.json'
 import c2cData from '../lib/clientWorkbook_c2c.json'
 import { api, invalidateProjectListCache, Member, Org, Project, Session, Template } from '../lib/api'
 import { DEFAULT_NAMED_CONSTANTS, Overrides, SheetData, Workbook } from '../lib/engine'
-import { inr, timeAgo } from '../lib/format'
+import { inr, timeAgo, formatOrgDisplayName } from '../lib/format'
 import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
 import { buildOfficialQtnNo, buildRevisionSummary, formatInitialProjectName, formatPdfDate, getFiscalYear, parseRevision } from '../lib/revision'
 import { detectMultiSystemChanges } from '../lib/auditDiff'
@@ -1663,7 +1663,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             }}
           >
             {Icon.building}
-            <span className="org-name">{org.name}</span>
+            <span className="org-name">{formatOrgDisplayName(org.name)}</span>
             <span className="org-role-tag">{org.role === 'floor_operator' ? 'MEMBER' : org.role}</span>
             {Icon.chevron}
           </button>
