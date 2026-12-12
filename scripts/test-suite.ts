@@ -19,6 +19,7 @@ import {
   detectSystemBayCount,
 } from '../src/lib/calculatorCore'
 import { buildRevisionSummary } from '../src/lib/revision'
+import { isProjectSharedWithUser } from '../src/lib/clientDirectory'
 import { computeUnitWiseBreakdown, generateDefaultBodyItems } from '../src/components/quotation/OfficialQuotationDocument'
 
 interface TestResult {
@@ -6727,6 +6728,62 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(100, 'Parallel Refresh Boot Wave & Non-Blocking Dashboard Paint', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 101: Client-to-Staff Quotation Accessibility (DB, Edge & ClientsPage QTN Drawer)
+  // -------------------------------------------------------------------------
+  try {
+    const failures101: string[] = []
+    const sampleClients = [
+      { id: 'c_acme', name: 'ACME Logistics', address: 'Mumbai', shared_with: ['rahul'] },
+      { id: 'c_beta', name: 'Beta Storage', address: 'Pune', shared_with: ['all'] },
+      { id: 'c_priv', name: 'Private Co', address: 'Delhi', shared_with: [] },
+    ]
+    if (
+      !isProjectSharedWithUser({ summary: { client_id: 'c_acme' } }, sampleClients, 'rahul', 'u1') ||
+      !isProjectSharedWithUser({ summary: { client_info: { buyer_name: 'ACME Logistics' } } }, sampleClients, 'rahul', 'u1') ||
+      !isProjectSharedWithUser({ summary: { client_id: 'c_beta' } }, sampleClients, 'anyone', 'u2') ||
+      isProjectSharedWithUser({ summary: { client_id: 'c_priv' } }, sampleClients, 'rahul', 'u1') ||
+      isProjectSharedWithUser({ summary: { client_id: 'c_acme' } }, sampleClients, 'other_staff', 'u3')
+    ) {
+      failures101.push('isProjectSharedWithUser failed client-level inheritance matching by client_id / buyer_name / all')
+    }
+
+    const clientsPageSrc = fs.readFileSync('src/components/pages/ClientsPage.tsx', 'utf8')
+    const clientDirSrc = fs.readFileSync('src/lib/clientDirectory.ts', 'utf8')
+    const wsSrc101 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const edgeSrc101 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    const schemaSrc101 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchShareSql = fs.readFileSync('supabase/patch_client_shared_quotations.sql', 'utf8')
+
+    if (!clientsPageSrc.includes('quotesByClient') || !clientsPageSrc.includes('viewQuotesClient') || !clientsPageSrc.includes('onOpenProject?.(q.id)')) {
+      failures101.push('ClientsPage missing accessible quotesByClient list or View QTN modal')
+    }
+    if (!clientDirSrc.includes('invalidateProjectListCache(orgId)') || !wsSrc101.includes('onClientsChanged')) {
+      failures101.push('Client save missing projectList cache invalidation / Workspace sync')
+    }
+    if (!edgeSrc101.includes('Check client-level shared_with') || !edgeSrc101.includes('matchesShareList(linkedClient.shared_with)')) {
+      failures101.push('Edge calculate missing client-level shared_with fallback guard')
+    }
+    for (const sqlDoc of [schemaSrc101, patchShareSql]) {
+      if (
+        !sqlDoc.includes('_project_client_shared_with') ||
+        !sqlDoc.includes('_with_effective_shared_with') ||
+        !sqlDoc.includes('_is_project_shared_with_via_client')
+      ) {
+        failures101.push('SQL missing _project_client_shared_with / _with_effective_shared_with / _is_project_shared_with_via_client')
+      }
+    }
+
+    if (failures101.length === 0) {
+      logResult(101, 'Client-to-Staff Quotation Accessibility (DB, Edge & ClientsPage QTN Drawer)', 'PASSED',
+        'Verified isProjectSharedWithUser matching by client_id & buyer_name, ClientsPage QTN badge + View QTN modal for Staff/Owner, projectList cache invalidation on client save, Edge calculate client shared_with guard, and Postgres _is_project_shared_with_via_client + _with_effective_shared_with.')
+    } else {
+      logResult(101, 'Client-to-Staff Quotation Accessibility (DB, Edge & ClientsPage QTN Drawer)', 'FAILED', failures101.join(' | '))
+    }
+  } catch (e) {
+    logResult(101, 'Client-to-Staff Quotation Accessibility (DB, Edge & ClientsPage QTN Drawer)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

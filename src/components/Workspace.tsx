@@ -14,7 +14,7 @@ function validateMixedPassword(pwd: string): { valid: boolean; error?: string } 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import data from '../lib/clientWorkbook.json'
 import c2cData from '../lib/clientWorkbook_c2c.json'
-import { api, Member, Org, Project, Session, Template } from '../lib/api'
+import { api, invalidateProjectListCache, Member, Org, Project, Session, Template } from '../lib/api'
 import { DEFAULT_NAMED_CONSTANTS, Overrides, SheetData, Workbook } from '../lib/engine'
 import { inr, timeAgo } from '../lib/format'
 import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
@@ -1797,6 +1797,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             <ClientsPage
               session={session}
               org={org}
+              initialProjects={projects}
+              onOpenProject={handleOpenProject}
+              onClientsChanged={() => {
+                invalidateProjectListCache(org.id)
+                loadProjects()
+              }}
               onCreateQuotationWithClient={(client) => {
                 setSelectedClientForNewProj(client.id)
                 setSelectedClientObjForNewProj(client)

@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Member, Org, Session, api } from '../../lib/api'
+import { Member, Org, Project, Session, api } from '../../lib/api'
+import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
+import { getOrderStageColors, getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import {
   countUniqueSharedStaff,
   deleteClientFromDirectory,
   fetchClientsFromSupabase,
   getSavedClients,
   getVisibleClientsForUser,
+  isProjectSharedWithUser,
   saveClientToDirectory,
   saveClientToDirectoryAsync,
   SavedClient,
@@ -17,6 +20,9 @@ import { Icon, useCopy, useUI } from '../ui'
 interface Props {
   session: Session
   org: Org
+  initialProjects?: Project[]
+  onOpenProject?: (projectId: string) => void
+  onClientsChanged?: () => void
   onCreateQuotationWithClient?: (client: SavedClient) => void
   onNavigate?: (tab: string) => void
 }
@@ -46,7 +52,7 @@ function getInitials(name: string): string {
   return (words[0][0] + words[1][0]).toUpperCase()
 }
 
-export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavigate }: Props) {
+export function ClientsPage({ session, org, initialProjects, onOpenProject, onClientsChanged, onCreateQuotationWithClient, onNavigate }: Props) {
   const { toast, confirm } = useUI()
   const copy = useCopy()
 
@@ -57,6 +63,8 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     session.username === 'admin'
 
   const [clients, setClients] = useState<SavedClient[]>(() => getSavedClients(org.id))
+  const [projects, setProjects] = useState<Project[]>(() => initialProjects || [])
+  const [viewQuotesClient, setViewQuotesClient] = useState<SavedClient | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [techFilter, setTechFilter] = useState<'all' | 'tech_yes' | 'tech_no' | 'shared'>('all')
   const [currentPage, setCurrentPage] = useState(1)
@@ -64,6 +72,22 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
   const [isCreatingNew, setIsCreatingNew] = useState(false)
   const [orgStaffMembers, setOrgStaffMembers] = useState<Member[]>([])
   const [customShareStaffInput, setCustomShareStaffInput] = useState('')
+
+  useEffect(() => {
+    if (initialProjects && initialProjects.length > 0) {
+      setProjects(initialProjects)
+    }
+  }, [initialProjects])
+
+  useEffect(() => {
+    if (session.token && org.id && (!initialProjects || initialProjects.length === 0)) {
+      api.projectList(session.token, org.id, true)
+        .then((rows) => {
+          if (Array.isArray(rows)) setProjects(rows)
+        })
+        .catch(() => {})
+    }
+  }, [session.token, org.id])
 
   useEffect(() => {
     if (org.role !== 'viewer' && session.token && org.id) {
@@ -183,6 +207,35 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
     () => userVisibleClients.filter((c) => c.include_full_proposal === true).length,
     [userVisibleClients],
   )
+
+  const quotesByClient = useMemo(() => {
+    const map = new Map<string, Project[]>()
+    const idToClient = new Map<string, SavedClient>()
+    const nameToClient = new Map<string, SavedClient>()
+    for (const c of userVisibleClients) {
+      idToClient.set(c.id, c)
+      const norm = (c.name || '').trim().toLowerCase()
+      if (norm && !nameToClient.has(norm)) nameToClient.set(norm, c)
+    }
+    for (const p of projects || []) {
+      const isMine =
+        (session.username && p.created_by === session.username) ||
+        (session.user_id && p.created_by === session.user_id)
+      const isShared = isProjectSharedWithUser(p, userVisibleClients, session.username, session.user_id)
+      if (!isOwnerOrAdmin) {
+        if (!isMine && !isShared) continue
+        if (isShared && !isMine && String(p.status || '').toLowerCase() === 'approved') continue
+      }
+      const cId = String(p.summary?.client_id || p.summary?.client_info?.client_id || '').trim()
+      const buyerName = String(p.summary?.client_info?.buyer_name || '').trim().toLowerCase()
+      const matched = (cId ? idToClient.get(cId) : undefined) || (buyerName ? nameToClient.get(buyerName) : undefined)
+      if (!matched) continue
+      const arr = map.get(matched.id) || []
+      arr.push(p)
+      map.set(matched.id, arr)
+    }
+    return map
+  }, [projects, userVisibleClients, isOwnerOrAdmin, session.username, session.user_id])
 
   const handleOpenClient = (client: SavedClient) => {
     setIsCreatingNew(false)
@@ -369,6 +422,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
         const saved = await saveClientToDirectoryAsync(payload, org.id, session.username, org.role)
         toast(`Client "${saved.name}" created!`)
         handleCloseModal()
+        onClientsChanged?.()
       } else if (editingClient) {
         const saved = await saveClientToDirectoryAsync(
           {
@@ -381,6 +435,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
         )
         toast(`Client "${saved.name}" updated!`)
         handleCloseModal()
+        onClientsChanged?.()
       }
     } catch (err: any) {
       if (/Client already exists/i.test(err?.message || '')) {
@@ -648,6 +703,7 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
               ).length
               const customRowsCount = (client.extra_fields || []).length
               const techEnabled = client.include_full_proposal === true
+              const clientQuotes = quotesByClient.get(client.id) || []
 
               return (
                 <div
@@ -906,26 +962,49 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
                       )}
                     </div>
 
-                    {onCreateQuotationWithClient && (
-                      <button
-                        type="button"
-                        className="btn ghost xs"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onCreateQuotationWithClient(client)
-                        }}
-                        style={{
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          color: '#0f172a',
-                          border: '1px solid #cbd5e1',
-                          padding: '2px 8px',
-                        }}
-                        title={`Create new quotation for ${client.name}`}
-                      >
-                        + Quote
-                      </button>
-                    )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                      {onOpenProject && clientQuotes.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setViewQuotesClient(client)
+                          }}
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            color: '#1d4ed8',
+                            background: '#eff6ff',
+                            border: '1px solid #bfdbfe',
+                            padding: '2px 8px',
+                          }}
+                          title={`View ${clientQuotes.length} accessible quotation(s) for ${client.name}`}
+                        >
+                          {clientQuotes.length} QTN
+                        </button>
+                      )}
+                      {onCreateQuotationWithClient && (
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onCreateQuotationWithClient(client)
+                          }}
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            color: '#0f172a',
+                            border: '1px solid #cbd5e1',
+                            padding: '2px 8px',
+                          }}
+                          title={`Create new quotation for ${client.name}`}
+                        >
+                          + Quote
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               )
@@ -1676,6 +1755,20 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
               </div>
 
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                {!isCreatingNew && editingClient && onOpenProject && (quotesByClient.get(editingClient.id)?.length || 0) > 0 && (
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => {
+                      const target = editingClient
+                      handleCloseModal()
+                      setViewQuotesClient(target)
+                    }}
+                    style={{ border: '1px solid #cbd5e1', color: '#1d4ed8', fontWeight: 600 }}
+                  >
+                    View QTN ({quotesByClient.get(editingClient.id)?.length || 0})
+                  </button>
+                )}
                 {!isCreatingNew && editingClient && onCreateQuotationWithClient && (
                   <button
                     type="button"
@@ -1709,6 +1802,107 @@ export function ClientsPage({ session, org, onCreateQuotationWithClient, onNavig
                   {isCreatingNew ? 'Save Client' : 'Save Changes'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Client Quotations List Modal */}
+      {viewQuotesClient && (
+        <div className="overlay" onMouseDown={() => setViewQuotesClient(null)}>
+          <div
+            className="dialog"
+            role="dialog"
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ maxWidth: '640px', width: '94vw', maxHeight: '82vh', display: 'flex', flexDirection: 'column', gap: '12px' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #e2e8f0', paddingBottom: '10px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
+                  Quotations — {viewQuotesClient.name}
+                </h3>
+                <span className="tiny muted">Click any quotation to open in Calculator</span>
+              </div>
+              <button
+                type="button"
+                className="btn ghost xs"
+                onClick={() => setViewQuotesClient(null)}
+                aria-label="Close quotations modal"
+              >
+                {Icon.close}
+              </button>
+            </div>
+
+            <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '55vh' }}>
+              {(quotesByClient.get(viewQuotesClient.id) || []).map((q) => {
+                const { withGst } = resolveQuotationAmounts(q)
+                const isWon = !q.is_archived && isWonOrderStatus(q.status)
+                const isLoss = q.is_archived || q.status === 'loss' || q.status === 'archived' || q.status === 'lost'
+                const label = isWon ? getOrderStageLabel(q.status) : isLoss ? 'Loss' : q.status === 'negotiating' ? 'Negotiating' : 'Quoted'
+                const sc = isWon ? getOrderStageColors(q.status) : null
+                const qtnNo = q.summary?.client_info?.qtn_no || ''
+                return (
+                  <div
+                    key={q.id}
+                    onClick={() => {
+                      setViewQuotesClient(null)
+                      onOpenProject?.(q.id)
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '12px',
+                      padding: '10px 12px',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '8px',
+                      background: '#ffffff',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: '13px', color: '#0f172a' }}>{q.name}</strong>
+                        <span
+                          className="chip sm"
+                          style={sc ? { background: sc.bg, color: sc.color, border: `1px solid ${sc.border}`, fontSize: '10px' } : { fontSize: '10px' }}
+                        >
+                          {label}
+                        </span>
+                      </div>
+                      <div className="tiny muted" style={{ marginTop: '2px' }}>
+                        {qtnNo ? `${qtnNo} · ` : ''}
+                        by @{q.created_by || 'staff'} · {timeAgo(q.updated_at)}
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                      <strong style={{ fontSize: '13px', color: '#0f172a' }}>
+                        {withGst > 0 ? inr(withGst) : '—'}
+                      </strong>
+                      <div className="tiny" style={{ color: '#2563eb', fontWeight: 600 }}>Open →</div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid #e2e8f0', paddingTop: '10px' }}>
+              {onCreateQuotationWithClient && (
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => {
+                    const target = viewQuotesClient
+                    setViewQuotesClient(null)
+                    onCreateQuotationWithClient(target)
+                  }}
+                >
+                  + New Quote
+                </button>
+              )}
+              <button type="button" className="btn primary sm" onClick={() => setViewQuotesClient(null)}>
+                Close
+              </button>
             </div>
           </div>
         </div>

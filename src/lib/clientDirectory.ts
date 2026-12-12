@@ -4,7 +4,7 @@
  * Fully synchronized with Supabase database cloud.
  */
 
-import { api, tokenStore } from './api'
+import { api, invalidateProjectListCache, tokenStore } from './api'
 
 export interface ClientContactPerson {
   id: string
@@ -371,6 +371,7 @@ export async function saveClientToDirectoryAsync(
       if (serverRes && typeof serverRes === 'object' && serverRes.id) {
         clientDataToSave.id = serverRes.id
       }
+      invalidateProjectListCache(orgId)
     } catch (err: any) {
       if (/Client already exists/i.test(err?.message || '')) {
         throw new Error('Client already exists')
@@ -584,6 +585,30 @@ export function isQuotationSharedWithUser(
       (Boolean(idLower) && clean === idLower)
     )
   })
+}
+
+/**
+ * Checks whether a project is shared with the caller directly (summary.shared_with)
+ * OR via the client it belongs to (clients.shared_with matched by client_id or buyer_name).
+ */
+export function isProjectSharedWithUser(
+  project: { summary?: any; shared_with?: string[] } | null | undefined,
+  savedClients: SavedClient[] | undefined | null,
+  username?: string | null,
+  userId?: string | null,
+): boolean {
+  if (!project) return false
+  const quoteShared = (project.summary?.shared_with || project.shared_with) as string[] | undefined
+  if (isQuotationSharedWithUser(quoteShared, username, userId)) return true
+  if (!Array.isArray(savedClients) || savedClients.length === 0) return false
+
+  const cId = String(project.summary?.client_id || project.summary?.client_info?.client_id || '').trim()
+  const buyerName = String(project.summary?.client_info?.buyer_name || '').trim().toLowerCase()
+  const linked =
+    (cId ? savedClients.find((c) => c.id === cId) : undefined) ||
+    (buyerName ? savedClients.find((c) => (c.name || '').trim().toLowerCase() === buyerName) : undefined)
+
+  return Boolean(linked && isQuotationSharedWithUser(linked.shared_with, username, userId))
 }
 
 /**
