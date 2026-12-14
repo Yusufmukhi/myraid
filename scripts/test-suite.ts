@@ -6866,6 +6866,57 @@ async function runAllTests() {
     logResult(103, 'Fast Staff Calculator Load, Clean kind_att Reopen & Top/Bottom Red Specs Order', 'FAILED', (e as Error).message)
   }
 
+  // Test 104: Client Modal No Backdrop Close & Description of Goods Preserved on Tab Switch
+  try {
+    const failures104: string[] = []
+    const clientsSrc104 = fs.readFileSync('src/components/pages/ClientsPage.tsx', 'utf8')
+    const pdfSrc104 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const appSrc104 = fs.readFileSync('src/App.tsx', 'utf8')
+
+    // 1. ClientsPage Client Form Modal backdrop must NOT have onClick={handleCloseModal}
+    const clientModalIdx = clientsSrc104.indexOf('Client Form Modal')
+    const clientHeaderIdx = clientsSrc104.indexOf('{/* Header */}', clientModalIdx)
+    const clientBackdropSlice = clientModalIdx >= 0 && clientHeaderIdx > clientModalIdx
+      ? clientsSrc104.slice(clientModalIdx, clientHeaderIdx)
+      : ''
+    if (!clientBackdropSlice || clientBackdropSlice.includes('onClick={handleCloseModal}')) {
+      failures104.push('ClientsPage Client Form Modal backdrop still closes on outside click')
+    }
+
+    // 2. OfficialQuotationDocument Add New Client Modal backdrop must NOT close on outside click
+    const pdfAddClientIdx = pdfSrc104.indexOf('Add New Client Modal')
+    const pdfAddClientHeaderIdx = pdfSrc104.indexOf('Add New Client to Directory', pdfAddClientIdx)
+    const pdfBackdropSlice = pdfAddClientIdx >= 0 && pdfAddClientHeaderIdx > pdfAddClientIdx
+      ? pdfSrc104.slice(pdfAddClientIdx, pdfAddClientHeaderIdx)
+      : ''
+    if (!pdfBackdropSlice || pdfBackdropSlice.includes('onClick={() => setShowAddClientModal(false)}')) {
+      failures104.push('OfficialQuotationDocument Add New Client Modal backdrop still closes on outside click')
+    }
+
+    // 3. OfficialQuotationDocument preserves unsaved redSpecs across parent re-renders
+    if (
+      !pdfSrc104.includes('hasEditedRedSpecsRef') ||
+      !pdfSrc104.includes('const updateRedSpecs =') ||
+      !pdfSrc104.includes('if (!hasEditedRedSpecsRef.current)')
+    ) {
+      failures104.push('OfficialQuotationDocument missing hasEditedRedSpecsRef guard on defaultRedSpecs sync')
+    }
+
+    // 4. App.tsx avoids redundant focus re-renders / orgList state churn on tab switch
+    if (!appSrc104.includes('lastOrgRecheckRef') || !appSrc104.includes('JSON.stringify(prev) === JSON.stringify(list)')) {
+      failures104.push('App.tsx missing throttled focus recheck or unchanged orgList reference preservation')
+    }
+
+    if (failures104.length === 0) {
+      logResult(104, 'Client Modal No Backdrop Close & Preserve Unsaved Red Specs on Tab Focus', 'PASSED',
+        'Verified ClientsPage and OfficialQuotationDocument Add Client modals only close via Cancel/Close buttons (not backdrop clicks), and unsaved redSpecs are protected by hasEditedRedSpecsRef across focus re-renders.')
+    } else {
+      logResult(104, 'Client Modal No Backdrop Close & Preserve Unsaved Red Specs on Tab Focus', 'FAILED', failures104.join(' | '))
+    }
+  } catch (e) {
+    logResult(104, 'Client Modal No Backdrop Close & Preserve Unsaved Red Specs on Tab Focus', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

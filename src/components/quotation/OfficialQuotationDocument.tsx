@@ -2275,6 +2275,7 @@ export function OfficialQuotationDocument({
   const hasEditedBodyItemsRef = useRef(false)
   const hasEditedTermsRef = useRef(false)
   const hasReorderedSetsRef = useRef(false)
+  const hasEditedRedSpecsRef = useRef(false)
 
   const totalBodiesRaw = useMemo(() => {
     return bodyItems.reduce((acc, it) => acc + (Number(it.total_body) || 0), 0)
@@ -2569,11 +2570,13 @@ export function OfficialQuotationDocument({
       hasEditedBodyItemsRef.current = false
       hasEditedTermsRef.current = false
       hasReorderedSetsRef.current = false
+      hasEditedRedSpecsRef.current = false
       setClientInfo(initialClientInfo)
       setSelectedClientId(initialClientInfo.client_id || '')
       setClientSearchText(initialClientInfo.buyer_name || '')
       setBodyItems(defaultBodyItems)
       setTermsList(initialTermsList)
+      setRedSpecs(defaultRedSpecs)
     }
   }, [project.id, initialClientInfo, defaultBodyItems, initialTermsList])
 
@@ -3065,8 +3068,23 @@ export function OfficialQuotationDocument({
   const [redSpecs, setRedSpecs] = useState<string[]>(defaultRedSpecs)
   const [customRedSpecDraft, setCustomRedSpecDraft] = useState('')
 
+  const updateRedSpecs = (updater: string[] | ((prev: string[]) => string[])) => {
+    hasEditedRedSpecsRef.current = true
+    setRedSpecs(updater)
+  }
+
   useEffect(() => {
-    setRedSpecs(defaultRedSpecs)
+    if (!hasEditedRedSpecsRef.current) {
+      setRedSpecs((prev) => {
+        if (
+          prev.length === defaultRedSpecs.length &&
+          prev.every((s, idx) => s === defaultRedSpecs[idx])
+        ) {
+          return prev
+        }
+        return defaultRedSpecs
+      })
+    }
   }, [defaultRedSpecs])
 
   const buildPdfAuditSnapshot = (): PdfEditSnapshot =>
@@ -6651,7 +6669,7 @@ export function OfficialQuotationDocument({
                           type="button"
                           className={`option-pill ${redSpecs.some((s) => s.toUpperCase().includes('DOUBLE DRIVE')) ? 'active' : ''}`}
                           onClick={() => {
-                            setRedSpecs((prev) => {
+                            updateRedSpecs((prev) => {
                               const hasDrive = prev.some((s) => s.toUpperCase().includes('DOUBLE DRIVE'))
                               if (hasDrive) {
                                 return prev.filter((s) => !s.toUpperCase().includes('DOUBLE DRIVE'))
@@ -6676,7 +6694,7 @@ export function OfficialQuotationDocument({
                               type="button"
                               className={`option-pill ${isCurrent ? 'active' : ''}`}
                               onClick={() => {
-                                setRedSpecs((prev) => {
+                                updateRedSpecs((prev) => {
                                   const trackIdx = prev.findIndex((s) => s.toUpperCase().includes('TRACK'))
                                   if (trackIdx >= 0) {
                                     return prev.map((s, i) => (i === trackIdx ? trackLabel : s))
@@ -6700,7 +6718,7 @@ export function OfficialQuotationDocument({
                           type="button"
                           className={`option-pill ${redSpecs.some((s) => s.toUpperCase().includes('POWDER COAT')) ? 'active' : ''}`}
                           onClick={() => {
-                            setRedSpecs((prev) => {
+                            updateRedSpecs((prev) => {
                               const hasPowder = prev.some((s) => s.toUpperCase().includes('POWDER COAT'))
                               if (hasPowder) {
                                 return prev.filter((s) => !s.toUpperCase().includes('POWDER COAT'))
@@ -6735,7 +6753,7 @@ export function OfficialQuotationDocument({
                             e.preventDefault()
                             const trimmed = customRedSpecDraft.trim().toUpperCase()
                             if (trimmed) {
-                              setRedSpecs((prev) => [trimmed, ...prev])
+                              updateRedSpecs((prev) => [trimmed, ...prev])
                               setCustomRedSpecDraft('')
                             }
                           }
@@ -6749,10 +6767,10 @@ export function OfficialQuotationDocument({
                         onClick={() => {
                           const trimmed = customRedSpecDraft.trim().toUpperCase()
                           if (trimmed) {
-                            setRedSpecs((prev) => [trimmed, ...prev])
+                            updateRedSpecs((prev) => [trimmed, ...prev])
                             setCustomRedSpecDraft('')
                           } else {
-                            setRedSpecs((prev) => ['NEW SPECIFICATION', ...prev])
+                            updateRedSpecs((prev) => ['NEW SPECIFICATION', ...prev])
                           }
                         }}
                         style={{ fontSize: '11px', color: '#b91c1c', borderColor: '#fca5a5', padding: '0 8px' }}
@@ -6783,7 +6801,7 @@ export function OfficialQuotationDocument({
                             value={spec}
                             onChange={(e) => {
                               const val = e.target.value
-                              setRedSpecs((prev) => prev.map((s, i) => (i === idx ? val : s)))
+                              updateRedSpecs((prev) => prev.map((s, i) => (i === idx ? val : s)))
                             }}
                           />
                           <button
@@ -6793,7 +6811,7 @@ export function OfficialQuotationDocument({
                             disabled={idx === 0}
                             onClick={() => {
                               if (idx === 0) return
-                              setRedSpecs((prev) => {
+                              updateRedSpecs((prev) => {
                                 const copy = [...prev]
                                 const temp = copy[idx - 1]
                                 copy[idx - 1] = copy[idx]
@@ -6812,7 +6830,7 @@ export function OfficialQuotationDocument({
                             disabled={idx === redSpecs.length - 1}
                             onClick={() => {
                               if (idx === redSpecs.length - 1) return
-                              setRedSpecs((prev) => {
+                              updateRedSpecs((prev) => {
                                 const copy = [...prev]
                                 const temp = copy[idx + 1]
                                 copy[idx + 1] = copy[idx]
@@ -6829,7 +6847,7 @@ export function OfficialQuotationDocument({
                             className="btn ghost xs"
                             title="Delete specification line"
                             onClick={() => {
-                              setRedSpecs((prev) => prev.filter((_, i) => i !== idx))
+                              updateRedSpecs((prev) => prev.filter((_, i) => i !== idx))
                             }}
                             style={{ padding: '0 6px', height: '26px', color: '#dc2626', borderColor: '#fca5a5' }}
                           >
@@ -6844,7 +6862,7 @@ export function OfficialQuotationDocument({
                       <button
                         type="button"
                         className="btn ghost xs"
-                        onClick={() => setRedSpecs((prev) => [...prev, 'NEW SPECIFICATION'])}
+                        onClick={() => updateRedSpecs((prev) => [...prev, 'NEW SPECIFICATION'])}
                         style={{ fontSize: '11px', color: '#b91c1c', borderColor: '#fca5a5' }}
                       >
                         + Add Line
@@ -6855,6 +6873,7 @@ export function OfficialQuotationDocument({
                         onClick={() => {
                           const effWidth = (sets.length > 1 ? allSystemsHaveDoubleDrive : hasDoubleDrive) ? 3000 : 1830
                           const trackToShow = sets.length > 1 ? 0 : (allSystemsTrackCounts[0] || projectTrackCount)
+                          hasEditedRedSpecsRef.current = false
                           setRedSpecs(generateDefaultRedSpecs(effWidth, trackToShow, wb, project.inputs))
                           toast('Reset goods specifications to smart defaults')
                         }}
@@ -9259,7 +9278,6 @@ export function OfficialQuotationDocument({
             justifyContent: 'center',
             zIndex: 100000,
           }}
-          onClick={() => setShowAddClientModal(false)}
         >
           <div
             style={{

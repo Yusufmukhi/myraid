@@ -1099,7 +1099,6 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
             padding: '16px',
             backdropFilter: 'blur(2px)',
           }}
-          onClick={handleCloseModal}
         >
           <div
             style={{

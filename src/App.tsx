@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, clearApiSessionCaches, initClient, Org, Session, tokenStore } from './lib/api'
 import { loadConfig, SupaConfig } from './lib/config'
 import { clearClientDirectoryCache } from './lib/clientDirectory'
@@ -105,13 +105,18 @@ export default function App() {
     try {
       const list = await api.orgList(s.token)
       if (Array.isArray(list) && list.length > 0) {
-        setOrgs(list)
+        setOrgs((prev) => {
+          if (prev && prev.length === list.length && JSON.stringify(prev) === JSON.stringify(list)) {
+            return prev
+          }
+          return list
+        })
         setCachedOrgs(list)
       } else if (Array.isArray(list) && list.length === 0) {
         // Only set empty if server actually returned an empty array AND no cached orgs exist
         const cached = getCachedOrgs()
         if (!cached || cached.length === 0) {
-          setOrgs([])
+          setOrgs((prev) => (prev && prev.length === 0 ? prev : []))
         }
       }
     } catch (e) {
@@ -144,16 +149,24 @@ export default function App() {
   }, [session, loadOrgs])
 
   // Automatically re-fetch organisations when the user returns to the tab or network reconnects
+  const lastOrgRecheckRef = useRef<number>(0)
   useEffect(() => {
     if (!session || session.must_change_password) return
-    const handleRecheck = () => {
+    const handleFocusRecheck = () => {
+      const now = Date.now()
+      if (now - lastOrgRecheckRef.current < 30_000) return
+      lastOrgRecheckRef.current = now
       loadOrgs(session)
     }
-    window.addEventListener('focus', handleRecheck)
-    window.addEventListener('online', handleRecheck)
+    const handleOnlineRecheck = () => {
+      lastOrgRecheckRef.current = Date.now()
+      loadOrgs(session)
+    }
+    window.addEventListener('focus', handleFocusRecheck)
+    window.addEventListener('online', handleOnlineRecheck)
     return () => {
-      window.removeEventListener('focus', handleRecheck)
-      window.removeEventListener('online', handleRecheck)
+      window.removeEventListener('focus', handleFocusRecheck)
+      window.removeEventListener('online', handleOnlineRecheck)
     }
   }, [session, loadOrgs])
 
