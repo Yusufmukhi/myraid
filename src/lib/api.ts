@@ -47,7 +47,6 @@ export interface Member {
   email?: string
   role: OrgRole
   joined_at: string
-  has_stored_password?: boolean
 }
 
 export type ProjectStatus =
@@ -404,34 +403,19 @@ export const api = {
     invalidateOrgMembersCache(org)
     return res
   },
-  orgAdminChangeMemberPassword: async (
+  orgAdminChangeMemberPassword: (
     token: string,
     org: string,
     userId: string,
     newPassword: string,
     adminPassword?: string,
-  ) => {
-    const res = await rpc<{ success: boolean; username: string; user_id: string }>('org_admin_change_member_password', {
+  ) =>
+    rpc<{ success: boolean; username: string; user_id: string }>('org_admin_change_member_password', {
       p_token: token,
       p_org: org,
       p_user_id: userId,
       p_new_password: newPassword,
       p_admin_password: adminPassword ?? null,
-    })
-    invalidateOrgMembersCache(org)
-    return res
-  },
-  orgAdminGetMemberPassword: (
-    token: string,
-    org: string,
-    userId: string,
-    adminPassword: string,
-  ) =>
-    rpc<{ user_id: string; username: string; password: string }>('org_admin_get_member_password', {
-      p_token: token,
-      p_org: org,
-      p_user_id: userId,
-      p_admin_password: adminPassword,
     }),
   orgLeave: async (token: string, org: string) => {
     const res = await rpc<void>('org_leave', { p_token: token, p_org: org })

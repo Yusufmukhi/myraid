@@ -62,13 +62,6 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
   const [adminChangePasswordAuth, setAdminChangePasswordAuth] = useState('')
   const [savingPassword, setSavingPassword] = useState(false)
 
-  // Admin/Owner inline staff password vault reveal state (strictly in-memory for current view)
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, string>>({})
-  const [unlockedAdminPwd, setUnlockedAdminPwd] = useState<string | null>(null)
-  const [unlockPromptMember, setUnlockPromptMember] = useState<Member | null>(null)
-  const [unlockAdminInput, setUnlockAdminInput] = useState('')
-  const [unlockingPwdId, setUnlockingPwdId] = useState<string | null>(null)
-
   // Role change state (requires admin password authorization)
   const [roleChangeTarget, setRoleChangeTarget] = useState<{ member: Member; newRole: string } | null>(null)
   const [adminRolePassword, setAdminRolePassword] = useState('')
@@ -95,49 +88,8 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
   }
 
   useEffect(() => {
-    setRevealedPasswords({})
-    setUnlockedAdminPwd(null)
-    setUnlockPromptMember(null)
-    setUnlockAdminInput('')
     loadMembers()
   }, [org.id])
-
-  const handleFetchMemberPassword = async (m: Member, adminPwd: string) => {
-    if (!m.id || !isAdminOrOwner) return
-    setUnlockingPwdId(m.id)
-    try {
-      const res = await api.orgAdminGetMemberPassword(session.token, org.id, m.id, adminPwd)
-      setUnlockedAdminPwd(adminPwd)
-      setRevealedPasswords((prev) => ({ ...prev, [m.id!]: res.password }))
-      setUnlockPromptMember(null)
-      setUnlockAdminInput('')
-    } catch (e) {
-      const msg = (e as Error).message || 'Could not retrieve staff password'
-      if (/incorrect password/i.test(msg)) {
-        setUnlockedAdminPwd(null)
-        setUnlockPromptMember(m)
-      }
-      toast(msg, 'err')
-    } finally {
-      setUnlockingPwdId(null)
-    }
-  }
-
-  const handleShowStaffPassword = (m: Member) => {
-    if (!m.id || !isAdminOrOwner) return
-    if (unlockedAdminPwd) {
-      void handleFetchMemberPassword(m, unlockedAdminPwd)
-    } else {
-      setUnlockAdminInput('')
-      setUnlockPromptMember(m)
-    }
-  }
-
-  const handleLockPasswords = () => {
-    setRevealedPasswords({})
-    setUnlockedAdminPwd(null)
-    setUnlockAdminInput('')
-  }
 
   const counts = useMemo(() => {
     const owner = members.filter((m) => m.role === 'owner').length
@@ -262,11 +214,6 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
         pwd,
         adminChangePasswordAuth.trim(),
       )
-      if (changePasswordMember.role !== 'owner' && changePasswordMember.role !== 'admin') {
-        setRevealedPasswords((prev) => ({ ...prev, [changePasswordMember.id!]: pwd }))
-        setUnlockedAdminPwd(adminChangePasswordAuth.trim())
-      }
-      loadMembers()
       toast(`Password updated for ${changePasswordMember.username}!`)
       copy(
         `Login credentials for ${changePasswordMember.username}:\nPortal: ${window.location.origin}\nUsername: ${changePasswordMember.username}\nNew Password: ${pwd}`,
@@ -307,9 +254,6 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
       }
 
       setCreatedUser({ ...res, password: finalPassword })
-      if (res.user_id && finalPassword && inviteRole !== 'admin') {
-        setRevealedPasswords((prev) => ({ ...prev, [res.user_id]: finalPassword! }))
-      }
       setInviteEmail('')
       loadMembers()
       toast(res.is_new ? `Staff account created for ${res.email}!` : `Existing user ${res.email} added to organisation!`)
@@ -594,22 +538,9 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {isAdminOrOwner && (Object.keys(revealedPasswords).length > 0 || unlockedAdminPwd) && (
-              <button
-                type="button"
-                className="btn ghost xs"
-                onClick={handleLockPasswords}
-                title="Hide all revealed staff passwords"
-                style={{ fontSize: '11px', padding: '4px 8px', color: '#475569', border: '1px solid #cbd5e1' }}
-              >
-                🔒 Hide Passwords
-              </button>
-            )}
-            <span className="tiny muted font-mono" style={{ fontSize: '11px' }}>
-              Showing {filteredMembers.length} of {members.length} member{members.length !== 1 ? 's' : ''}
-            </span>
-          </div>
+          <span className="tiny muted font-mono" style={{ fontSize: '11px' }}>
+            Showing {filteredMembers.length} of {members.length} member{members.length !== 1 ? 's' : ''}
+          </span>
         </div>
 
         <div className="table-wrap">
@@ -627,7 +558,6 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
                 <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
                   <th style={{ padding: '10px 16px', textAlign: 'left' }}>Team Member</th>
                   <th style={{ padding: '10px 16px', textAlign: 'left' }}>Role &amp; Permissions</th>
-                  {isAdminOrOwner && <th style={{ padding: '10px 16px', textAlign: 'left' }}>Staff Password</th>}
                   <th style={{ padding: '10px 16px', textAlign: 'left' }}>Joined</th>
                   {isAdminOrOwner && <th style={{ padding: '10px 16px', textAlign: 'right' }}>Actions</th>}
                 </tr>
@@ -690,91 +620,6 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
                         )}
                       </td>
 
-                      {isAdminOrOwner && (
-                        <td style={{ padding: '12px 16px' }}>
-                          {m.role === 'owner' || m.role === 'admin' ? (
-                            <span className="tiny muted" style={{ fontSize: '11px' }}>
-                              Protected
-                            </span>
-                          ) : m.id && revealedPasswords[m.id] ? (
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                              <code
-                                style={{
-                                  background: '#f8fafc',
-                                  border: '1px solid #cbd5e1',
-                                  padding: '2px 7px',
-                                  borderRadius: '4px',
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  color: '#0f172a',
-                                }}
-                              >
-                                {revealedPasswords[m.id]}
-                              </code>
-                              <button
-                                type="button"
-                                className="btn ghost xs"
-                                onClick={() => copy(revealedPasswords[m.id!], `Copied password for ${m.username}`)}
-                                title="Copy password"
-                                style={{ padding: '2px 6px', height: '24px', fontSize: '11px' }}
-                              >
-                                {Icon.copy}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost xs"
-                                onClick={() =>
-                                  setRevealedPasswords((prev) => {
-                                    const next = { ...prev }
-                                    delete next[m.id!]
-                                    return next
-                                  })
-                                }
-                                title="Hide password"
-                                style={{ padding: '2px 6px', height: '24px', fontSize: '11px', color: '#64748b' }}
-                              >
-                                Hide
-                              </button>
-                            </div>
-                          ) : m.has_stored_password ? (
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                              <span className="font-mono muted" style={{ fontSize: '12px', letterSpacing: '1px' }}>
-                                ••••••••
-                              </span>
-                              <button
-                                type="button"
-                                className="btn ghost xs"
-                                disabled={unlockingPwdId === m.id}
-                                onClick={() => handleShowStaffPassword(m)}
-                                title={`Show password for ${m.username}`}
-                                style={{ padding: '2px 8px', height: '24px', fontSize: '11px', border: '1px solid #cbd5e1', color: '#0f172a' }}
-                              >
-                                {unlockingPwdId === m.id ? <Spinner size={12} /> : '👁 Show'}
-                              </button>
-                            </div>
-                          ) : (
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                              <span className="tiny muted" style={{ fontSize: '11px' }}>
-                                Reset once to save
-                              </span>
-                              {m.id && (
-                                <button
-                                  type="button"
-                                  className="btn ghost xs"
-                                  onClick={() => {
-                                    setChangePasswordMember(m)
-                                    setNewMemberPassword(generateRandom10CharPassword())
-                                  }}
-                                  style={{ padding: '2px 7px', height: '22px', fontSize: '11px', color: '#2563eb' }}
-                                >
-                                  Set
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </td>
-                      )}
-
                       <td style={{ padding: '12px 16px', fontSize: '12px', color: '#64748b' }}>
                         {timeAgo(m.joined_at)}
                       </td>
@@ -793,7 +638,7 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
                                 title={`Change password for ${m.username}`}
                                 style={{ padding: '4px 8px', height: '28px', color: '#2563eb', border: '1px solid #cbd5e1' }}
                               >
-                                🔑 Reset
+                                🔑 Password
                               </button>
                             )}
 
@@ -1143,94 +988,6 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
                 style={{ fontWeight: 700 }}
               >
                 {deletingMember ? <Spinner size={13} /> : 'Verify Password & Remove'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {/* Unlock / View Staff Password Modal (Admin/Owner Only) */}
-      {unlockPromptMember && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(15, 23, 42, 0.6)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100000,
-            padding: '16px',
-          }}
-        >
-          <div
-            style={{
-              background: '#ffffff',
-              borderRadius: '10px',
-              border: '1px solid #cbd5e1',
-              padding: '22px',
-              width: '400px',
-              maxWidth: '96vw',
-              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>
-                🔒 View Password: {unlockPromptMember.username}
-              </h3>
-              <button
-                type="button"
-                className="icon-btn sm"
-                onClick={() => {
-                  setUnlockPromptMember(null)
-                  setUnlockAdminInput('')
-                }}
-                disabled={Boolean(unlockingPwdId)}
-                style={{ fontSize: '16px', lineHeight: 1 }}
-              >
-                ✕
-              </button>
-            </div>
-            <p className="tiny muted" style={{ margin: '0 0 12px 0', fontSize: '12px', lineHeight: 1.45 }}>
-              Enter your password ({session.username}) to unlock staff passwords. Access is logged in Activity Logs.
-            </p>
-            <input
-              type="password"
-              className="option-input-field"
-              value={unlockAdminInput}
-              onChange={(e) => setUnlockAdminInput(e.target.value)}
-              placeholder="Your password…"
-              style={{ width: '100%', height: '36px', padding: '0 10px', fontSize: '13px', boxSizing: 'border-box', marginBottom: '14px' }}
-              autoFocus
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && unlockAdminInput.trim() && !unlockingPwdId) {
-                  void handleFetchMemberPassword(unlockPromptMember, unlockAdminInput.trim())
-                }
-              }}
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => {
-                  setUnlockPromptMember(null)
-                  setUnlockAdminInput('')
-                }}
-                disabled={Boolean(unlockingPwdId)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn primary sm"
-                disabled={Boolean(unlockingPwdId) || !unlockAdminInput.trim()}
-                onClick={() => handleFetchMemberPassword(unlockPromptMember, unlockAdminInput.trim())}
-                style={{ background: '#0f172a', borderColor: '#0f172a', fontWeight: 700 }}
-              >
-                {unlockingPwdId ? <Spinner size={13} /> : 'Verify & Show'}
               </button>
             </div>
           </div>
