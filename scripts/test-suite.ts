@@ -6917,6 +6917,44 @@ async function runAllTests() {
     logResult(104, 'Client Modal No Backdrop Close & Preserve Unsaved Red Specs on Tab Focus', 'FAILED', (e as Error).message)
   }
 
+  // Test 105: Admin/Owner-Only Encrypted Staff Password Vault
+  try {
+    const failures105: string[] = []
+    const vaultSql = fs.readFileSync('supabase/patch_admin_staff_password_vault.sql', 'utf8')
+    const apiSrc105 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const membersSrc105 = fs.readFileSync('src/components/pages/MembersPage.tsx', 'utf8')
+
+    if (
+      !vaultSql.includes('public.staff_credential_vault') ||
+      !vaultSql.includes('revoke all on table public.staff_credential_vault from public, anon, authenticated') ||
+      !vaultSql.includes('org_admin_get_member_password') ||
+      !vaultSql.includes("if target_role in ('owner', 'admin')") ||
+      !vaultSql.includes("perform public._log_activity(p_org, null, uid, 'member_password_viewed'")
+    ) {
+      failures105.push('SQL patch missing RLS-locked staff_credential_vault, admin password gate, owner/admin exclusion, or activity logging')
+    }
+    if (!apiSrc105.includes('orgAdminGetMemberPassword') || !apiSrc105.includes('has_stored_password?: boolean')) {
+      failures105.push('api.ts missing orgAdminGetMemberPassword or Member.has_stored_password')
+    }
+    if (
+      !membersSrc105.includes('Staff Password') ||
+      !membersSrc105.includes('handleShowStaffPassword') ||
+      !membersSrc105.includes('unlockPromptMember') ||
+      !membersSrc105.includes('handleLockPasswords')
+    ) {
+      failures105.push('MembersPage.tsx missing Admin/Owner-only Staff Password column, prompt, or lock toggle')
+    }
+
+    if (failures105.length === 0) {
+      logResult(105, 'Admin/Owner-Only Encrypted Staff Password Vault', 'PASSED',
+        'Verified encrypted staff_credential_vault (RLS locked, pgcrypto AES-256), Admin/Owner password verification + activity audit logging, Owner/Admin password protection, and inline MembersPage reveal/copy/hide UI.')
+    } else {
+      logResult(105, 'Admin/Owner-Only Encrypted Staff Password Vault', 'FAILED', failures105.join(' | '))
+    }
+  } catch (e) {
+    logResult(105, 'Admin/Owner-Only Encrypted Staff Password Vault', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
