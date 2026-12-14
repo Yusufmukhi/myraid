@@ -200,6 +200,8 @@ const worksheetsMemCache = new Map<
 >()
 const projectListMemCache = new Map<string, { ts: number; promise: Promise<Project[]> }>()
 const orgListMemCache = new Map<string, { ts: number; promise: Promise<Org[]> }>()
+const orgMembersMemCache = new Map<string, { ts: number; promise: Promise<Member[]> }>()
+const templateListMemCache = new Map<string, { ts: number; promise: Promise<Template[]> }>()
 const dashboardStatsMemCache = new Map<string, { ts: number; promise: Promise<DashboardStats> }>()
 const PROJECT_LIST_CACHE_TTL_MS = 60_000
 const SHORT_MEM_CACHE_TTL_MS = 20_000
@@ -209,8 +211,32 @@ export function clearApiSessionCaches() {
   worksheetsMemCache.clear()
   projectListMemCache.clear()
   orgListMemCache.clear()
+  orgMembersMemCache.clear()
+  templateListMemCache.clear()
   dashboardStatsMemCache.clear()
   slimListProjectIds.clear()
+}
+
+export function invalidateOrgMembersCache(orgId?: string) {
+  if (!orgId) {
+    orgMembersMemCache.clear()
+    return
+  }
+  const suffix = `:${orgId}`
+  for (const key of orgMembersMemCache.keys()) {
+    if (key.endsWith(suffix)) orgMembersMemCache.delete(key)
+  }
+}
+
+export function invalidateTemplateListCache(orgId?: string) {
+  if (!orgId) {
+    templateListMemCache.clear()
+    return
+  }
+  const suffix = `:${orgId}`
+  for (const key of templateListMemCache.keys()) {
+    if (key.endsWith(suffix)) templateListMemCache.delete(key)
+  }
 }
 
 export function invalidateProjectListCache(orgId?: string) {
@@ -352,13 +378,31 @@ export const api = {
     orgListMemCache.set(token, { ts: Date.now(), promise })
     return promise
   },
-  orgMembers: (token: string, org: string) => rpc<Member[]>('org_members_list', { p_token: token, p_org: org }),
-  orgUpdateRole: (token: string, org: string, userId: string, role: string) =>
-    rpc<void>('org_update_member_role', { p_token: token, p_org: org, p_user_id: userId, p_new_role: role }),
+  orgMembers: (token: string, org: string, forceRefresh = false) => {
+    const cacheKey = `${token}:${org}`
+    const cached = !forceRefresh ? orgMembersMemCache.get(cacheKey) : undefined
+    if (cached && Date.now() - cached.ts < PROJECT_LIST_CACHE_TTL_MS) {
+      return cached.promise
+    }
+    const promise = rpc<Member[]>('org_members_list', { p_token: token, p_org: org }).catch((err) => {
+      if (orgMembersMemCache.get(cacheKey)?.promise === promise) orgMembersMemCache.delete(cacheKey)
+      throw err
+    })
+    orgMembersMemCache.set(cacheKey, { ts: Date.now(), promise })
+    return promise
+  },
+  orgUpdateRole: async (token: string, org: string, userId: string, role: string) => {
+    const res = await rpc<void>('org_update_member_role', { p_token: token, p_org: org, p_user_id: userId, p_new_role: role })
+    invalidateOrgMembersCache(org)
+    return res
+  },
   verifyPassword: (token: string, password: string) =>
     rpc<boolean>('app_verify_password', { p_token: token, p_password: password }),
-  orgRemoveMember: (token: string, org: string, userId: string) =>
-    rpc<void>('org_remove_member', { p_token: token, p_org: org, p_user_id: userId }),
+  orgRemoveMember: async (token: string, org: string, userId: string) => {
+    const res = await rpc<void>('org_remove_member', { p_token: token, p_org: org, p_user_id: userId })
+    invalidateOrgMembersCache(org)
+    return res
+  },
   orgAdminChangeMemberPassword: (
     token: string,
     org: string,
@@ -373,16 +417,24 @@ export const api = {
       p_new_password: newPassword,
       p_admin_password: adminPassword ?? null,
     }),
-  orgLeave: (token: string, org: string) => rpc<void>('org_leave', { p_token: token, p_org: org }),
+  orgLeave: async (token: string, org: string) => {
+    const res = await rpc<void>('org_leave', { p_token: token, p_org: org })
+    orgListMemCache.clear()
+    invalidateOrgMembersCache(org)
+    return res
+  },
   orgJoinRequests: (token: string, org: string) =>
     rpc<OrgJoinRequest[]>('org_join_requests_list', { p_token: token, p_org: org }),
-  orgApproveJoinRequest: (token: string, org: string, requestId: string, role = 'member') =>
-    rpc<{ success: boolean; user_id: string; role: string }>('org_join_request_approve', {
+  orgApproveJoinRequest: async (token: string, org: string, requestId: string, role = 'member') => {
+    const res = await rpc<{ success: boolean; user_id: string; role: string }>('org_join_request_approve', {
       p_token: token,
       p_org: org,
       p_request_id: requestId,
       p_role: role,
-    }),
+    })
+    invalidateOrgMembersCache(org)
+    return res
+  },
   orgRejectJoinRequest: (token: string, org: string, requestId: string) =>
     rpc<{ success: boolean }>('org_join_request_reject', {
       p_token: token,
@@ -396,67 +448,94 @@ export const api = {
     }),
 
   // ---- Templates
-  templateList: (token: string, org: string) => rpc<Template[]>('template_list', { p_token: token, p_org: org }),
-  templateSaveDraft: (
+  templateList: (token: string, org: string, forceRefresh = false) => {
+    const cacheKey = `${token}:${org}`
+    const cached = !forceRefresh ? templateListMemCache.get(cacheKey) : undefined
+    if (cached && Date.now() - cached.ts < PROJECT_LIST_CACHE_TTL_MS) {
+      return cached.promise
+    }
+    const promise = rpc<Template[]>('template_list', { p_token: token, p_org: org }).catch((err) => {
+      if (templateListMemCache.get(cacheKey)?.promise === promise) templateListMemCache.delete(cacheKey)
+      throw err
+    })
+    templateListMemCache.set(cacheKey, { ts: Date.now(), promise })
+    return promise
+  },
+  templateSaveDraft: async (
     token: string,
     org: string,
     name: string,
     description: string,
     definition: any,
     draftId?: string | null,
-  ) =>
-    rpc<{ id: string; version_num: number; status: string }>('template_save_draft', {
+  ) => {
+    const res = await rpc<{ id: string; version_num: number; status: string }>('template_save_draft', {
       p_token: token,
       p_org: org,
       p_name: name,
       p_description: description,
       p_definition: definition,
       p_draft_id: draftId ?? null,
-    }),
-  templatePublish: (
+    })
+    invalidateTemplateListCache(org)
+    return res
+  },
+  templatePublish: async (
     token: string,
     org: string,
     name: string,
     description: string,
     definition: any,
     draftId?: string | null,
-  ) =>
-    rpc<{ id: string; version_num: number; status: string; is_default: boolean }>('template_publish', {
+  ) => {
+    const res = await rpc<{ id: string; version_num: number; status: string; is_default: boolean }>('template_publish', {
       p_token: token,
       p_org: org,
       p_name: name,
       p_description: description,
       p_definition: definition,
       p_draft_id: draftId ?? null,
-    }),
-  templateSetDefault: (token: string, org: string, templateId: string) =>
-    rpc<{ id: string; version_num: number; name: string; is_default: boolean }>('template_set_default', {
+    })
+    invalidateTemplateListCache(org)
+    return res
+  },
+  templateSetDefault: async (token: string, org: string, templateId: string) => {
+    const res = await rpc<{ id: string; version_num: number; name: string; is_default: boolean }>('template_set_default', {
       p_token: token,
       p_org: org,
       p_template_id: templateId,
-    }),
-  templateDelete: (token: string, org: string, templateId: string) =>
-    rpc<{ id: string; version_num: number; deleted: boolean; promoted_version?: number | null }>('template_delete', {
+    })
+    invalidateTemplateListCache(org)
+    return res
+  },
+  templateDelete: async (token: string, org: string, templateId: string) => {
+    const res = await rpc<{ id: string; version_num: number; deleted: boolean; promoted_version?: number | null }>('template_delete', {
       p_token: token,
       p_org: org,
       p_template_id: templateId,
-    }),
-  templateUpdate: (
+    })
+    invalidateTemplateListCache(org)
+    return res
+  },
+  templateUpdate: async (
     token: string,
     org: string,
     templateId: string,
     name: string,
     description: string,
     definition: any,
-  ) =>
-    rpc<{ id: string; version_num: number; status: string; is_default: boolean }>('template_update', {
+  ) => {
+    const res = await rpc<{ id: string; version_num: number; status: string; is_default: boolean }>('template_update', {
       p_token: token,
       p_org: org,
       p_template_id: templateId,
       p_name: name,
       p_description: description,
       p_definition: definition,
-    }),
+    })
+    invalidateTemplateListCache(org)
+    return res
+  },
 
   // ---- Projects
   projectList: (token: string, org: string, includeArchived = false, forceRefresh = false) => {
@@ -492,6 +571,11 @@ export const api = {
   projectGet: async (token: string, id: string) => {
     const proj = await rpc<Project>('project_get', { p_token: token, p_id: id })
     if (proj?.id) slimListProjectIds.delete(proj.id)
+    if (proj && typeof proj === 'object') {
+      try {
+        Object.defineProperty(proj, '__hydratedFull', { value: true, enumerable: false, configurable: true })
+      } catch {}
+    }
     return proj
   },
   projectCreate: async (

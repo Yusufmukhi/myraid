@@ -1738,7 +1738,7 @@ export function CalculatorPage({
         c2cDefs = extractC2CTemplateDefaults(project.template_snapshot.definition)
         c2cTplFormulas = extractC2CTemplateFormulaOverrides(project.template_snapshot.definition)
 
-      } else {
+      } else if (isAdminOrOwner) {
 
         try {
 
@@ -1955,7 +1955,17 @@ export function CalculatorPage({
   const summary: Summary = useMemo(() => {
     const isServerQuoteValidForActive = serverQuote && (serverQuote.active_system_idx === undefined || serverQuote.active_system_idx === activeSystemIdx)
     const canUseServerSummary = Boolean(isServerQuoteValidForActive && serverQuote?.summary?.models && (!hasFullLocalWorkbook || isServerQuoteCurrent))
-    const raw: Summary = canUseServerSummary ? serverQuote.summary : (actualSummary || (project.summary ?? null))
+    const savedActiveSysSummary = systems[activeSystemIdx]?.summary
+    const hasVerifiedSavedSummary = Boolean(
+      !userEditedCalcRef.current &&
+      ((savedActiveSysSummary?.models && savedActiveSysSummary?.sales !== undefined) ||
+        (activeSystemIdx === 0 && project.summary?.calculated_on_server && project.summary?.models)),
+    )
+    const raw: Summary = canUseServerSummary
+      ? serverQuote.summary
+      : !hasFullLocalWorkbook && hasVerifiedSavedSummary
+      ? (savedActiveSysSummary?.models ? savedActiveSysSummary : project.summary)
+      : (actualSummary || (project.summary ?? null))
     if (!raw) return raw
 
     const projectTrans = (overrides['Total cal!N24'] !== undefined ? Number(overrides['Total cal!N24']) : (wb.num('Total cal', 'N24') || 0))
@@ -2092,8 +2102,21 @@ export function CalculatorPage({
     )
   }
 
-  // Sync calculation with Server Edge Function — debounced (optimized from 500ms to 180ms for instant feel)
+  // Sync calculation with Server Edge Function — debounced (skipped on initial mount when saved server calculation is already valid)
   useEffect(() => {
+    const savedActiveSysSummary = systems[activeSystemIdx]?.summary
+    const hasVerifiedInitialSummary = Boolean(
+      !userEditedCalcRef.current &&
+      !workspaceUnsaved &&
+      !serverQuote &&
+      ((savedActiveSysSummary?.models && savedActiveSysSummary?.sales !== undefined) ||
+        (activeSystemIdx === 0 && project.summary?.calculated_on_server && project.summary?.models)),
+    )
+    if (hasVerifiedInitialSummary) {
+      setServerSynced(true)
+      setServerCalculating(false)
+      return
+    }
     let active = true
     const abortController = new AbortController()
     // Responsive debounce: fast timer with AbortController

@@ -374,12 +374,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     loadProjects()
   }, [org.id])
 
-  // Lazy-hydrate full project payload (template_snapshot.definition, formula_overrides, PDF specs)
+  const hasFullProjectPayload = (p?: Project | null): boolean =>
+    Boolean(
+      p &&
+      (p.template_snapshot?.definition ||
+        Array.isArray((p as any).revisions) ||
+        (p as any).__hydratedFull),
+    )
+
+  // Lazy-hydrate full project payload (formula_overrides, PDF specs, template_snapshot)
   // only when entering Calculator or Calculation Details, keeping lightweight project_list fast.
+  // Works identically for both Owner/Admin (definition present) and Staff (revisions / __hydratedFull present).
   useEffect(() => {
     if (tab !== 'calculator' && tab !== 'details') return
     if (!currentProject?.id || !session?.token) return
-    if (currentProject.template_snapshot?.definition) return
+    if (hasFullProjectPayload(currentProject)) return
     if (hydratedProjectIdRef.current === currentProject.id) return
     hydratedProjectIdRef.current = currentProject.id
     let cancelled = false
@@ -427,7 +436,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return () => {
       cancelled = true
     }
-  }, [tab, currentProject?.id, currentProject?.template_snapshot?.definition, session?.token])
+  }, [tab, currentProject, session?.token])
 
   const loadMembers = async () => {
     setMembers(null)
@@ -641,7 +650,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             buyer_email: cl.email || '',
             kind_att: cl.kind_att || '',
             buyer_contact: cl.contact || '',
-            contacts: cl.contacts || [],
+            contacts: (cl.contacts || []).map((cp) => ({ ...cp, visible: false })),
             extra_fields: cl.extra_fields || [],
           },
         }
@@ -1834,7 +1843,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
           {tab === 'calculator' && (
             currentProject ? (
-              currentProject.template_snapshot?.definition ? (
+              hasFullProjectPayload(currentProject) ? (
               <CalculatorPage
                 key={`${currentProject.id}-${worksheetsLoaded ? 'full' : 'basic'}`}
                 session={session}
@@ -1972,7 +1981,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
           {tab === 'details' && isAdminOrOwner && (
             currentProject ? (
-              !currentProject.template_snapshot?.definition ? (
+              !hasFullProjectPayload(currentProject) ? (
                 <div style={{ padding: '40px 24px', display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
                   <Spinner /> Loading calculation sheets…
                 </div>

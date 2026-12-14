@@ -371,6 +371,7 @@ export async function saveClientToDirectoryAsync(
       if (serverRes && typeof serverRes === 'object' && serverRes.id) {
         clientDataToSave.id = serverRes.id
       }
+      invalidateClientsFetchCache(orgId)
       invalidateProjectListCache(orgId)
     } catch (err: any) {
       if (/Client already exists/i.test(err?.message || '')) {
@@ -385,69 +386,98 @@ export async function saveClientToDirectoryAsync(
 }
 
 /**
+ * In-memory dedup/TTL cache for Supabase client_list fetches (cleared on mutation/logout).
+ */
+const clientsFetchMemCache = new Map<string, { ts: number; promise: Promise<SavedClient[]> }>()
+const CLIENTS_FETCH_TTL_MS = 60_000
+
+export function invalidateClientsFetchCache(orgId?: string): void {
+  if (!orgId) {
+    clientsFetchMemCache.clear()
+    return
+  }
+  const suffix = `:${orgId}`
+  for (const key of clientsFetchMemCache.keys()) {
+    if (key.endsWith(suffix)) clientsFetchMemCache.delete(key)
+  }
+}
+
+/**
  * Fetches latest clients from Supabase cloud database and updates local cache.
  */
-export async function fetchClientsFromSupabase(token?: string, orgId?: string): Promise<SavedClient[]> {
+export async function fetchClientsFromSupabase(token?: string, orgId?: string, forceRefresh = false): Promise<SavedClient[]> {
   const activeToken = token || tokenStore.get()
   if (!activeToken || !orgId) return getSavedClients(orgId)
 
-  try {
-    const prevLocalList = getSavedClients(orgId)
-    const prevById = new Map(prevLocalList.map((c) => [c.id, c]))
-    const localPrefs = readLocalClientPrefs(orgId)
-    const list = await api.clientList(activeToken, orgId)
-    if (Array.isArray(list)) {
-      const cleaned = list.filter(
-        (c) =>
-          c &&
-          !c.id?.startsWith('client_harvest_') &&
-          c.created_by !== 'project' &&
-          c.id !== 'client_patil_group' &&
-          c.id !== 'client_tata_projects' &&
-          c.id !== 'client_l_and_t' &&
-          c.created_by !== 'system' &&
-          c.name?.trim().toLowerCase() !== 'patil group' &&
-          c.name?.trim().toLowerCase() !== 'tata projects limited' &&
-          c.name?.trim().toLowerCase() !== 'larsen & toubro limited' &&
-          c.name?.trim().toLowerCase() !== 'unnamed client'
-      ).map((c) => {
-        const prev = prevById.get(c.id)
-        const pref = localPrefs[`id:${c.id}`] || localPrefs[`name:${(c.name || '').trim().toLowerCase()}`]
-        return {
-          ...c,
-          default_include_installation:
-            c.default_include_installation !== undefined
-              ? Boolean(c.default_include_installation)
-              : pref?.default_include_installation !== undefined
-              ? Boolean(pref.default_include_installation)
-              : prev?.default_include_installation,
-          include_full_proposal:
-            c.include_full_proposal !== undefined
-              ? Boolean(c.include_full_proposal)
-              : pref?.include_full_proposal !== undefined
-              ? Boolean(pref.include_full_proposal)
-              : prev?.include_full_proposal,
-          default_quotation_mode:
-            c.default_quotation_mode === 'unit_wise' || c.default_quotation_mode === 'set_wise'
-              ? c.default_quotation_mode
-              : (pref?.default_quotation_mode || prev?.default_quotation_mode),
-          referral_source:
-            c.referral_source !== undefined && c.referral_source !== null
-              ? String(c.referral_source)
-              : (pref?.referral_source !== undefined ? pref.referral_source : prev?.referral_source),
-        }
-      })
-      const key = getStorageKey(orgId)
-      const serialized = JSON.stringify(cleaned)
-      setStoreItem(key, serialized)
-      if (orgId) setStoreItem(STORAGE_PREFIX, serialized)
-      dispatchClientsUpdated(cleaned)
-      return cleaned
-    }
-  } catch (err) {
-    console.warn('Failed to fetch clients from Supabase:', err)
+  const cacheKey = `${activeToken}:${orgId}`
+  const existing = !forceRefresh ? clientsFetchMemCache.get(cacheKey) : undefined
+  if (existing && Date.now() - existing.ts < CLIENTS_FETCH_TTL_MS) {
+    return existing.promise
   }
-  return getSavedClients(orgId)
+
+  const promise = (async () => {
+    try {
+      const prevLocalList = getSavedClients(orgId)
+      const prevById = new Map(prevLocalList.map((c) => [c.id, c]))
+      const localPrefs = readLocalClientPrefs(orgId)
+      const list = await api.clientList(activeToken, orgId)
+      if (Array.isArray(list)) {
+        const cleaned = list.filter(
+          (c) =>
+            c &&
+            !c.id?.startsWith('client_harvest_') &&
+            c.created_by !== 'project' &&
+            c.id !== 'client_patil_group' &&
+            c.id !== 'client_tata_projects' &&
+            c.id !== 'client_l_and_t' &&
+            c.created_by !== 'system' &&
+            c.name?.trim().toLowerCase() !== 'patil group' &&
+            c.name?.trim().toLowerCase() !== 'tata projects limited' &&
+            c.name?.trim().toLowerCase() !== 'larsen & toubro limited' &&
+            c.name?.trim().toLowerCase() !== 'unnamed client'
+        ).map((c) => {
+          const prev = prevById.get(c.id)
+          const pref = localPrefs[`id:${c.id}`] || localPrefs[`name:${(c.name || '').trim().toLowerCase()}`]
+          return {
+            ...c,
+            default_include_installation:
+              c.default_include_installation !== undefined
+                ? Boolean(c.default_include_installation)
+                : pref?.default_include_installation !== undefined
+                ? Boolean(pref.default_include_installation)
+                : prev?.default_include_installation,
+            include_full_proposal:
+              c.include_full_proposal !== undefined
+                ? Boolean(c.include_full_proposal)
+                : pref?.include_full_proposal !== undefined
+                ? Boolean(pref.include_full_proposal)
+                : prev?.include_full_proposal,
+            default_quotation_mode:
+              c.default_quotation_mode === 'unit_wise' || c.default_quotation_mode === 'set_wise'
+                ? c.default_quotation_mode
+                : (pref?.default_quotation_mode || prev?.default_quotation_mode),
+            referral_source:
+              c.referral_source !== undefined && c.referral_source !== null
+                ? String(c.referral_source)
+                : (pref?.referral_source !== undefined ? pref.referral_source : prev?.referral_source),
+          }
+        })
+        const key = getStorageKey(orgId)
+        const serialized = JSON.stringify(cleaned)
+        setStoreItem(key, serialized)
+        if (orgId) setStoreItem(STORAGE_PREFIX, serialized)
+        dispatchClientsUpdated(cleaned)
+        return cleaned
+      }
+    } catch (err) {
+      clientsFetchMemCache.delete(cacheKey)
+      console.warn('Failed to fetch clients from Supabase:', err)
+    }
+    return getSavedClients(orgId)
+  })()
+
+  clientsFetchMemCache.set(cacheKey, { ts: Date.now(), promise })
+  return promise
 }
 
 /**
@@ -626,6 +656,7 @@ export function countUniqueSharedStaff(sharedWith?: string[] | null): number {
  * Removes all locally cached client directory entries (called on logout/session expiry for shared workstations).
  */
 export function clearClientDirectoryCache(): void {
+  clientsFetchMemCache.clear()
   for (const key of Array.from(memoryStorage.keys())) {
     if (key.startsWith(STORAGE_PREFIX) || key.startsWith(PREFS_STORAGE_PREFIX)) {
       memoryStorage.delete(key)

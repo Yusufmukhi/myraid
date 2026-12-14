@@ -6828,6 +6828,44 @@ async function runAllTests() {
     logResult(102, 'Edge Function Projects Column Fix, Fast Set-Based Staff SQL & Myriad Org Name', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 103: Fast Staff Calculator Load, Clean kind_att Reopen & Top/Bottom Red Specs Order
+  // -------------------------------------------------------------------------
+  try {
+    const failures103: string[] = []
+    const wsSrc103 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const calcSrc103 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const pdfSrc103 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const apiSrc103 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const clientDirSrc103 = fs.readFileSync('src/lib/clientDirectory.ts', 'utf8')
+
+    if (!wsSrc103.includes('hasFullProjectPayload') || !wsSrc103.includes('.map((cp) => ({ ...cp, visible: false }))')) {
+      failures103.push('Workspace missing hasFullProjectPayload Staff hydration check or visible:false contacts default')
+    }
+    if (!calcSrc103.includes('else if (isAdminOrOwner)') || !calcSrc103.includes('hasVerifiedInitialSummary')) {
+      failures103.push('CalculatorPage missing Staff templateList skip or initial server-verified summary fast path')
+    }
+    if (!apiSrc103.includes('orgMembersMemCache') || !apiSrc103.includes('templateListMemCache') || !clientDirSrc103.includes('clientsFetchMemCache')) {
+      failures103.push('Missing in-memory caches for orgMembers / templateList / fetchClientsFromSupabase')
+    }
+    if (
+      pdfSrc103.includes('dirMatch?.contacts') ||
+      !pdfSrc103.includes('[trimmed, ...prev]') ||
+      !pdfSrc103.includes("[...prev, 'NEW SPECIFICATION']")
+    ) {
+      failures103.push('OfficialQuotationDocument still dumps dirMatch.contacts on reopen or missing top/bottom add-line order')
+    }
+
+    if (failures103.length === 0) {
+      logResult(103, 'Fast Staff Calculator Load, Clean kind_att Reopen & Top/Bottom Red Specs Order', 'PASSED',
+        'Verified hasFullProjectPayload Staff hydration, skipped redundant Staff templateList/calculateServer calls, in-memory member/template/client caches, clean Kind Att reopen without auto-dumping all contacts, and top-prepend vs bottom-append Description of Goods buttons.')
+    } else {
+      logResult(103, 'Fast Staff Calculator Load, Clean kind_att Reopen & Top/Bottom Red Specs Order', 'FAILED', failures103.join(' | '))
+    }
+  } catch (e) {
+    logResult(103, 'Fast Staff Calculator Load, Clean kind_att Reopen & Top/Bottom Red Specs Order', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

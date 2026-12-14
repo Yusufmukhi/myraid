@@ -1440,9 +1440,11 @@ export function OfficialQuotationDocument({
     const savedContactVal = saved.buyer_contact || (saved as any).contact || (saved as any).phone || (saved as any).mobile || ''
     const isOldHardcodedContact = savedContactVal === '+91 7396822424'
     const resolvedContact = (!isOldHardcodedContact && savedContactVal) ? savedContactVal : (dirMatch?.contact || '')
-    const resolvedContacts = (Array.isArray(saved.contacts) && saved.contacts.length > 0)
+    // Never dump all Client Directory contacts onto PDF when reopening a quotation:
+    // keep only contacts explicitly saved on this quotation (extra client contacts remain available in dropdown).
+    const resolvedContacts = Array.isArray(saved.contacts)
       ? saved.contacts
-      : (Array.isArray(dirMatch?.contacts) ? dirMatch.contacts : [])
+      : []
     const resolvedExtra = Array.isArray(saved.extra_fields)
       ? saved.extra_fields
       : (Array.isArray(dirMatch?.extra_fields) ? dirMatch.extra_fields : [])
@@ -1647,7 +1649,9 @@ export function OfficialQuotationDocument({
           : [])
 
       const loadedContacts = Array.isArray(cl.contacts)
-        ? cl.contacts.filter((cp) => !(cp.name === cl.kind_att && cp.phone === cl.contact && cp.name.trim().length > 0))
+        ? cl.contacts
+            .filter((cp) => !(cp.name === cl.kind_att && cp.phone === cl.contact && cp.name.trim().length > 0))
+            .map((cp) => ({ ...cp, visible: false }))
         : []
 
       return {
@@ -6718,12 +6722,12 @@ export function OfficialQuotationDocument({
                       </div>
                     </div>
 
-                    {/* Quick Add Custom Red Spec Input */}
+                    {/* Top Quick Add Line (Inserts at First / Top) */}
                     <div style={{ display: 'flex', gap: '4px', marginBottom: '8px' }}>
                       <input
                         type="text"
                         className="option-input-field"
-                        placeholder="Add custom red spec (e.g. POWDER COATED RAL 7035)"
+                        placeholder="Add custom red spec at top (e.g. POWDER COATED RAL 7035)"
                         value={customRedSpecDraft}
                         onChange={(e) => setCustomRedSpecDraft(e.target.value)}
                         onKeyDown={(e) => {
@@ -6731,7 +6735,7 @@ export function OfficialQuotationDocument({
                             e.preventDefault()
                             const trimmed = customRedSpecDraft.trim().toUpperCase()
                             if (trimmed) {
-                              setRedSpecs((prev) => [...prev, trimmed])
+                              setRedSpecs((prev) => [trimmed, ...prev])
                               setCustomRedSpecDraft('')
                             }
                           }
@@ -6741,16 +6745,19 @@ export function OfficialQuotationDocument({
                       <button
                         type="button"
                         className="btn ghost xs"
+                        title="Add line at the top (first position)"
                         onClick={() => {
                           const trimmed = customRedSpecDraft.trim().toUpperCase()
                           if (trimmed) {
-                            setRedSpecs((prev) => [...prev, trimmed])
+                            setRedSpecs((prev) => [trimmed, ...prev])
                             setCustomRedSpecDraft('')
+                          } else {
+                            setRedSpecs((prev) => ['NEW SPECIFICATION', ...prev])
                           }
                         }}
                         style={{ fontSize: '11px', color: '#b91c1c', borderColor: '#fca5a5', padding: '0 8px' }}
                       >
-                        + Add
+                        + Add Top
                       </button>
                     </div>
 
