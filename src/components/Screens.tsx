@@ -21,46 +21,15 @@ function Shell({ children, wide }: { children: React.ReactNode; wide?: boolean }
   return (
     <div className="auth-shell">
       <div className="auth-brand">
-        <div className="auth-brand-top">
-          <Logo light />
-          <span className="auth-brand-badge">Quotation Suite</span>
-        </div>
-
+        <Logo light />
         <div className="auth-hero">
-          <span className="auth-kicker">Myriad Storage Systems</span>
-          <h1>Precision costing &amp; quotations in seconds.</h1>
+          <h1>Costing &amp; Quotations</h1>
           <p className="auth-lead">
-            Every engineering formula from your costing sheets — steel, trolley, powder coating, labour, and GST — calculated live and synced across your team.
+            Prepare accurate estimates, sheets, and client quotations for Myriad Storage Systems.
           </p>
-
-          <div className="auth-feature-list">
-            <div className="auth-feature-item">
-              <div className="auth-feature-icon">{Icon.layers}</div>
-              <div>
-                <strong>15-Sheet Formula Parity</strong>
-                <span>Real-time server-verified calculations &amp; C2C costing</span>
-              </div>
-            </div>
-            <div className="auth-feature-item">
-              <div className="auth-feature-icon">{Icon.fileText}</div>
-              <div>
-                <strong>Official PDF &amp; Multi-System Quotes</strong>
-                <span>Set-wise &amp; unit-wise proposals, Excel exports, and revisions</span>
-              </div>
-            </div>
-            <div className="auth-feature-item">
-              <div className="auth-feature-icon">{Icon.shield}</div>
-              <div>
-                <strong>Role-Secured Order Pipeline</strong>
-                <span>Approvals, client directory sync, and production tracking</span>
-              </div>
-            </div>
-          </div>
         </div>
-
         <div className="auth-brand-footer">
-          <span className="auth-status-dot" aria-hidden />
-          <span>Encrypted Workspace · Role-Based Access Control</span>
+          Myriad Storage System LLP
         </div>
       </div>
 
@@ -210,42 +179,34 @@ export function AuthScreen({ onAuth }: { onAuth: (s: Session) => void }) {
   return (
     <Shell>
       <div className="auth-card-head">
-        <span className="auth-eyebrow">
-          {Icon.lock}
-          <span>Workspace Sign In</span>
-        </span>
-        <h2>Welcome back</h2>
+        <h2>Sign in</h2>
         <p className="muted tiny">
-          Sign in with your registered email address or username to continue.
+          Enter your email or username and password.
         </p>
       </div>
 
       <form onSubmit={submit} className="form auth-form">
         <label>
-          <span>Email or Username</span>
-          <div className="auth-input-wrap">
-            <span className="auth-input-icon" aria-hidden>{Icon.users}</span>
-            <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              autoComplete="username"
-              placeholder="name@myriadstoragesystem.com or username"
-              autoFocus
-              required
-            />
-          </div>
+          <span>Email or username</span>
+          <input
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoComplete="username"
+            placeholder="name@company.com"
+            autoFocus
+            required
+          />
         </label>
 
         <label>
           <span>Password</span>
           <div className="auth-input-wrap">
-            <span className="auth-input-icon" aria-hidden>{Icon.lock}</span>
             <input
               type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
-              placeholder="Enter your password"
+              placeholder="Password"
               className="has-toggle"
               required
             />
@@ -257,12 +218,12 @@ export function AuthScreen({ onAuth }: { onAuth: (s: Session) => void }) {
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? (
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                   <path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24" />
                   <line x1="1" y1="1" x2="23" y2="23" />
                 </svg>
               ) : (
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                   <circle cx="12" cy="12" r="3" />
                 </svg>
@@ -278,30 +239,18 @@ export function AuthScreen({ onAuth }: { onAuth: (s: Session) => void }) {
               checked={rememberMe}
               onChange={(e) => setRememberMe(e.target.checked)}
             />
-            <span>Remember this device</span>
+            <span>Remember me</span>
           </label>
         </div>
 
-        {/* Dynamic Brute Force / Lockout Warnings */}
         {err && (
           <div className={`auth-alert ${isAccountLocked ? 'locked' : isLockoutWarning ? 'warn' : 'error'}`}>
-            <span className="auth-alert-icon" aria-hidden>{isAccountLocked ? Icon.lock : Icon.info}</span>
             <span>{err}</span>
           </div>
         )}
 
-        <button className="btn primary lg auth-submit" disabled={busy}>
-          {busy ? (
-            <>
-              <Spinner size={16} />
-              <span>Signing in…</span>
-            </>
-          ) : (
-            <>
-              <span>Sign in</span>
-              {Icon.arrowRight}
-            </>
-          )}
+        <button className="btn primary auth-submit" disabled={busy}>
+          {busy ? <Spinner size={16} /> : 'Sign in'}
         </button>
       </form>
 
