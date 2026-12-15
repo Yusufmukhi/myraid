@@ -4671,7 +4671,7 @@ export function OfficialQuotationDocument({
 
                             {(s.items || []).map((it, itIdx) => {
                               const currentSl = itIdx + 1
-                              const systemBreakdownRows = s.breakdown?.rows || breakdownResult.rows
+                              const systemBreakdownRows = sets.length > 1 ? (s.breakdown?.rows || []) : (s.breakdown?.rows || breakdownResult.rows)
                               const matchRow = systemBreakdownRows.find((r: any) =>
                                 (it.model_code && r.model_code === it.model_code) ||
                                 (it.model_name && r.model_name && it.model_name.trim().toLowerCase() === r.model_name.trim().toLowerCase()) ||

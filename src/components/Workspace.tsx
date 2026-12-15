@@ -860,12 +860,25 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     if (!currentProject) return
     try {
       const res = await api.projectDuplicate(session.token, currentProject.id, copyName, false)
-      const inputsToSave = latestData?.inputs || currentProject.inputs
-      const foToSave = latestData?.formula_overrides || currentProject.formula_overrides
-      const totalToSave = latestData?.total ?? currentProject.total
       const rawSummaryToSave = latestData?.summary
         ? { ...currentProject.summary, ...latestData.summary }
         : (currentProject.summary || {})
+      const primarySysOv =
+        rawSummaryToSave?.quotation_mode !== 'unit_wise' &&
+        Array.isArray(rawSummaryToSave?.systems) &&
+        rawSummaryToSave.systems[0]?.overrides &&
+        Object.keys(rawSummaryToSave.systems[0].overrides).length > 0
+          ? rawSummaryToSave.systems[0].overrides
+          : null
+      const primarySysFo =
+        rawSummaryToSave?.quotation_mode !== 'unit_wise' &&
+        Array.isArray(rawSummaryToSave?.systems) &&
+        rawSummaryToSave.systems[0]?.formulaOverrides
+          ? rawSummaryToSave.systems[0].formulaOverrides
+          : null
+      const inputsToSave = primarySysOv || latestData?.inputs || currentProject.inputs
+      const foToSave = primarySysFo || latestData?.formula_overrides || currentProject.formula_overrides
+      const totalToSave = latestData?.total ?? currentProject.total
       const revNow = new Date()
       const summaryToSave = buildRevisionSummary(rawSummaryToSave, res.name || copyName, revNow)
 

@@ -273,7 +273,12 @@ export function buildRevisionSummary(
   revisionName: string,
   now: Date = new Date(),
 ): Record<string, any> {
-  const next: Record<string, any> = { ...(baseSummary || {}) }
+  let next: Record<string, any>
+  try {
+    next = JSON.parse(JSON.stringify(baseSummary || {}))
+  } catch {
+    next = { ...(baseSummary || {}) }
+  }
   delete next.order_details
   delete next.verified_total
   delete next.verification_signature

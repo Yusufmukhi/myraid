@@ -770,7 +770,22 @@ export function CalculatorPage({
   }
 
   const buildNormalizedProjectOverrides = (srcProj: Project): Overrides => {
-    const baseOv = sanitizeOverrides(srcProj.inputs ?? {})
+    const projectBaseOv = sanitizeOverrides(srcProj.inputs ?? {})
+    const sys0Ov =
+      srcProj.summary?.quotation_mode !== 'unit_wise' &&
+      Array.isArray(srcProj.summary?.systems) &&
+      srcProj.summary.systems[0]?.overrides &&
+      Object.keys(srcProj.summary.systems[0].overrides).length > 0
+        ? sanitizeOverrides(srcProj.summary.systems[0].overrides)
+        : null
+    const baseOv: Overrides = sys0Ov ? { ...sys0Ov } : projectBaseOv
+    if (sys0Ov) {
+      for (const sharedKey of ['Total cal!N24', 'Total cal!N25', 'Total cal!B49', '__profit_pct', 'Total cal!C26', '__discount_pct', '__include_installation', '__special_discount']) {
+        if (baseOv[sharedKey] === undefined && projectBaseOv[sharedKey] !== undefined) {
+          baseOv[sharedKey] = projectBaseOv[sharedKey]
+        }
+      }
+    }
     if (baseOv['__include_installation'] === undefined) {
       baseOv['__include_installation'] = resolveProjectIncludeInstallation(srcProj) ? 1 : 0
     }
@@ -778,6 +793,18 @@ export function CalculatorPage({
       baseOv['__special_discount'] = 1
     }
     return baseOv
+  }
+
+  const buildNormalizedPrimaryFormulaOverrides = (srcProj: Project): Record<string, string> => {
+    if (
+      srcProj.summary?.quotation_mode !== 'unit_wise' &&
+      Array.isArray(srcProj.summary?.systems) &&
+      srcProj.summary.systems[0]?.formulaOverrides &&
+      Object.keys(srcProj.summary.systems[0].formulaOverrides).length > 0
+    ) {
+      return srcProj.summary.systems[0].formulaOverrides
+    }
+    return srcProj.formula_overrides ?? {}
   }
 
   const normalizeProjectSystemsForSnapshot = (srcProj: Project, cleanBaseOv: Overrides) => {
@@ -797,14 +824,22 @@ export function CalculatorPage({
       ]
     }
     if (srcProj.summary?.systems && Array.isArray(srcProj.summary.systems) && srcProj.summary.systems.length > 0) {
-      return srcProj.summary.systems.map((s: any, idx: number) => ({
-        ...s,
-        quantity: (!s.quantity || Number(s.quantity) < 1) ? 1 : Number(s.quantity),
-        overrides: cleanOverrides(wb, sanitizeOverrides(s.overrides || {})),
-        formulaOverrides: s.formulaOverrides || {},
-        includeInstallation: s.includeInstallation ?? resolvedIncInst,
-        extraAmount: Number(s.extraAmount ?? (idx === 0 ? (srcProj.inputs?.['__extra_amount'] ?? srcProj.summary?.extra_amount ?? 0) : 0)),
-      }))
+      const seenIds = new Set<string>()
+      return srcProj.summary.systems.map((s: any, idx: number) => {
+        const rawId = s.id ? String(s.id) : String(idx + 1)
+        const uniqueId = seenIds.has(rawId) ? `${rawId}_${idx + 1}` : rawId
+        seenIds.add(uniqueId)
+        return {
+          ...s,
+          id: uniqueId,
+          name: s.name || `SYSTEM ${String.fromCharCode(65 + idx)}`,
+          quantity: (!s.quantity || Number(s.quantity) < 1) ? 1 : Number(s.quantity),
+          overrides: cleanOverrides(wb, sanitizeOverrides(s.overrides || {})),
+          formulaOverrides: s.formulaOverrides || {},
+          includeInstallation: s.includeInstallation ?? resolvedIncInst,
+          extraAmount: Number(s.extraAmount ?? (idx === 0 ? (srcProj.inputs?.['__extra_amount'] ?? srcProj.summary?.extra_amount ?? 0) : 0)),
+        }
+      })
     }
     return [
       {
@@ -822,7 +857,7 @@ export function CalculatorPage({
 
   const [overrides, setOverrides] = useState<Overrides>(() => buildNormalizedProjectOverrides(project))
 
-  const [formulaOverrides, setFormulaOverrides] = useState<Record<string, string>>(project.formula_overrides ?? {})
+  const [formulaOverrides, setFormulaOverrides] = useState<Record<string, string>>(() => buildNormalizedPrimaryFormulaOverrides(project))
 
   const [baseline, setBaseline] = useState(() => {
     const baselineSrc = savedProjectBaseline || project
@@ -839,7 +874,7 @@ export function CalculatorPage({
       initSystems,
       0,
       cleanBaseOv,
-      baselineSrc.formula_overrides ?? {},
+      buildNormalizedPrimaryFormulaOverrides(baselineSrc),
       Number(baselineSrc.inputs?.['__extra_amount'] ?? baselineSrc.summary?.extra_amount ?? 0),
       resolvedIncInst,
       wb,
@@ -859,6 +894,7 @@ export function CalculatorPage({
 
 
   const [saving, setSaving] = useState(false)
+  const lastSavedProjPayloadRef = useRef<{ inputs: Overrides; formula_overrides: Record<string, string>; total: number; summary: any } | null>(null)
   const saveInFlightRef = useRef(false)
 
   const [showRecalcModal, setShowRecalcModal] = useState(false)
@@ -1192,12 +1228,20 @@ export function CalculatorPage({
       ]
     }
     if (project.summary?.systems && Array.isArray(project.summary.systems) && project.summary.systems.length > 0) {
-      return project.summary.systems.map((s: any, idx: number) => ({
-        ...s,
-        quantity: (!s.quantity || Number(s.quantity) < 1) ? 1 : Number(s.quantity),
-        extraAmount: Number(s.extraAmount ?? (idx === 0 ? (project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0) : 0)),
-        includeInstallation: s.includeInstallation ?? resolvedIncInst,
-      }))
+      const seenIds = new Set<string>()
+      return project.summary.systems.map((s: any, idx: number) => {
+        const rawId = s.id ? String(s.id) : String(idx + 1)
+        const uniqueId = seenIds.has(rawId) ? `${rawId}_${idx + 1}` : rawId
+        seenIds.add(uniqueId)
+        return {
+          ...s,
+          id: uniqueId,
+          name: s.name || `SYSTEM ${String.fromCharCode(65 + idx)}`,
+          quantity: (!s.quantity || Number(s.quantity) < 1) ? 1 : Number(s.quantity),
+          extraAmount: Number(s.extraAmount ?? (idx === 0 ? (project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0) : 0)),
+          includeInstallation: s.includeInstallation ?? resolvedIncInst,
+        }
+      })
     }
     return [
       {
@@ -1335,7 +1379,7 @@ export function CalculatorPage({
     delete cleanOverridesForNewSys['__extra_amount']
 
     const newSys = {
-      id: String(Date.now()),
+      id: `${Date.now()}_${nextIdx + 1}`,
       name: `SYSTEM ${nextChar}`,
       quantity: 1,
       unit: 'SET',
@@ -1370,7 +1414,7 @@ export function CalculatorPage({
 
     const cloned: any = {
       ...source,
-      id: String(Date.now()),
+      id: `${Date.now()}_${systems.length + 1}`,
       name: `SYSTEM ${nextChar}`,
       overrides: cleanOverridesForDup,
       extraAmount: 0,
@@ -1911,8 +1955,22 @@ export function CalculatorPage({
   }
   const [serverSynced, setServerSynced] = useState(false)
   const [serverQuote, setServerQuote] = useState<any>(() => {
-    if (project.summary && project.summary.sales && Array.isArray(project.summary.models)) {
-      return { summary: project.summary, computed_total: project.total, c2c_summary: project.summary?.c2cSummary, total_combined_bodies: project.summary?.total_combined_bodies }
+    const sys0Summary = project.summary?.systems?.[0]?.summary
+    const initSummary = (Array.isArray(project.summary?.systems) && project.summary.systems.length > 1 && sys0Summary?.models)
+      ? sys0Summary
+      : project.summary
+    if (initSummary && initSummary.sales && Array.isArray(initSummary.models)) {
+      const hasAllSysSummaries = Array.isArray(project.summary?.systems) &&
+        project.summary.systems.length > 0 &&
+        project.summary.systems.every((s: any) => s?.summary?.models)
+      return {
+        active_system_idx: 0,
+        summary: initSummary,
+        ...(hasAllSysSummaries ? { systems: project.summary.systems } : {}),
+        computed_total: project.total,
+        c2c_summary: project.summary?.c2cSummary,
+        total_combined_bodies: project.summary?.total_combined_bodies,
+      }
     }
     return null
   })
@@ -2832,11 +2890,16 @@ export function CalculatorPage({
         }
       }
 
+      const primaryTopSummary =
+        effectiveSystems.length > 1 && activeSystemIdx !== 0 && effectiveSystems[0]?.summary?.models
+          ? effectiveSystems[0].summary
+          : serverSummary
+
       const updatedSummary = {
 
         ...project.summary,
 
-        ...serverSummary,
+        ...primaryTopSummary,
 
         systems: effectiveSystems,
 
@@ -2945,9 +3008,9 @@ export function CalculatorPage({
 
         status: effectiveStatus,
 
-        inputs: (syncedEffectiveSystems[0]?.overrides || savedActiveOverrides),
+        inputs: primaryInputs,
 
-        formula_overrides: formulaOverrides,
+        formula_overrides: primaryFO,
 
         total: serverTotal,
 
@@ -2955,6 +3018,13 @@ export function CalculatorPage({
 
         updated_at: new Date().toISOString(),
 
+      }
+
+      lastSavedProjPayloadRef.current = {
+        inputs: primaryInputs,
+        formula_overrides: primaryFO,
+        total: serverTotal,
+        summary: updatedSummary,
       }
 
       onDirtyChange?.(false)
@@ -3399,9 +3469,17 @@ export function CalculatorPage({
       ...(pdfAuditChanges.length > 0 ? { changes: pdfAuditChanges } : {}),
     }
 
+    const primaryInputsForUpdate = quotationMode === 'unit_wise'
+      ? finalCleanOverrides
+      : cleanOverrides(wb, updatedSystemsList[0]?.overrides || finalCleanOverrides)
+    const primaryFOForUpdate = quotationMode === 'unit_wise'
+      ? formulaOverrides
+      : (updatedSystemsList[0]?.formulaOverrides || formulaOverrides)
+
     const updatedProject: Project = {
       ...project,
-      inputs: cleanOverrides(wb, nextOverrides),
+      inputs: primaryInputsForUpdate,
+      formula_overrides: primaryFOForUpdate,
       total: finalSales,
       summary: updatedSummary,
       updated_at: new Date().toISOString(),
@@ -3429,8 +3507,8 @@ export function CalculatorPage({
         project.id,
         name,
         status,
-        cleanOverrides(wb, nextOverrides),
-        formulaOverrides,
+        primaryInputsForUpdate,
+        primaryFOForUpdate,
         finalSales,
         updatedSummary,
         pdfAuditNote,
@@ -3443,6 +3521,44 @@ export function CalculatorPage({
       toast((err as Error).message, 'err')
       throw err
     }
+  }
+
+
+
+  const handleCreateRevisionOrCopy = async (targetName: string) => {
+    const cleanTarget = targetName.trim()
+    if (!cleanTarget) return
+    if (dirty) {
+      const ok = await save()
+      if (!ok) return
+    }
+    const savedSnap = dirty ? lastSavedProjPayloadRef.current : null
+    const liveCleanedOverrides = cleanOverrides(wb, overrides)
+    const liveSystems = savedSnap?.summary?.systems || getEffectiveSystems(overrides, formulaOverrides)
+    const primaryInputs = quotationMode === 'unit_wise'
+      ? (savedSnap?.inputs || liveCleanedOverrides)
+      : cleanOverrides(wb, liveSystems[0]?.overrides || savedSnap?.inputs || liveCleanedOverrides)
+    const primaryFO = quotationMode === 'unit_wise'
+      ? (savedSnap?.formula_overrides || formulaOverrides)
+      : (liveSystems[0]?.formulaOverrides || savedSnap?.formula_overrides || formulaOverrides)
+    const primarySummary = savedSnap?.summary || {
+      ...project.summary,
+      ...(activeSystemIdx === 0 ? summary : (liveSystems[0]?.summary || summary)),
+      systems: liveSystems,
+      quotation_sets: compiledSets,
+      quotation_mode: project.summary?.quotation_mode === 'unit_breakdown' ? 'unit_breakdown' : quotationMode,
+      extra_amount: extraAmount,
+      include_installation: includeInstallation,
+      profit_pct: profitPct,
+      discount_pct: discountPct,
+    }
+    const liveSummary = buildRevisionSummary(primarySummary, cleanTarget)
+    onSaveAsCopy(cleanTarget, {
+      inputs: primaryInputs,
+      formula_overrides: primaryFO,
+      total: savedSnap?.total ?? (allSystemsTotals.sales || (summary.sales * Math.max(1, activeSysQty))),
+      summary: liveSummary,
+    })
   }
 
 
@@ -7954,35 +8070,10 @@ export function CalculatorPage({
                 disabled={!reviseName.trim()}
 
                 onClick={() => {
-
                   if (!reviseName.trim()) return
                   const revTarget = reviseName.trim()
                   setShowReviseModal(false)
-                  const liveCleanedOverrides = cleanOverrides(wb, overrides)
-                  const liveSystems = getEffectiveSystems(overrides, formulaOverrides)
-                  const liveSummary = buildRevisionSummary({
-                    ...project.summary,
-                    ...summary,
-                    systems: liveSystems,
-                    quotation_sets: compiledSets,
-                    quotation_mode: project.summary?.quotation_mode === 'unit_breakdown' ? 'unit_breakdown' : quotationMode,
-                    extra_amount: extraAmount,
-                    include_installation: includeInstallation,
-                    profit_pct: profitPct,
-                    discount_pct: discountPct,
-                  }, revTarget)
-                  const livePayload = {
-                    inputs: liveCleanedOverrides,
-                    formula_overrides: formulaOverrides,
-                    total: allSystemsTotals.sales || (summary.sales * Math.max(1, activeSysQty)),
-                    summary: liveSummary,
-                  }
-                  if (dirty) {
-                    save().then(() => onSaveAsCopy(revTarget, livePayload)).catch(() => onSaveAsCopy(revTarget, livePayload))
-                  } else {
-                    onSaveAsCopy(revTarget, livePayload)
-                  }
-
+                  void handleCreateRevisionOrCopy(revTarget)
                 }}
 
               >
@@ -8056,35 +8147,10 @@ export function CalculatorPage({
                 className="btn primary"
 
                 onClick={() => {
-
                   if (!copyName.trim()) return
                   const copyTarget = copyName.trim()
                   setShowCopyModal(false)
-                  const liveCleanedOverrides = cleanOverrides(wb, overrides)
-                  const liveSystems = getEffectiveSystems(overrides, formulaOverrides)
-                  const liveSummary = buildRevisionSummary({
-                    ...project.summary,
-                    ...summary,
-                    systems: liveSystems,
-                    quotation_sets: compiledSets,
-                    quotation_mode: project.summary?.quotation_mode === 'unit_breakdown' ? 'unit_breakdown' : quotationMode,
-                    extra_amount: extraAmount,
-                    include_installation: includeInstallation,
-                    profit_pct: profitPct,
-                    discount_pct: discountPct,
-                  }, copyTarget)
-                  const livePayload = {
-                    inputs: liveCleanedOverrides,
-                    formula_overrides: formulaOverrides,
-                    total: allSystemsTotals.sales || (summary.sales * Math.max(1, activeSysQty)),
-                    summary: liveSummary,
-                  }
-                  if (dirty) {
-                    save().then(() => onSaveAsCopy(copyTarget, livePayload)).catch(() => onSaveAsCopy(copyTarget, livePayload))
-                  } else {
-                    onSaveAsCopy(copyTarget, livePayload)
-                  }
-
+                  void handleCreateRevisionOrCopy(copyTarget)
                 }}
 
               >
@@ -8512,11 +8578,15 @@ export function CalculatorPage({
         const savedSystemsArr: any[] = Array.isArray(savedSumObj.systems) ? savedSumObj.systems : []
         const savedSets = (Array.isArray(savedSumObj.quotation_sets) && savedSumObj.quotation_sets.length > 0)
           ? savedSumObj.quotation_sets.map((s: any, idx: number) => {
+              const idIsUnique = s?.id !== undefined && savedSumObj.quotation_sets.filter((q: any) => String(q?.id) === String(s.id)).length === 1
               const liveMatch = !effectiveDirty
-                ? (compiledSets.find((cs: any) => cs?.id !== undefined && s?.id !== undefined && String(cs.id) === String(s.id)) ?? compiledSets[idx])
+                ? (idIsUnique
+                    ? (compiledSets.find((cs: any) => cs?.id !== undefined && String(cs.id) === String(s.id)) ?? compiledSets[idx])
+                    : compiledSets[idx])
                 : undefined
+              const sysIdIsUnique = s?.id !== undefined && savedSystemsArr.filter((sys: any) => String(sys?.id) === String(s.id)).length === 1
               const sysMatch =
-                savedSystemsArr.find((sys: any) => sys?.id !== undefined && s?.id !== undefined && String(sys.id) === String(s.id)) ??
+                (sysIdIsUnique ? savedSystemsArr.find((sys: any) => sys?.id !== undefined && String(sys.id) === String(s.id)) : undefined) ??
                 savedSystemsArr[idx]
               const resolvedTrack = liveMatch?.track_count
                 ? Math.max(1, Math.round(Number(liveMatch.track_count) || 2))

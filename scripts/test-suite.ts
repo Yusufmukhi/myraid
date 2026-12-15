@@ -6917,6 +6917,104 @@ async function runAllTests() {
     logResult(104, 'Client Modal No Backdrop Close & Preserve Unsaved Red Specs on Tab Focus', 'FAILED', (e as Error).message)
   }
 
+  // Test 105: Multi-System Revise Isolation (SYSTEM A & SYSTEM B Never Overwrite Each Other)
+  try {
+    const failures105: string[] = []
+    const calcSrc105 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const wsSrc105 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const projSrc105 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const pdfSrc105 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+
+    // 1. Verify buildRevisionSummary deep-clones systems and quotation_sets
+    const origSysSummary = {
+      quotation_mode: 'set_wise',
+      systems: [
+        { id: '1', name: 'SYSTEM A', quantity: 1, overrides: { 'Total cal!G4': 4 } },
+        { id: '2', name: 'SYSTEM B', quantity: 2, overrides: { 'Total cal!G4': 10 } },
+      ],
+      quotation_sets: [
+        { id: '1', system_title: 'SYSTEM A', quantity: 1, rate: 100000, amount: 100000 },
+        { id: '2', system_title: 'SYSTEM B', quantity: 2, rate: 250000, amount: 500000 },
+      ],
+    }
+    const revSum105 = buildRevisionSummary(origSysSummary, 'QTN NO 500-A')
+    revSum105.systems[1].overrides['Total cal!G4'] = 99
+    revSum105.quotation_sets[1].rate = 999999
+    if (origSysSummary.systems[1].overrides['Total cal!G4'] !== 10 || origSysSummary.quotation_sets[1].rate !== 250000) {
+      failures105.push('buildRevisionSummary mutated source systems/quotation_sets references')
+    }
+
+    // 2. Verify buildCompiledQuotationSets preserves distinct System A and System B when activeSystemIdx === 1 (SYSTEM B)
+    const wb105 = new Workbook(rawWb, SERVER_CONSTANTS)
+    const ovA105: Record<string, any> = { 'Total cal!A3': 4, 'Total cal!G4': 4, 'Total cal!G8': 0, 'Total cal!G12': 0, 'Total cal!G16': 0, 'Total cal!G20': 0 }
+    const ovB105: Record<string, any> = { 'Total cal!A3': 8, 'Total cal!G4': 12, 'Total cal!G8': 2, 'Total cal!G12': 1, 'Total cal!G16': 0, 'Total cal!G20': 0 }
+    wb105.setOverrides(ovB105)
+    const sumB105 = summarize(wb105, 25, 0, true, 0, false)
+    const bdB105 = computeUnitWiseBreakdown(sumB105, wb105, true, 25, 0, sumB105.bodies, 0)
+    const compiled105 = buildCompiledQuotationSets({
+      liveSystems: [
+        { id: 'sysA', name: 'SYSTEM A', quantity: 1, unit: 'SET', overrides: ovA105, formulaOverrides: {}, includeInstallation: true, extraAmount: 0 },
+        { id: 'sysB', name: 'SYSTEM B', quantity: 2, unit: 'SET', overrides: ovB105, formulaOverrides: {}, includeInstallation: true, extraAmount: 0 },
+      ],
+      activeSystemIdx: 1,
+      activeOverrides: ovB105,
+      activeFormulaOverrides: {},
+      templateFormulaOverrides: {},
+      activeSummary: sumB105,
+      activeBreakdown: bdB105,
+      wb: wb105,
+      profitPct: 25,
+      discountPct: 0,
+      includeInstallation: true,
+      extraAmount: 0,
+      specialDiscount: false,
+      isAdminOrOwner: true,
+      bayInput: '4',
+      projectInputs: ovA105,
+      serverSystems: null,
+      useServerSetRates: false,
+      systemBreakdowns: [],
+      totalCombinedBodies: 40,
+      computeBreakdown: computeUnitWiseBreakdown,
+    })
+    if (
+      compiled105.length !== 2 ||
+      compiled105[0].system_title !== 'SYSTEM A' ||
+      compiled105[1].system_title !== 'SYSTEM B' ||
+      compiled105[0].rate === compiled105[1].rate ||
+      compiled105[0].items?.[0]?.unit_qty !== 4 ||
+      compiled105[1].items?.[0]?.unit_qty !== 12
+    ) {
+      failures105.push(`buildCompiledQuotationSets collapsed System A & B: ${JSON.stringify(compiled105.map((c: any) => ({ t: c.system_title, r: c.rate, q: c.items?.[0]?.unit_qty })))}`)
+    }
+
+    // 3. Verify UI/save/revise guards against cross-system overwrite
+    if (
+      !calcSrc105.includes('sys0Ov') ||
+      !calcSrc105.includes('buildNormalizedPrimaryFormulaOverrides') ||
+      !calcSrc105.includes('handleCreateRevisionOrCopy') ||
+      !calcSrc105.includes('primaryTopSummary') ||
+      !calcSrc105.includes('active_system_idx: 0')
+    ) {
+      failures105.push('CalculatorPage missing primary system isolation in init/save/revise')
+    }
+    if (!wsSrc105.includes('primarySysOv') || !projSrc105.includes('revInputs')) {
+      failures105.push('Workspace/ProjectsPage missing primarySysOv/revInputs guard on Revise')
+    }
+    if (!pdfSrc105.includes('sets.length > 1 ? (s.breakdown?.rows || []) : (s.breakdown?.rows || breakdownResult.rows)')) {
+      failures105.push('OfficialQuotationDocument still falls back to System A breakdownResult.rows in multi-system mode')
+    }
+
+    if (failures105.length === 0) {
+      logResult(105, 'Multi-System Revise Isolation (SYSTEM A & SYSTEM B)', 'PASSED',
+        `Verified independent SYSTEM A (4 DFMU, ₹${compiled105[0].rate}) vs SYSTEM B (12 DFMU, ₹${compiled105[1].rate}) across buildRevisionSummary, buildCompiledQuotationSets, CalculatorPage init/save/revise, Workspace, ProjectsPage, and OfficialQuotationDocument.`)
+    } else {
+      logResult(105, 'Multi-System Revise Isolation (SYSTEM A & SYSTEM B)', 'FAILED', failures105.join(' | '))
+    }
+  } catch (e) {
+    logResult(105, 'Multi-System Revise Isolation (SYSTEM A & SYSTEM B)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -784,14 +784,27 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
       const res = await api.projectDuplicate(session.token, reviseProj.id, nm, false)
       const revNow = new Date()
       const revSummary = buildRevisionSummary(fullSrc.summary, res.name || nm, revNow)
+      const revInputs =
+        revSummary?.quotation_mode !== 'unit_wise' &&
+        Array.isArray(revSummary?.systems) &&
+        revSummary.systems[0]?.overrides &&
+        Object.keys(revSummary.systems[0].overrides).length > 0
+          ? revSummary.systems[0].overrides
+          : fullSrc.inputs
+      const revFO =
+        revSummary?.quotation_mode !== 'unit_wise' &&
+        Array.isArray(revSummary?.systems) &&
+        revSummary.systems[0]?.formulaOverrides
+          ? revSummary.systems[0].formulaOverrides
+          : fullSrc.formula_overrides
       try {
         await api.projectUpdate(
           session.token,
           res.id,
           res.name,
           'quoted',
-          fullSrc.inputs,
-          fullSrc.formula_overrides,
+          revInputs,
+          revFO,
           fullSrc.total,
           revSummary,
           `Revision ${res.name} created - Status set to Quoted`,
@@ -802,8 +815,8 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
           res.id,
           res.name,
           'quoted',
-          fullSrc.inputs,
-          fullSrc.formula_overrides,
+          revInputs,
+          revFO,
           fullSrc.total,
           revSummary,
           `Revision ${res.name} created`,
