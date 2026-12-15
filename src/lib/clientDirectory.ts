@@ -161,6 +161,45 @@ function recordLocalClientPref(client: Pick<SavedClient, 'id' | 'name' | 'defaul
 }
 
 /**
+ * Resolves the display client name for a quotation project from its client_info,
+ * saved client directory (by client_id), or legacy raw inputs.
+ */
+export function resolveProjectClientName(
+  project: { summary?: any; inputs?: Record<string, any>; client_id?: string } | null | undefined,
+  orgId?: string,
+  preloadedClients?: SavedClient[],
+): string {
+  if (!project) return ''
+  const buyer = String(project.summary?.client_info?.buyer_name || '').trim()
+  if (buyer) return buyer
+
+  const clientId = String(
+    project.summary?.client_id ||
+    project.summary?.client_info?.client_id ||
+    project.client_id ||
+    '',
+  ).trim()
+  if (clientId) {
+    try {
+      const pool = Array.isArray(preloadedClients) && preloadedClients.length > 0
+        ? preloadedClients
+        : getSavedClients(orgId)
+      const matched = pool.find((c) => c.id === clientId) || (preloadedClients ? getSavedClients(orgId).find((c) => c.id === clientId) : undefined)
+      if (matched?.name) return matched.name.trim()
+    } catch {}
+  }
+
+  const clientInfoName = String(project.summary?.client_info?.client_name || '').trim()
+  if (clientInfoName) return clientInfoName
+
+  const rawInputs = project.inputs as Record<string, any> | undefined
+  const inputBuyer = rawInputs?.['buyer_name'] || rawInputs?.['client_name']
+  if (typeof inputBuyer === 'string' && inputBuyer.trim()) return inputBuyer.trim()
+
+  return ''
+}
+
+/**
  * Retrieves all saved clients for the given organisation.
  * Automatically purges any legacy hardcoded demo clients.
  */

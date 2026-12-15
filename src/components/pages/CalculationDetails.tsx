@@ -30,6 +30,7 @@ interface Props {
   org?: Org
   projectId?: string
   projectName?: string
+  clientName?: string
   initialWorkbookType?: 'actual' | 'c2c'
   hideWorkbookToggle?: boolean
   hideExcelDownload?: boolean
@@ -74,6 +75,7 @@ export function CalculationDetails({
   org,
   projectId,
   projectName,
+  clientName,
   initialWorkbookType,
   hideWorkbookToggle,
   hideExcelDownload,
@@ -537,6 +539,12 @@ export function CalculationDetails({
           <span className="chip primary">{currentSheetMeta.category}</span>
           <strong style={{ fontSize: '16px' }}>{name}</strong>
           <span className="tiny muted">{currentSheetMeta.desc}</span>
+          {clientName && (
+            <div className="top-client-name-badge" title={`Client: ${clientName}`}>
+              <span className="top-client-icon">{Icon.users}</span>
+              <span className="top-client-text">{clientName}</span>
+            </div>
+          )}
           {loadingSheets && (
             <span className="tiny muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: '#f8fafc', padding: '2px 8px', borderRadius: 4, border: '1px solid #e2e8f0' }}>
               ⏳ Syncing all 15 sheets from secure server...

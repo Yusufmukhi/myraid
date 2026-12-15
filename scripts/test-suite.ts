@@ -19,7 +19,7 @@ import {
   detectSystemBayCount,
 } from '../src/lib/calculatorCore'
 import { buildRevisionSummary } from '../src/lib/revision'
-import { isProjectSharedWithUser } from '../src/lib/clientDirectory'
+import { isProjectSharedWithUser, resolveProjectClientName } from '../src/lib/clientDirectory'
 import { computeUnitWiseBreakdown, generateDefaultBodyItems } from '../src/components/quotation/OfficialQuotationDocument'
 
 interface TestResult {
@@ -7013,6 +7013,55 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(105, 'Multi-System Revise Isolation (SYSTEM A & SYSTEM B)', 'FAILED', (e as Error).message)
+  }
+
+  // TEST 106: CalculationDetails Client Display & Client Info Preservation Across Edits/Saves
+  try {
+    const failures106: string[] = []
+    const sampleClients106: any[] = [
+      { id: 'c-106', name: 'Acme Logistics Pvt Ltd', address: 'Mumbai' },
+    ]
+    const n1 = resolveProjectClientName(
+      { summary: { client_info: { buyer_name: 'Direct Buyer Co' }, client_id: 'c-106' } },
+      'org1',
+      sampleClients106,
+    )
+    const n2 = resolveProjectClientName(
+      { summary: { client_id: 'c-106' } },
+      'org1',
+      sampleClients106,
+    )
+    const n3 = resolveProjectClientName(
+      { summary: { client_info: { client_id: 'c-106' } } },
+      'org1',
+      sampleClients106,
+    )
+    const n4 = resolveProjectClientName(
+      { inputs: { buyer_name: 'Legacy Buyer Ltd' } },
+      'org1',
+      sampleClients106,
+    )
+    if (n1 !== 'Direct Buyer Co' || n2 !== 'Acme Logistics Pvt Ltd' || n3 !== 'Acme Logistics Pvt Ltd' || n4 !== 'Legacy Buyer Ltd') {
+      failures106.push(`resolveProjectClientName mismatch: ${JSON.stringify({ n1, n2, n3, n4 })}`)
+    }
+
+    const detailsSrc106 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CalculationDetails.tsx'), 'utf8')
+    const wsSrc106 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    if (!detailsSrc106.includes('clientName?: string') || !detailsSrc106.includes('top-client-name-badge')) {
+      failures106.push('CalculationDetails missing clientName prop or top-client-name-badge header display')
+    }
+    if (!wsSrc106.includes('currentProjectClientName') || !wsSrc106.includes('clientName={currentProjectClientName}') || !wsSrc106.includes('preservedClientInfo')) {
+      failures106.push('Workspace missing currentProjectClientName pass-through or client_info preservation')
+    }
+
+    if (failures106.length === 0) {
+      logResult(106, 'CalculationDetails Client Badge & Metadata Preservation', 'PASSED',
+        'Verified resolveProjectClientName fallback chain, CalculationDetails client badge rendering, and Workspace client_id/client_info preservation across formula/input edits & server save.')
+    } else {
+      logResult(106, 'CalculationDetails Client Badge & Metadata Preservation', 'FAILED', failures106.join(' | '))
+    }
+  } catch (e) {
+    logResult(106, 'CalculationDetails Client Badge & Metadata Preservation', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

@@ -23,7 +23,7 @@ import { detectMultiSystemChanges } from '../../lib/auditDiff'
 
 import { fetchClientIp, getCachedClientIp } from '../../lib/clientInfo'
 
-import { getSavedClients, mergeClientSharedWith } from '../../lib/clientDirectory'
+import { getSavedClients, mergeClientSharedWith, resolveProjectClientName } from '../../lib/clientDirectory'
 
 import { Icon, Spinner, useUI } from '../ui'
 import { QuotationActivityModal } from '../ui/QuotationActivityModal'
@@ -960,22 +960,20 @@ export function CalculatorPage({
     setBayInput(String(currentBay))
   }, [currentBay])
 
-  const displayClientName = useMemo(() => {
-    const buyer = (project.summary?.client_info?.buyer_name || '').trim()
-    if (buyer) return buyer
-    const clientId = project.summary?.client_id
-    if (clientId) {
-      try {
-        const allClients = getSavedClients(org.id)
-        const matched = allClients.find((c) => c.id === clientId)
-        if (matched?.name) return matched.name.trim()
-      } catch {}
+  const [clientsVersion, setClientsVersion] = useState(0)
+  useEffect(() => {
+    const onClientsUpdated = () => setClientsVersion((v) => v + 1)
+    if (typeof window !== 'undefined') {
+      window.addEventListener('examcalc:clients-updated', onClientsUpdated)
+      return () => window.removeEventListener('examcalc:clients-updated', onClientsUpdated)
     }
-    const rawInputs = project.inputs as Record<string, any> | undefined
-    const inputBuyer = rawInputs?.['buyer_name'] || rawInputs?.['client_name']
-    if (typeof inputBuyer === 'string' && inputBuyer.trim()) return inputBuyer.trim()
-    return ''
-  }, [project.summary, project.inputs, org.id])
+    return undefined
+  }, [])
+
+  const displayClientName = useMemo(
+    () => resolveProjectClientName(project, org.id),
+    [project.summary, project.inputs, org.id, clientsVersion],
+  )
 
 
 

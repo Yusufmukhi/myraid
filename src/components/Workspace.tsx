@@ -26,6 +26,7 @@ import {
   fetchClientsFromSupabase,
   isQuotationSharedWithUser,
   mergeClientSharedWith,
+  resolveProjectClientName,
   SavedClient,
 } from '../lib/clientDirectory'
 import {
@@ -277,6 +278,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       }
     }
   }, [showCreateModal, org.id, session.token])
+
+  const currentProjectClientName = useMemo(
+    () => resolveProjectClientName(currentProject, org.id, savedClients),
+    [currentProject, org.id, savedClients],
+  )
 
   const filteredClientsForNewProj = useMemo(() => {
     if (showAllClients) return savedClients || []
@@ -1179,9 +1185,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             })
           : summary.quotation_sets
         const noGstFlag = isAdminRole && Boolean(summary.special_discount || summary.no_gst || Number(proj.inputs?.['__special_discount'] || 0) === 1)
+        const preservedClientId = summary.client_id || summary.client_info?.client_id || (proj as any).client_id
+        const preservedClientInfo = summary.client_info
         const serverSummary = {
           ...summary,
           ...calcRes.summary,
+          ...(preservedClientId ? { client_id: preservedClientId } : {}),
+          ...(preservedClientInfo ? { client_info: preservedClientInfo } : {}),
           c2c_overrides: summary.c2c_overrides || undefined,
           c2c_formula_overrides: summary.c2c_formula_overrides || undefined,
           c2cSummary: calcRes.c2c_summary || summary.c2cSummary,
@@ -1359,6 +1369,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       summary: {
         ...(currentProject.summary || {}),
         ...newSummary,
+        ...(currentProject.summary?.client_id ? { client_id: currentProject.summary.client_id } : {}),
+        ...(currentProject.summary?.client_info ? { client_info: currentProject.summary.client_info } : {}),
         ...(systems ? { systems } : {}),
         c2c_summary: newC2CSummary,
         c2cSummary: newC2CSummary,
@@ -1429,6 +1441,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       summary: {
         ...(currentProject.summary || {}),
         ...newSummary,
+        ...(currentProject.summary?.client_id ? { client_id: currentProject.summary.client_id } : {}),
+        ...(currentProject.summary?.client_info ? { client_info: currentProject.summary.client_info } : {}),
         ...(systems ? { systems } : {}),
         c2c_summary: newC2CSummary,
         c2cSummary: newC2CSummary,
@@ -1528,7 +1542,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             {tab === 'staff_analytics' && 'Staff Quotation & Performance Analytics'}
             {tab === 'order_analytics' && 'Order Profit, Steel & Cost Analytics'}
             {tab === 'calculator' && (currentProject ? `Calculator — ${currentProject.name}` : 'Calculator')}
-            {tab === 'details' && (currentProject ? `Calculation Details — ${currentProject.name}` : 'Calculation Details')}
+            {tab === 'details' && (currentProject ? `Calculation Details — ${currentProject.name}${currentProjectClientName ? ` · ${currentProjectClientName}` : ''}` : 'Calculation Details')}
             {tab === 'approvals' && 'Requests & Approvals Hub'}
             {tab === 'settings' && 'Organisation Settings & Versioning'}
             {tab === 'members' && 'Team Members & Permissions'}
@@ -2072,6 +2086,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                   org={org}
                   projectId={currentProject.id}
                   projectName={currentProject.name}
+                  clientName={currentProjectClientName}
                   onSave={() => saveProjectToServer(currentProject, true)}
                   hasUnsavedChanges={hasUnsavedChanges || calculatorDirty}
                   unsavedDiffs={detailsUnsavedDiffs}
