@@ -7064,6 +7064,35 @@ async function runAllTests() {
     logResult(106, 'CalculationDetails Client Badge & Metadata Preservation', 'FAILED', (e as Error).message)
   }
 
+  // TEST 107: Template Recalculation Preserves Client Metadata, Sets & Shared/Order Summary
+  try {
+    const failures107: string[] = []
+    const calcSrc107 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CalculatorPage.tsx'), 'utf8')
+    const schemaSrc107 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+
+    if (
+      !calcSrc107.includes('...(project.summary || {}),') ||
+      !calcSrc107.includes('preservedClientId') ||
+      !calcSrc107.includes('preservedClientInfo') ||
+      !calcSrc107.includes('recalcCompiledSets') ||
+      !calcSrc107.includes('primaryMigratedOverrides')
+    ) {
+      failures107.push('CalculatorPage handleRecalculateWithTarget missing project.summary / client_info / quotation_sets / primary system preservation')
+    }
+    if (!schemaSrc107.includes('merged_summary') || !schemaSrc107.includes("'client_info', p.summary->'client_info'")) {
+      failures107.push('supabase/schema.sql project_recalculate_template missing merged_summary client preservation')
+    }
+
+    if (failures107.length === 0) {
+      logResult(107, 'Template Recalculation Preserves Client & Quotation Metadata', 'PASSED',
+        'Verified handleRecalculateWithTarget spreads project.summary, preserves client_id/client_info, rebuilds quotation_sets, keeps primary system overrides, and schema.sql project_recalculate_template protects client metadata.')
+    } else {
+      logResult(107, 'Template Recalculation Preserves Client & Quotation Metadata', 'FAILED', failures107.join(' | '))
+    }
+  } catch (e) {
+    logResult(107, 'Template Recalculation Preserves Client & Quotation Metadata', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -3127,68 +3127,51 @@ export function CalculatorPage({
 
       c2cWb?.setFormulaOverrides({ ...mergedFormulas, ...newC2cFormulas, ...mergedC2CFO })
 
-      let newSummary: any = summarize(wb, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount)
+      let baseCalcSummary: any = summarize(wb, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount)
 
-      let newTotal = newSummary.sales
-
-
+      let newTotal = baseCalcSummary.sales
+      let serverRecalcRes: any = null
+      let serverRecalcSystems: any[] = []
+      let serverRecalcBodies = totalCombinedBodies
 
       try {
-
         const serverRes = await api.serverCalculate(session.token, {
-
           org_id: org.id,
-
           project_id: project.id,
-
           target_template_id: targetTpl.id,
-
+          client_id: project.summary?.client_id || project.summary?.client_info?.client_id || undefined,
           inputs: migratedOverrides,
-
           active_system_idx: activeSystemIdx,
-
           formula_overrides: mergedFormulas,
-
           template_defaults: newDefs,
-
           profit_pct: profitPct,
-
           discount_pct: discountPct,
-
           include_installation: includeInstallation,
-
           special_discount: specialDiscount,
-
           extra_amount: extraAmount,
-
           systems: migratedSystems.length > 0 ? migratedSystems : undefined,
-
           c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
-
           c2c_formula_overrides: Object.keys(mergedC2CFO).length > 0 ? mergedC2CFO : undefined,
-
         })
 
         if (serverRes?.summary) {
-
-          newSummary = {
-
-            ...newSummary,
-
+          serverRecalcRes = serverRes
+          serverRecalcSystems = Array.isArray(serverRes.systems) ? serverRes.systems : []
+          serverRecalcBodies = serverRes.total_combined_bodies || totalCombinedBodies
+          baseCalcSummary = {
+            ...baseCalcSummary,
             ...serverRes.summary,
-
-            ...(serverRes.c2c_summary ? { c2c_summary: serverRes.c2c_summary } : {}),
-
+            ...(serverRes.c2c_summary ? { c2c_summary: serverRes.c2c_summary, c2cSummary: serverRes.c2c_summary } : {}),
+            ...(serverRes.c2c_all_systems ? { c2c_all_systems: serverRes.c2c_all_systems, c2cAllSystems: serverRes.c2c_all_systems } : {}),
+            ...(serverRes.c2c_profit !== undefined ? { c2c_profit: serverRes.c2c_profit, c2cProfit: serverRes.c2c_profit } : {}),
+            ...(serverRes.c2c_total !== undefined ? { c2c_total: serverRes.c2c_total, c2cTotal: serverRes.c2c_total } : {}),
+            ...(serverRes.c2c_ratio !== undefined ? { c2c_ratio: serverRes.c2c_ratio, c2cRatio: serverRes.c2c_ratio } : {}),
           }
 
           if (typeof serverRes.computed_total === 'number' && serverRes.computed_total > 0) {
-
             newTotal = Math.round(serverRes.computed_total * (specialDiscount ? 1 : 1.18))
-
           } else if (typeof serverRes.summary.sales === 'number' && serverRes.summary.sales > 0) {
-
             newTotal = Math.round(serverRes.summary.sales)
-
           }
 
           setServerQuote({
@@ -3196,55 +3179,150 @@ export function CalculatorPage({
             active_system_idx: activeSystemIdx,
           })
           setServerSynced(true)
-
         }
-
       } catch {
-
         // Fall back to local workbook summary if edge calculation unavailable
-
       }
 
-      if (migratedSystems.length > 0) {
-        newSummary.systems = migratedSystems
+      const finalMigratedSystems = migratedSystems.map((sys, idx) => {
+        const srvSum = serverRecalcSystems[idx]?.summary
+        if (idx === activeSystemIdx) {
+          return {
+            ...sys,
+            summary: srvSum || baseCalcSummary,
+          }
+        }
+        return srvSum ? { ...sys, summary: srvSum } : sys
+      })
+
+      const recalcBreakdowns = finalMigratedSystems.map((s, idx) =>
+        calculateSystemBodies(s, idx === activeSystemIdx ? migratedOverrides : (s.overrides || {}), wb, idx === activeSystemIdx, baseCalcSummary?.bodies),
+      )
+      const recalcTotalBodies = Math.max(
+        1,
+        serverRecalcBodies || recalcBreakdowns.reduce((acc, b) => acc + b.totalBodies, 0),
+      )
+      const recalcActiveBreakdown = computeUnitWiseBreakdown(
+        baseCalcSummary,
+        wb,
+        includeInstallation,
+        profitPct,
+        discountPct,
+        baseCalcSummary?.bodies || undefined,
+        extraAmount,
+      )
+      const recalcCompiledSets = buildCompiledQuotationSets({
+        liveSystems: finalMigratedSystems,
+        activeSystemIdx,
+        activeOverrides: migratedOverrides,
+        activeFormulaOverrides: migratedFormulas,
+        templateFormulaOverrides: newTplFormulas,
+        activeSummary: baseCalcSummary,
+        activeBreakdown: recalcActiveBreakdown,
+        wb,
+        profitPct,
+        discountPct,
+        includeInstallation,
+        extraAmount,
+        specialDiscount,
+        isAdminOrOwner,
+        bayInput,
+        projectInputs: project.inputs,
+        serverSystems: serverRecalcSystems,
+        useServerSetRates: serverRecalcSystems.length > 0,
+        systemBreakdowns: recalcBreakdowns,
+        totalCombinedBodies: quotationMode === 'unit_wise' ? ((baseCalcSummary.bodies || 36) * activeSysQty) : recalcTotalBodies,
+        computeBreakdown: computeUnitWiseBreakdown,
+      })
+
+      const primaryMigratedSummary =
+        finalMigratedSystems.length > 1 && activeSystemIdx !== 0 && finalMigratedSystems[0]?.summary?.models
+          ? finalMigratedSystems[0].summary
+          : baseCalcSummary
+      const preservedClientId =
+        project.summary?.client_id ||
+        project.summary?.client_info?.client_id ||
+        (project as any).client_id ||
+        undefined
+      const preservedClientInfo = project.summary?.client_info
+
+      const newSummary: any = {
+        ...(project.summary || {}),
+        ...primaryMigratedSummary,
+        ...(serverRecalcRes?.c2c_summary ? { c2c_summary: serverRecalcRes.c2c_summary, c2cSummary: serverRecalcRes.c2c_summary } : {}),
+        ...(serverRecalcRes?.c2c_all_systems ? { c2c_all_systems: serverRecalcRes.c2c_all_systems, c2cAllSystems: serverRecalcRes.c2c_all_systems } : {}),
+        ...(serverRecalcRes?.c2c_profit !== undefined ? { c2c_profit: serverRecalcRes.c2c_profit, c2cProfit: serverRecalcRes.c2c_profit } : {}),
+        ...(serverRecalcRes?.c2c_total !== undefined ? { c2c_total: serverRecalcRes.c2c_total, c2cTotal: serverRecalcRes.c2c_total } : {}),
+        ...(serverRecalcRes?.c2c_ratio !== undefined ? { c2c_ratio: serverRecalcRes.c2c_ratio, c2cRatio: serverRecalcRes.c2c_ratio } : {}),
+        ...(finalMigratedSystems.length > 0 ? { systems: finalMigratedSystems } : {}),
+        ...(recalcCompiledSets.length > 0 ? { quotation_sets: recalcCompiledSets } : {}),
+        quotation_mode: quotationMode,
+        profit_pct: profitPct,
+        discount_pct: discountPct,
+        include_installation: includeInstallation,
+        extra_amount: extraAmount,
+        total_combined_bodies: quotationMode === 'unit_wise' ? ((baseCalcSummary.bodies || 36) * activeSysQty) : recalcTotalBodies,
+        calculated_on_server: Boolean(serverRecalcRes),
+        ...(preservedClientId ? { client_id: preservedClientId } : {}),
+        ...(preservedClientInfo ? { client_info: preservedClientInfo } : {}),
       }
+
+      const primaryMigratedOverrides =
+        quotationMode === 'unit_wise'
+          ? migratedOverrides
+          : (finalMigratedSystems[0]?.overrides || migratedOverrides)
+      const primaryMigratedFormulas =
+        quotationMode === 'unit_wise'
+          ? migratedFormulas
+          : (finalMigratedSystems[0]?.formulaOverrides || migratedFormulas)
 
       setOverrides(migratedOverrides)
       setFormulaOverrides(migratedFormulas)
-      if (migratedSystems.length > 0) {
-        setSystems(migratedSystems)
+      if (finalMigratedSystems.length > 0) {
+        setSystems(finalMigratedSystems)
       }
       setWbVersion((v) => v + 1)
 
       await api.projectRecalculateTemplate(
-
         session.token,
-
         project.id,
-
         targetTpl.id,
-
-        migratedOverrides,
-
-        migratedFormulas,
-
+        primaryMigratedOverrides,
+        primaryMigratedFormulas,
         newTotal,
-
         newSummary,
-
       )
 
-
-
       toast(`Recalculated with Template v${targetTpl.version_num}${targetTpl.name ? ` — ${targetTpl.name}` : ''}`)
-
       setShowRecalcModal(false)
 
-
-
       const updated = await api.projectGet(session.token, project.id)
-
-      onProjectUpdated(updated)
+      const safeUpdated = updated?.summary
+        ? {
+            ...updated,
+            summary: {
+              ...updated.summary,
+              ...(preservedClientId && !updated.summary.client_id ? { client_id: preservedClientId } : {}),
+              ...(preservedClientInfo && !updated.summary.client_info ? { client_info: preservedClientInfo } : {}),
+            },
+          }
+        : updated
+      setBaseline(
+        computeProjectSnapshot(
+          safeUpdated.name || name,
+          safeUpdated.status || status,
+          quotationMode,
+          finalMigratedSystems,
+          activeSystemIdx,
+          cleanOverrides(wb, migratedOverrides),
+          migratedFormulas,
+          extraAmount,
+          includeInstallation,
+          wb,
+        ),
+      )
+      onDirtyChange?.(false)
+      onProjectUpdated(safeUpdated)
 
     } catch (e) {
 
