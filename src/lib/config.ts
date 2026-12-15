@@ -1,4 +1,4 @@
-export const APP_NAME = 'Exam Calc'
+export const APP_NAME = 'Myriad Storage'
 
 const KEY = 'examcalc.supabase'
 
