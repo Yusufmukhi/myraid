@@ -261,7 +261,8 @@ export function analyzeOrderMetrics(
   const statusBucket = classifyOrderStatus(proj)
   const statusLabel = getOrderStageLabel(proj?.status).toUpperCase()
 
-  const isManualGoods = Boolean(sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows))
+  const isBayZeroOrUnset = rootInputs['Total cal!A3'] === undefined || Number(rootInputs['Total cal!A3']) === 0
+  const isManualGoods = Boolean(isBayZeroOrUnset && sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows))
 
   const profitPct = Number(
     sum.profit_pct ?? sum.profitPct ?? rootInputs['__profit_pct'] ?? rootInputs['Total cal!C26'] ?? 25,

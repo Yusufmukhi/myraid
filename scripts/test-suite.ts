@@ -7289,6 +7289,175 @@ async function runAllTests() {
     logResult(110, 'Quotation Total & PDF Sync Parity (Multi-System, PDF Edits, Manual Mode & Saved Sets)', 'FAILED', (e as Error).message)
   }
 
+  // TEST 111: Cross-Engine Calculation Parity (Frontend vs Edge Model) & Blocking Integrity Guards
+  try {
+    const failures111: string[] = []
+    const { verifyCalculatorIntegrity, verifyPdfDocumentIntegrity } = await import('../src/lib/calcGuard')
+    const { summarize: edgeSummarize } = await import('../supabase/functions/calculate/model')
+
+    // 1. Cross-engine parity: Frontend summarize() === Edge summarize() across configurations
+    const wbParity = new Workbook(rawWb, SERVER_CONSTANTS)
+    const wbEdgeParity = new Workbook(rawWb, SERVER_CONSTANTS)
+    const parityConfigs = [
+      { bay: 2, width: 1830, dfmu: 4, sfmu: 1, sffu: 1, profit: 25, disc: 0, inst: true, extra: 0, noGst: false },
+      { bay: 4, width: 3200, dfmu: 6, sfmu: 2, sffu: 0, profit: 30, disc: 10, inst: false, extra: 1500, noGst: false },
+      { bay: 6, width: 5000, dfmu: 2, sfmu: 0, sffu: 2, profit: 20, disc: 5, inst: true, extra: 500, noGst: true },
+    ]
+    for (const cfg of parityConfigs) {
+      const ov = {
+        'Total cal!A3': cfg.bay * 2,
+        'Total cal!D3': cfg.width,
+        'Total cal!G4': cfg.dfmu,
+        'Total cal!G8': cfg.sfmu,
+        'Total cal!G12': cfg.sffu,
+        'Total cal!N24': 5000,
+        'Total cal!N25': 2000,
+      }
+      wbParity.setOverrides(ov)
+      wbEdgeParity.setOverrides(ov)
+      const fe = summarize(wbParity, cfg.profit, cfg.disc, cfg.inst, cfg.extra, cfg.noGst)
+      const ed = edgeSummarize(wbEdgeParity as any, cfg.profit, cfg.disc, cfg.inst, cfg.extra, cfg.noGst)
+      if (Math.abs(fe.beforeGst - ed.beforeGst) > 0.01 || Math.abs(fe.sales - ed.sales) > 0.01) {
+        failures111.push(`Frontend vs Edge mismatch for ${JSON.stringify(cfg)}: fe=${fe.sales}, ed=${ed.sales}`)
+      }
+      const bd = computeUnitWiseBreakdown(fe, wbParity, cfg.inst, cfg.profit, cfg.disc, fe.bodies, cfg.extra)
+      if (Math.abs(bd.finalBeforeGst - fe.beforeGst) > 1.5) {
+        failures111.push(`Breakdown vs summarize mismatch for bay=${cfg.bay}: bd=${bd.finalBeforeGst}, fe=${fe.beforeGst}`)
+      }
+    }
+
+    // 2. Calculator Integrity Guard: valid pass + catch injected mismatches
+    const okCalc = verifyCalculatorIntegrity({
+      compiledSets: [
+        { id: '1', system_title: 'SYSTEM A', quantity: 2, rate: 50000, amount: 100000 },
+        { id: '2', system_title: 'SYSTEM B', quantity: 1, rate: 19491, amount: 19491 },
+      ],
+      allSystemsTotals: { beforeGst: 119491, gst: 119491 * 0.18, sales: Math.round(119491 * 1.18) },
+      activeSummary: { subtotalWithProfit: 60000, discountAmount: 10000, beforeGst: 50000 },
+      specialDiscount: false,
+      isAdminOrOwner: true,
+      serverQuote: { computed_total: 119491 },
+      isServerQuoteCurrent: true,
+      serverCalculating: false,
+    })
+    if (!okCalc.valid) {
+      failures111.push(`Valid calculator state failed integrity check: ${okCalc.summaryText}`)
+    }
+
+    const badDriftCalc = verifyCalculatorIntegrity({
+      compiledSets: [{ id: '1', system_title: 'SYSTEM A', quantity: 1, rate: 112712, amount: 112712 }],
+      allSystemsTotals: { beforeGst: 112712, gst: 112712 * 0.18, sales: 133000 },
+      activeSummary: { subtotalWithProfit: 112712, discountAmount: 0, beforeGst: 112712 },
+      specialDiscount: false,
+      isAdminOrOwner: true,
+      serverQuote: { computed_total: Math.round(141000 / 1.18) },
+      isServerQuoteCurrent: true,
+      serverCalculating: false,
+    })
+    if (badDriftCalc.valid || !badDriftCalc.issues.some((i) => i.code === 'SERVER_CLIENT_DRIFT')) {
+      failures111.push('Calculator guard failed to catch server vs client ₹8,000 drift')
+    }
+
+    // 3. PDF Integrity Guard: valid pass + catch row/GST/multi-system breakdown errors
+    const okPdf = verifyPdfDocumentIntegrity({
+      effectiveQuotationMode: 'set_wise',
+      isManualGoodsMode: false,
+      isMultiSystem: false,
+      specialDiscount: false,
+      hasDiscount: false,
+      effectiveDiscountPct: 0,
+      subtotal: 100000,
+      totalBeforeDiscount: 100000,
+      totalDiscountAmount: 0,
+      gst18: 18000,
+      roundOff: '0.00',
+      grandTotal: 118000,
+      manualGoodsRows: [],
+      sets: [{ system_title: 'SYSTEM A', quantity: 1, rate: 100000, amount: 100000 }],
+      setDisplayAmounts: [{ rate: 100000, amount: 100000 }],
+      lineItemDisplayAmounts: [],
+      multiSystemUnitDisplayRows: [],
+      breakdownRows: [],
+    })
+    if (!okPdf.valid) {
+      failures111.push(`Valid PDF state failed integrity check: ${okPdf.summaryText}`)
+    }
+
+    const badPdfRows = verifyPdfDocumentIntegrity({
+      effectiveQuotationMode: 'set_wise',
+      isManualGoodsMode: false,
+      isMultiSystem: false,
+      specialDiscount: false,
+      hasDiscount: false,
+      effectiveDiscountPct: 0,
+      subtotal: 119492,
+      totalBeforeDiscount: 119492,
+      totalDiscountAmount: 0,
+      gst18: 119492 * 0.18,
+      roundOff: '-0.56',
+      grandTotal: 141000,
+      manualGoodsRows: [],
+      sets: [{ system_title: 'SYSTEM A', quantity: 1, rate: 112712, amount: 112712 }],
+      setDisplayAmounts: [{ rate: 112712, amount: 112712 }],
+      lineItemDisplayAmounts: [],
+      multiSystemUnitDisplayRows: [],
+      breakdownRows: [],
+    })
+    if (badPdfRows.valid || !badPdfRows.issues.some((i) => i.code === 'PDF_SET_ROWS_MISMATCH')) {
+      failures111.push('PDF guard failed to block ₹1,41,000 total vs ₹1,12,712 row mismatch')
+    }
+
+    const badPdfMultiBr = verifyPdfDocumentIntegrity({
+      effectiveQuotationMode: 'unit_breakdown',
+      isManualGoodsMode: false,
+      isMultiSystem: true,
+      specialDiscount: false,
+      hasDiscount: false,
+      effectiveDiscountPct: 0,
+      subtotal: 100000,
+      totalBeforeDiscount: 100000,
+      totalDiscountAmount: 0,
+      gst18: 18000,
+      roundOff: '0.00',
+      grandTotal: 118000,
+      manualGoodsRows: [],
+      sets: [
+        { system_title: 'SYSTEM A', quantity: 1, rate: 60000, amount: 60000 },
+        { system_title: 'SYSTEM B', quantity: 1, rate: 40000, amount: 40000 },
+      ],
+      setDisplayAmounts: [{ rate: 60000, amount: 60000 }, { rate: 40000, amount: 40000 }],
+      lineItemDisplayAmounts: [],
+      multiSystemUnitDisplayRows: [],
+      breakdownRows: [{ final_amount: 60000 }],
+    })
+    if (badPdfMultiBr.valid || !badPdfMultiBr.issues.some((i) => i.code === 'PDF_BREAKDOWN_MULTISYS_UNSUPPORTED')) {
+      failures111.push('PDF guard failed to block 7-Col Breakdown on multi-system quotation')
+    }
+
+    // 4. UI export blocking source guards
+    const pdfSrc111 = fs.readFileSync(path.join(process.cwd(), 'src/components/quotation/OfficialQuotationDocument.tsx'), 'utf8')
+    const calcSrc111 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CalculatorPage.tsx'), 'utf8')
+    const edgeModelSrc = fs.readFileSync(path.join(process.cwd(), 'supabase/functions/calculate/model.ts'), 'utf8')
+    if (!pdfSrc111.includes('pdfCalcIntegrity.valid') || !pdfSrc111.includes('Calculation Mismatch Detected')) {
+      failures111.push('OfficialQuotationDocument missing pdfCalcIntegrity export block banner')
+    }
+    if (!calcSrc111.includes('calcIntegrity.valid') || !calcSrc111.includes('Calculation Consistency Alert')) {
+      failures111.push('CalculatorPage missing calcIntegrity export block banner')
+    }
+    if (!edgeModelSrc.includes("k === 'Total cal!A7'") || !edgeModelSrc.includes("n('G12') * n('D12')")) {
+      failures111.push('supabase/functions/calculate/model.ts missing SFFU/DFFU & A7..A19 parity fixes')
+    }
+
+    if (failures111.length === 0) {
+      logResult(111, 'Cross-Engine Parity & Blocking Calculation Integrity Guards', 'PASSED',
+        'Verified 1:1 parity across Frontend model, ComputeBreakdown, and Edge Function model.ts, plus blocking Calculator/PDF/Export integrity guards that detect and block row drift, GST errors, server drift, or multi-system breakdown mismatches.')
+    } else {
+      logResult(111, 'Cross-Engine Parity & Blocking Calculation Integrity Guards', 'FAILED', failures111.join(' | '))
+    }
+  } catch (e) {
+    logResult(111, 'Cross-Engine Parity & Blocking Calculation Integrity Guards', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

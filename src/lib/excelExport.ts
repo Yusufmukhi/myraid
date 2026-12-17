@@ -335,8 +335,8 @@ function buildStyledWorksheet(
         // - C2C Export: R4=Total Amount (Incl. GST) (=ROUND(S5*1.18,0)), R5=Subtotal Before GST, R6=Profit: (=S5-SUM(N22:N25)), R7=Total: (=S6+N50), R8=Ratio: (=IF(J44>0,S7/J44,0))
         if (!isActualExport) {
           const c2cBeforeGstTop = Number(options?.subtotalBeforeGst ?? c2cData?.subtotalBeforeGst ?? afterDiscount)
-          if (r === 3 && c === 17) { rowArr.push('Total Amount (Incl. GST)'); continue }
-          if (r === 3 && c === 18) { rowArr.push(Math.round(c2cBeforeGstTop * 1.18)); continue }
+          if (r === 3 && c === 17) { rowArr.push(noGst ? 'Total Amount' : 'Total Amount (Incl. GST)'); continue }
+          if (r === 3 && c === 18) { rowArr.push(noGst ? Math.round(c2cBeforeGstTop) : Math.round(c2cBeforeGstTop * 1.18)); continue }
         }
         if (r === 4 && c === 17) { rowArr.push('Subtotal Before GST'); continue }
         if (r === 4 && c === 18) { rowArr.push(c2cData ? (options?.subtotalBeforeGst ?? c2cData.subtotalBeforeGst ?? afterDiscount) : subtotalWithProfit); continue }

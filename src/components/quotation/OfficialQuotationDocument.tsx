@@ -8,6 +8,7 @@ import { Project, api, tokenStore } from '../../lib/api'
 import { inr } from '../../lib/format'
 import { Workbook } from '../../lib/engine'
 import { detectPdfEditChanges, PdfEditSnapshot } from '../../lib/auditDiff'
+import { verifyPdfDocumentIntegrity } from '../../lib/calcGuard'
 import { Summary, getWidthExtra } from '../../lib/model'
 import { isSpecialDiscountProject } from '../../lib/orderWorkflow'
 import {
@@ -2256,15 +2257,17 @@ export function OfficialQuotationDocument({
     return 'set_wise'
   })
 
-  // Enforce staff never viewing unit breakdown or profit margins in their PDF
-  const effectiveQuotationMode = (!userIsAdmin && quotationMode === 'unit_breakdown') ? 'set_wise' : quotationMode
-
   // System count check: true if project has multiple systems
   const isMultiSystem = useMemo(() => {
     if (initialSets && initialSets.length > 1) return true
     if (project.summary?.quotation_sets && project.summary.quotation_sets.length > 1) return true
     return false
   }, [initialSets, project.summary?.quotation_sets])
+
+  // Enforce staff never viewing unit breakdown or profit margins, and guard multi-system quotes from single-system 7-col breakdown
+  const effectiveQuotationMode = (!userIsAdmin && quotationMode === 'unit_breakdown') || (isMultiSystem && quotationMode === 'unit_breakdown')
+    ? 'set_wise'
+    : quotationMode
 
   // 1c. Installation Body Items (per bay qty = model rows, bay = dfmuRows / 2)
   const defaultBodyItems = useMemo<InstallationBodyItem[]>(() => {
@@ -3067,6 +3070,50 @@ export function OfficialQuotationDocument({
     [effectiveQuotationMode, effectiveDiscountPct, isMultiSystem, subtotal, sets, lineItems, breakdownResult],
   )
 
+  const pdfCalcIntegrity = useMemo(
+    () =>
+      verifyPdfDocumentIntegrity({
+        effectiveQuotationMode,
+        isManualGoodsMode,
+        isMultiSystem,
+        specialDiscount,
+        hasDiscount,
+        effectiveDiscountPct,
+        subtotal,
+        totalBeforeDiscount,
+        totalDiscountAmount,
+        gst18,
+        roundOff,
+        grandTotal,
+        manualGoodsRows,
+        sets,
+        setDisplayAmounts,
+        lineItemDisplayAmounts,
+        multiSystemUnitDisplayRows,
+        breakdownRows: breakdownResult.rows,
+      }),
+    [
+      effectiveQuotationMode,
+      isManualGoodsMode,
+      isMultiSystem,
+      specialDiscount,
+      hasDiscount,
+      effectiveDiscountPct,
+      subtotal,
+      totalBeforeDiscount,
+      totalDiscountAmount,
+      gst18,
+      roundOff,
+      grandTotal,
+      manualGoodsRows,
+      sets,
+      setDisplayAmounts,
+      lineItemDisplayAmounts,
+      multiSystemUnitDisplayRows,
+      breakdownResult.rows,
+    ],
+  )
+
   // Check if compactor width is >= 3000 mm for DOUBLE DRIVE WITH REDUCTION WHEEL in red specs
   const hasDoubleDrive = useMemo(() => {
     let projectWidth = 1830
@@ -3286,6 +3333,10 @@ export function OfficialQuotationDocument({
   }, [hasCalcUnsaved, unsavedDiffs, pdfDirtyChanges])
 
   const blockIfUnsaved = (actionLabel: string): boolean => {
+    if (!pdfCalcIntegrity.valid) {
+      toast(`Calculation check failed — cannot ${actionLabel.toLowerCase()}: ${pdfCalcIntegrity.summaryText}`, 'err')
+      return true
+    }
     if (!hasAnyUnsaved) return false
     toast(`Quotation has unsaved changes. Please save before ${actionLabel.toLowerCase()}.`, 'err')
     setBlockedExportAction(actionLabel)
@@ -3345,7 +3396,7 @@ export function OfficialQuotationDocument({
   }, [clientInfo.qtn_no, clientInfo.buyer_name, project.name])
 
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false)
-  const isDocReady = !isGeneratingPdf && typeof grandTotal === 'number' && !isNaN(grandTotal) && grandTotal > 0
+  const isDocReady = !isGeneratingPdf && pdfCalcIntegrity.valid && typeof grandTotal === 'number' && !isNaN(grandTotal) && grandTotal > 0
 
   const generatePdfInstance = async (): Promise<{ pdf: any; fileName: string; pagesCount: number } | null> => {
     const fileName = getQuotationFileName()
@@ -4223,6 +4274,13 @@ export function OfficialQuotationDocument({
           THE EXACT OFFICIAL 5-PAGE PROPOSAL DOCUMENT
           ========================================================================= */}
       <div className={`official-document-scroll-container ${mobileView === 'sidebar' ? 'mobile-hidden' : ''}`} id="official-quotation-pages" style={{ '--pdf-table-font-size': tableFontSize, '--pdf-table-padding': tablePadding } as React.CSSProperties}>
+        {!pdfCalcIntegrity.valid && (
+          <div className="no-print" style={{ background: '#fef2f2', color: '#991b1b', border: '1.5px solid #ef4444', padding: '12px 16px', fontSize: '12.5px', borderRadius: '6px', margin: '0 auto 12px auto', maxWidth: '210mm', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <strong>⚠️ Calculation Mismatch Detected — Download, Print &amp; WhatsApp Share Blocked</strong>
+            <span>{pdfCalcIntegrity.summaryText}</span>
+            <span style={{ fontSize: '11px', color: '#b91c1c' }}>Fix: Re-save the quotation from Calculator or verify rates/installation before exporting.</span>
+          </div>
+        )}
         {hasAnyUnsaved && (
           <div className="no-print" style={{ background: '#f8fafc', color: '#0f172a', border: '1px solid #cbd5e1', padding: '10px 14px', fontSize: '12px', borderRadius: '6px', margin: '0 auto 12px auto', maxWidth: '210mm', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
             <span>
@@ -7622,9 +7680,11 @@ export function OfficialQuotationDocument({
                         </button>
                         <button
                           type="button"
-                          className={`option-pill ${quotationMode === 'unit_breakdown' ? 'active' : ''}`}
-                          onClick={() => setQuotationMode('unit_breakdown')}
-                          style={{ fontSize: '10px', padding: '6px 4px', textAlign: 'center' }}
+                          disabled={isMultiSystem}
+                          className={`option-pill ${effectiveQuotationMode === 'unit_breakdown' ? 'active' : ''}`}
+                          onClick={() => !isMultiSystem && setQuotationMode('unit_breakdown')}
+                          title={isMultiSystem ? '7-Col Breakdown is only for single-system quotations; use Set-Wise or Unit-Wise for multi-system quotes' : 'Show 7-column unit breakdown table'}
+                          style={{ fontSize: '10px', padding: '6px 4px', textAlign: 'center', ...(isMultiSystem ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
                         >
                           7-Col Breakdown
                         </button>

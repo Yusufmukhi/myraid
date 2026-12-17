@@ -4,7 +4,8 @@ import { api, Org, Project, ProjectStatus, Session, Template } from '../../lib/a
 
 import { Overrides, Workbook } from '../../lib/engine'
 
-import { count, inr, inr2, kg } from '../../lib/format'
+import { count, inr, inr2, kg, resolveQuotationAmounts } from '../../lib/format'
+import { verifyCalculatorIntegrity } from '../../lib/calcGuard'
 
 import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, Summary, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../lib/model'
 
@@ -670,7 +671,7 @@ export function CalculatorPage({
     setReminder(rem)
     setShowReminderModal(false)
 
-    const liveSales = allSystemsTotals.sales || (summary.sales * activeSysQty)
+    const liveSales = effectiveProjectSales
     const updatedSummary = {
       ...(project.summary || {}),
       ...summary,
@@ -713,7 +714,7 @@ export function CalculatorPage({
     setReminder(null)
     setShowReminderModal(false)
 
-    const liveSales = allSystemsTotals.sales || (summary.sales * activeSysQty)
+    const liveSales = effectiveProjectSales
     const updatedSummary = {
       ...(project.summary || {}),
       ...summary,
@@ -1029,7 +1030,7 @@ export function CalculatorPage({
       const nextSummary = await api.projectShare(session.token, project.id, updated)
       let finalSummary = nextSummary
       if (!isAdminOrOwner && updated.includes(targetUsername)) {
-        const liveSales = allSystemsTotals.sales || (summary.sales * activeSysQty)
+        const liveSales = effectiveProjectSales
         finalSummary = {
           ...nextSummary,
           ...summary,
@@ -1623,7 +1624,7 @@ export function CalculatorPage({
     const nextOverrides = { ...overrides, __discount_pct: approvedPct }
     setOverrides(nextOverrides)
     setSystems(updatedSystems)
-    const finalSales = allSystemsTotals.sales || (summary.sales * activeSysQty)
+    const finalSales = effectiveProjectSales
     try {
       await api.projectUpdate(
         session.token,
@@ -1684,7 +1685,7 @@ export function CalculatorPage({
     const nextOverrides = { ...overrides, __discount_pct: fallbackPct }
     setOverrides(nextOverrides)
     setSystems(updatedSystems)
-    const finalSales = allSystemsTotals.sales || (summary.sales * activeSysQty)
+    const finalSales = effectiveProjectSales
     try {
       await api.projectUpdate(
         session.token,
@@ -1944,6 +1945,10 @@ export function CalculatorPage({
   const handleOpenOfficialQuotation = () => {
     if (serverCalculating) {
       toast('Calculating latest rates from server. Please wait a moment before opening PDF…', 'err')
+      return
+    }
+    if (!calcIntegrity.valid) {
+      toast(`Calculation check failed: ${calcIntegrity.summaryText}`, 'err')
       return
     }
     if (isStaffDiscountBlocked(isAdminOrOwner, discountPct, discountRequest)) {
@@ -3802,6 +3807,10 @@ export function CalculatorPage({
       toast('Calculating latest rates from server. Please wait a moment before downloading…', 'err')
       return
     }
+    if (!calcIntegrity.valid) {
+      toast(`Calculation check failed: ${calcIntegrity.summaryText}`, 'err')
+      return
+    }
     if (!summary?.sales || summary.sales <= 0) {
       toast('Please enter valid system specifications and wait for calculations before downloading.', 'err')
       return
@@ -3967,7 +3976,12 @@ export function CalculatorPage({
           const fileName = `${qtnTitle}_${activeSysName}_Quotation_Actual.xlsx`
 
           const activeSysBeforeGst = compiledSets[activeSystemIdx]?.amount || Math.round(summary.beforeGst * activeSysQty)
-          const activeProfitAmount = Math.round(summary.profitAmount || ((summary.beforeGst - (summary.costBase || 0)) * activeSysQty))
+          const effQtyMult = Math.max(1, activeSysQty || 1)
+          const activeProfitAmount = Math.round(
+            summary.profitAmount !== undefined
+              ? summary.profitAmount * effQtyMult
+              : ((summary.beforeGst - (summary.costBase || 0)) * effQtyMult),
+          )
 
           const modelSummaryText = (summary?.models || [])
             .filter((m) => m.qty > 0)
@@ -4000,7 +4014,7 @@ export function CalculatorPage({
             projectName: name || project.name,
             buyerName: project.summary?.client_info?.buyer_name || clientNameStr || undefined,
             qtnNo: qtnNoStr || undefined,
-            total: Math.round((summary.sales || 0) * activeSysQty),
+            total: activeSysSales,
             excelType: 'actual',
             systemName: systems[activeSystemIdx]?.name || 'SYSTEM A',
             source: 'calculator',
@@ -4021,6 +4035,10 @@ export function CalculatorPage({
     }
     if (serverCalculating) {
       toast('Calculating latest rates from server. Please wait a moment before downloading…', 'err')
+      return
+    }
+    if (!calcIntegrity.valid) {
+      toast(`Calculation check failed: ${calcIntegrity.summaryText}`, 'err')
       return
     }
     if (!summary?.sales || summary.sales <= 0) {
@@ -4263,7 +4281,7 @@ export function CalculatorPage({
             projectName: name || project.name,
             buyerName: project.summary?.client_info?.buyer_name || clientNameStr || undefined,
             qtnNo: qtnNoStr || undefined,
-            total: Math.round((summary.sales || 0) * activeSysQty),
+            total: activeSysSales,
             excelType: 'c2c',
             systemName: systems[activeSystemIdx]?.name || 'SYSTEM A',
             source: 'calculator',
@@ -4841,10 +4859,49 @@ export function CalculatorPage({
 
   const activeSysSales = Math.round((compiledSets[activeSystemIdx]?.amount || summary.beforeGst * activeSysQty) * (specialDiscount ? 1 : 1.18))
 
+  const isManualBayZeroActive = Boolean(
+    isAdminOrOwner &&
+    currentBay === 0 &&
+    project.summary?.manual_goods_mode &&
+    Array.isArray(project.summary?.manual_goods_rows) &&
+    project.summary.manual_goods_rows.length > 0,
+  )
+
+  const effectiveProjectSales = useMemo(() => {
+    if (isManualBayZeroActive) {
+      return resolveQuotationAmounts({
+        total: project.total,
+        inputs: { ...(project.inputs || {}), 'Total cal!A3': 0 },
+        summary: {
+          ...(project.summary || {}),
+          discount_pct: discountPct,
+          special_discount: specialDiscount,
+        },
+      }).withGst
+    }
+    return allSystemsTotals.sales || Math.round((summary.sales || 0) * activeSysQty)
+  }, [isManualBayZeroActive, project.total, project.inputs, project.summary, discountPct, specialDiscount, allSystemsTotals.sales, summary.sales, activeSysQty])
+
+  const calcIntegrity = useMemo(
+    () =>
+      verifyCalculatorIntegrity({
+        compiledSets,
+        allSystemsTotals,
+        activeSummary: summary,
+        specialDiscount,
+        isAdminOrOwner,
+        isManualBayZero: isManualBayZeroActive,
+        serverQuote,
+        isServerQuoteCurrent,
+        serverCalculating,
+      }),
+    [compiledSets, allSystemsTotals, summary, specialDiscount, isAdminOrOwner, isManualBayZeroActive, serverQuote, isServerQuoteCurrent, serverCalculating],
+  )
+
   // Top KPI widgets display: Values come from Cut-to-Cut (c2c) for Admin/Owner as requested
   const kpiSummary: Summary = (isAdminOrOwner && c2cSummary) ? c2cSummary : summary
   const kpiAllSystemsTotals = (isAdminOrOwner && c2cAllSystemsTotals) ? c2cAllSystemsTotals : allSystemsTotals
-  const kpiActiveSysSales = Math.round((kpiSummary.sales || 0) * activeSysQty)
+  const kpiActiveSysSales = (isAdminOrOwner && c2cSummary) ? Math.round((kpiSummary.sales || 0) * activeSysQty) : activeSysSales
 
   const displaySummary: Summary = kpiSummary
   const displayAllSystemsTotals = kpiAllSystemsTotals
@@ -5401,7 +5458,24 @@ export function CalculatorPage({
 
       </div>
 
-
+      {!calcIntegrity.valid && (
+        <div
+          className="card mb-3"
+          style={{
+            background: '#fef2f2',
+            border: '1.5px solid #ef4444',
+            borderRadius: '10px',
+            padding: '12px 16px',
+            color: '#991b1b',
+            fontSize: '12.5px',
+          }}
+        >
+          <div style={{ fontWeight: 700, marginBottom: '4px' }}>
+            ⚠️ Calculation Consistency Alert — Export Blocked Until Synced
+          </div>
+          <div>{calcIntegrity.summaryText}</div>
+        </div>
+      )}
 
       {/* Quotation Locked After Sharing Alerts */}
       {isStaffRateLocked && (
@@ -7729,13 +7803,15 @@ export function CalculatorPage({
 
                 </tr>
 
-                <tr>
+                {!specialDiscount && (
+                  <tr>
 
-                  <td>GST (18% on Before GST){activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}</td>
+                    <td>GST (18% on Before GST){activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}</td>
 
-                  <td className="r font-mono">{renderLiveVal((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18)}</td>
+                    <td className="r font-mono">{renderLiveVal((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18)}</td>
 
-                </tr>
+                  </tr>
+                )}
 
                 <tr className="final-sales-row">
 
@@ -7744,7 +7820,7 @@ export function CalculatorPage({
                     <strong style={{ fontSize: 14 }}>Total Quotation Amount ({activeSysName})</strong>
                   </td>
                   <td className="r font-mono font-bold text-green" style={{ fontSize: 20 }}>
-                    {renderLiveVal(Math.round((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 1.18), inr)}
+                    {renderLiveVal(Math.round((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * (specialDiscount ? 1 : 1.18)), inr)}
                   </td>
                 </tr>
                   </>
@@ -8648,7 +8724,7 @@ export function CalculatorPage({
                 ...project,
                 name,
                 status,
-                total: allSystemsTotals.sales || project.total,
+                total: effectiveProjectSales,
                 inputs: cleanOverrides(wb, overrides),
                 summary: {
                   ...(project.summary || {}),
