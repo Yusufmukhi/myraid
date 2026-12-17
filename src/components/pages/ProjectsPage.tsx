@@ -626,7 +626,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
       }
     }
     for (const p of filteredProjects) {
-      if (p.is_archived || p.status === 'loss' || p.status === 'lost' || p.status === 'archived') {
+      if (p.is_archived || p.status === 'loss' || p.status === 'lost' || p.status === 'archived' || p.status === 'cancelled') {
         groups.loss.push(p)
       } else if (isWonOrderStatus(p.status)) {
         groups[orderColId].push(p)
@@ -1020,9 +1020,9 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
     const buyer = p.summary?.client_info?.buyer_name || ''
     const isWon = !p.is_archived && isWonOrderStatus(p.status)
-    const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
+    const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost' || p.status === 'cancelled'
     const isNegotiating = p.status === 'negotiating'
-    const statusLabel = isWon ? getOrderStageLabel(p.status) : isLoss ? 'Loss' : isNegotiating ? 'Negotiating' : 'Quoted'
+    const statusLabel = isWon ? getOrderStageLabel(p.status) : p.status === 'cancelled' ? 'Cancelled' : isLoss ? 'Loss' : isNegotiating ? 'Negotiating' : 'Quoted'
     const statusClass = isWon ? 'won' : isLoss ? 'loss' : isNegotiating ? 'negotiating' : 'quoted'
 
     return (
@@ -2025,9 +2025,9 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                         <td>
                           {(() => {
                             const isWon = !latest.is_archived && isWonOrderStatus(latest.status)
-                            const isLoss = latest.is_archived || latest.status === 'loss' || latest.status === 'archived' || latest.status === 'lost'
+                            const isLoss = latest.is_archived || latest.status === 'loss' || latest.status === 'archived' || latest.status === 'lost' || latest.status === 'cancelled'
                             const isNeg = latest.status === 'negotiating'
-                            const label = isWon ? getOrderStageLabel(latest.status) : isLoss ? 'Loss' : isNeg ? 'Negotiating' : 'Quoted'
+                            const label = isWon ? getOrderStageLabel(latest.status) : latest.status === 'cancelled' ? 'Cancelled' : isLoss ? 'Loss' : isNeg ? 'Negotiating' : 'Quoted'
                             const cls = isWon ? 'won' : isLoss ? 'loss' : isNeg ? 'negotiating' : 'quoted'
                             const sc = isWon ? getOrderStageColors(latest.status) : null
                             return (

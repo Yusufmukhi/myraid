@@ -190,7 +190,7 @@ export interface AggregatedOrderAnalytics {
 
 export function classifyOrderStatus(proj: Project): OrderStatusBucket {
   const st = String(proj?.status || '').trim().toLowerCase()
-  if (proj?.is_archived || st === 'loss' || st === 'lost' || st === 'archived') return 'loss'
+  if (proj?.is_archived || st === 'loss' || st === 'lost' || st === 'archived' || st === 'cancelled') return 'loss'
   if (isWonOrderStatus(st)) return 'won'
   if (st === 'negotiating') return 'negotiating'
   return 'quoted'

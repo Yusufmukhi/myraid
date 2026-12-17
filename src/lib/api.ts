@@ -56,6 +56,8 @@ export type ProjectStatus =
   | 'pending_order'
   | 'manufacturing'
   | 'ready'
+  | 'on_hold'
+  | 'cancelled'
   | 'dispatched'
   | 'loss'
   | 'approved'

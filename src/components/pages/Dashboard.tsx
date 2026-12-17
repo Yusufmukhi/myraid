@@ -136,10 +136,10 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
       (p) => !p.is_archived && isWonOrderStatus(p.status)
     ).length
     const lossCount = createdByMe.filter(
-      (p) => p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
+      (p) => p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost' || p.status === 'cancelled'
     ).length
     const activeCount = createdByMe.filter(
-      (p) => !p.is_archived && !isWonOrderStatus(p.status) && p.status !== 'loss' && p.status !== 'archived' && p.status !== 'lost'
+      (p) => !p.is_archived && !isWonOrderStatus(p.status) && p.status !== 'loss' && p.status !== 'archived' && p.status !== 'lost' && p.status !== 'cancelled'
     ).length
     const totalDecided = wonCount + lossCount
     const winRate = totalDecided > 0 ? Math.round((wonCount / totalDecided) * 100) : 0
@@ -186,7 +186,7 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
     for (const p of filteredDashboardProjects) {
       const val = resolveQuotationAmounts(p).withGst
       totalVal += val
-      const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
+      const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost' || p.status === 'cancelled'
       const isWon = !p.is_archived && isWonOrderStatus(p.status)
       const isNegotiating = p.status === 'negotiating'
 

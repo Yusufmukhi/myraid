@@ -4958,7 +4958,7 @@ export function CalculatorPage({
 
               <div className="top-pills">
                 <select
-                  className={`status-select status-${isWonOrderStatus(status) ? 'won' : status === 'archived' || status === 'lost' ? 'loss' : status}`}
+                  className={`status-select status-${status === 'on_hold' ? 'on_hold' : isWonOrderStatus(status) ? 'won' : status === 'archived' || status === 'lost' || status === 'cancelled' ? 'loss' : status}`}
                   value={
                     status === 'draft'
                       ? 'quoted'

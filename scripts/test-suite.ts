@@ -7093,6 +7093,88 @@ async function runAllTests() {
     logResult(107, 'Template Recalculation Preserves Client & Quotation Metadata', 'FAILED', (e as Error).message)
   }
 
+  // TEST 108: Manufacturing 6 Stages, Hold/Cancel Order Statuses, Actual+Balance Display & Stable Buttons
+  try {
+    const failures108: string[] = []
+    const {
+      DEFAULT_FLOOR_TASKS,
+      normalizeFloorTasksList,
+      isWonOrderStatus,
+      isOrderPipelineStatus,
+      getOrderStageLabel,
+      getAllowedQuoteSelectStatuses,
+    } = await import('../src/lib/orderWorkflow')
+    const { classifyOrderStatus } = await import('../src/lib/orderAnalytics')
+
+    // 1. Exact 6 production stages
+    const titles108 = DEFAULT_FLOOR_TASKS.map((t) => t.title)
+    if (titles108.join('|') !== 'TROLLEY FAB|TROLLEY FITTING|LASER|BENDING|SPOT|PC') {
+      failures108.push(`Unexpected DEFAULT_FLOOR_TASKS: ${JSON.stringify(titles108)}`)
+    }
+
+    // 2. Legacy 5-task checklist migrates cleanly while keeping partial completion & custom tasks
+    const migrated108 = normalizeFloorTasksList([
+      { id: 'shearing', title: 'Shearing & Sheet Cutting', done: false },
+      { id: 'bending', title: 'Bending & Forming', done: true, done_by: 'admin1' },
+      { id: 'powder_coating', title: 'Powder Coating', done: false },
+      { id: 'assembly', title: 'Trolley & Rail Assembly', done: false },
+      { id: 'qc_packing', title: 'Quality Check & Packing', done: false },
+      { id: 'custom_1', title: 'Custom Lock Check', done: true },
+    ])
+    if (
+      migrated108.length !== 7 ||
+      migrated108.find((t) => t.id === 'bending')?.done !== true ||
+      migrated108.find((t) => t.id === 'custom_1')?.done !== true
+    ) {
+      failures108.push(`Legacy floor task migration failed: ${JSON.stringify(migrated108)}`)
+    }
+
+    // 3. On Hold & Cancelled status semantics
+    if (
+      !isWonOrderStatus('on_hold') ||
+      !isOrderPipelineStatus('on_hold') ||
+      isWonOrderStatus('cancelled') ||
+      getOrderStageLabel('on_hold') !== 'On Hold' ||
+      getOrderStageLabel('cancelled') !== 'Cancelled' ||
+      classifyOrderStatus({ status: 'cancelled' } as any) !== 'loss' ||
+      classifyOrderStatus({ status: 'on_hold' } as any) !== 'won'
+    ) {
+      failures108.push('on_hold / cancelled status classification mismatch')
+    }
+    const mfgOpts108 = getAllowedQuoteSelectStatuses('manufacturing', true).map((o) => o.value)
+    if (!mfgOpts108.includes('on_hold') || !mfgOpts108.includes('cancelled')) {
+      failures108.push(`Manufacturing status options missing on_hold/cancelled: ${JSON.stringify(mfgOpts108)}`)
+    }
+
+    // 4. UI & CSS & DB schema checks
+    const pipeSrc108 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const cssSrc108 = fs.readFileSync(path.join(process.cwd(), 'src/styles.css'), 'utf8')
+    const schemaSrc108 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    if (
+      !pipeSrc108.includes('Partly Ready (') ||
+      !pipeSrc108.includes('Actual: {inr(financials.totalAmount)}') ||
+      !pipeSrc108.includes('handleConfirmHoldOrCancel') ||
+      !pipeSrc108.includes('handleResumeFromHold')
+    ) {
+      failures108.push('OrderPipelinePage missing Partly Ready, Actual amount display, or Hold/Cancel/Resume handlers')
+    }
+    if (cssSrc108.includes('.btn:active:not(:disabled) { transform: translateY(1px)') || !cssSrc108.includes('transform: none !important')) {
+      failures108.push('styles.css still allows button click position shift or missing transform: none guard')
+    }
+    if (!schemaSrc108.includes("'on_hold', 'cancelled'")) {
+      failures108.push('supabase/schema.sql projects_status_check missing on_hold / cancelled')
+    }
+
+    if (failures108.length === 0) {
+      logResult(108, 'Manufacturing 6 Stages, Hold/Cancel Controls, Actual+Balance & Stable Buttons', 'PASSED',
+        'Verified 6 floor stages (TROLLEY FAB, TROLLEY FITTING, LASER, BENDING, SPOT, PC), Partly Ready badge, Hold/Cancel/Resume workflow, Balance+Actual amount column, global transform:none button stability, and schema constraints.')
+    } else {
+      logResult(108, 'Manufacturing 6 Stages, Hold/Cancel Controls, Actual+Balance & Stable Buttons', 'FAILED', failures108.join(' | '))
+    }
+  } catch (e) {
+    logResult(108, 'Manufacturing 6 Stages, Hold/Cancel Controls, Actual+Balance & Stable Buttons', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

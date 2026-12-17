@@ -6,6 +6,7 @@ export const ORDER_PIPELINE_STATUSES = [
   'pending_order',
   'manufacturing',
   'ready',
+  'on_hold',
   'dispatched',
 ] as const
 
@@ -15,6 +16,7 @@ export const WON_ORDER_STATUSES = [
   'pending_order',
   'manufacturing',
   'ready',
+  'on_hold',
   'dispatched',
 ] as const
 
@@ -59,15 +61,29 @@ export interface OrderDetails {
   manufacturing_started_at?: string
   ready_at?: string
   dispatched_at?: string
+  hold_at?: string
+  hold_reason?: string
+  cancelled_at?: string
+  cancel_reason?: string
+  previous_mfg_status?: 'manufacturing' | 'ready' | 'pending_order'
 }
 
 export const DEFAULT_FLOOR_TASKS: Array<{ id: string; title: string }> = [
-  { id: 'shearing', title: 'Shearing & Sheet Cutting' },
-  { id: 'bending', title: 'Bending & Forming' },
-  { id: 'powder_coating', title: 'Powder Coating' },
-  { id: 'assembly', title: 'Trolley & Rail Assembly' },
-  { id: 'qc_packing', title: 'Quality Check & Packing' },
+  { id: 'trolley_fab', title: 'TROLLEY FAB' },
+  { id: 'trolley_fitting', title: 'TROLLEY FITTING' },
+  { id: 'laser', title: 'LASER' },
+  { id: 'bending', title: 'BENDING' },
+  { id: 'spot', title: 'SPOT' },
+  { id: 'pc', title: 'PC' },
 ]
+
+const LEGACY_FLOOR_TASK_IDS = new Set([
+  'shearing',
+  'bending',
+  'powder_coating',
+  'assembly',
+  'qc_packing',
+])
 
 export function isOrderPipelineStatus(status?: string | null): boolean {
   const s = (status || '').toLowerCase()
@@ -87,6 +103,10 @@ export function getOrderStageLabel(status?: string | null): string {
       return 'Manufacturing'
     case 'ready':
       return 'Ready'
+    case 'on_hold':
+      return 'On Hold'
+    case 'cancelled':
+      return 'Cancelled'
     case 'dispatched':
       return 'Dispatched'
     case 'won':
@@ -117,6 +137,10 @@ export function getOrderStageColors(status?: string | null): {
       return { bg: '#dbeafe', color: '#1e40af', border: '#93c5fd' }
     case 'ready':
       return { bg: '#dcfce7', color: '#166534', border: '#86efac' }
+    case 'on_hold':
+      return { bg: '#ffedd5', color: '#9a3412', border: '#fdba74' }
+    case 'cancelled':
+      return { bg: '#fee2e2', color: '#991b1b', border: '#fca5a5' }
     case 'dispatched':
       return { bg: '#f3e8ff', color: '#6b21a8', border: '#d8b4fe' }
     case 'won':
@@ -261,6 +285,51 @@ export function buildDefaultFloorTasks(): OrderFloorTask[] {
   }))
 }
 
+/**
+ * Upgrades legacy 5-step floor checklists (`shearing`, `powder_coating`, etc.)
+ * to the 6 production stages while preserving completed steps and custom tasks.
+ */
+export function normalizeFloorTasksList(rawTasks?: OrderFloorTask[] | null): OrderFloorTask[] {
+  if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
+    return buildDefaultFloorTasks()
+  }
+  const clean = rawTasks.map((t) => ({
+    id: String(t.id),
+    title: String(t.title),
+    done: Boolean(t.done),
+    done_by: t.done_by || null,
+    done_at: t.done_at || null,
+  }))
+  const hasOnlyLegacyOrCustom = clean.some((t) =>
+    t.id === 'shearing' || t.id === 'powder_coating' || t.id === 'assembly' || t.id === 'qc_packing',
+  )
+  if (!hasOnlyLegacyOrCustom) {
+    return clean
+  }
+  const legacyById = new Map<string, OrderFloorTask>()
+  const customTasks: OrderFloorTask[] = []
+  for (const t of clean) {
+    if (LEGACY_FLOOR_TASK_IDS.has(t.id)) legacyById.set(t.id, t)
+    else customTasks.push(t)
+  }
+  const legacyIdMap: Record<string, string> = {
+    trolley_fitting: 'assembly',
+    bending: 'bending',
+    pc: 'powder_coating',
+  }
+  const upgraded = DEFAULT_FLOOR_TASKS.map((t) => {
+    const prev = legacyById.get(legacyIdMap[t.id] || '')
+    return {
+      id: t.id,
+      title: t.title,
+      done: Boolean(prev?.done),
+      done_by: prev?.done ? prev.done_by || null : null,
+      done_at: prev?.done ? prev.done_at || null : null,
+    }
+  })
+  return [...upgraded, ...customTasks]
+}
+
 export function normalizeOrderDetails(
   proj: Partial<Project>,
   wb?: Workbook | null,
@@ -271,15 +340,7 @@ export function normalizeOrderDetails(
     : {}
   const rawDate = existing.order_date || proj?.updated_at || proj?.created_at || new Date().toISOString()
   const isoDateOnly = String(rawDate).slice(0, 10)
-  const existingTasks = Array.isArray(existing.tasks) && existing.tasks.length > 0
-    ? existing.tasks.map((t) => ({
-        id: String(t.id),
-        title: String(t.title),
-        done: Boolean(t.done),
-        done_by: t.done_by || null,
-        done_at: t.done_at || null,
-      }))
-    : buildDefaultFloorTasks()
+  const existingTasks = normalizeFloorTasksList(existing.tasks)
 
   const existingPayments: OrderPaymentEntry[] = Array.isArray(existing.payments)
     ? existing.payments
@@ -324,6 +385,11 @@ export function normalizeOrderDetails(
     manufacturing_started_at: existing.manufacturing_started_at || '',
     ready_at: existing.ready_at || '',
     dispatched_at: existing.dispatched_at || '',
+    hold_at: existing.hold_at || '',
+    hold_reason: existing.hold_reason || '',
+    cancelled_at: existing.cancelled_at || '',
+    cancel_reason: existing.cancel_reason || '',
+    previous_mfg_status: existing.previous_mfg_status,
   }
 }
 
@@ -552,7 +618,30 @@ export function getAllowedQuoteSelectStatuses(
       { value: 'loss', label: 'Loss' },
     ]
   }
-  if (st === 'manufacturing' || st === 'ready' || st === 'dispatched') {
+  if (st === 'manufacturing' || st === 'ready') {
+    return [
+      { value: st, label: getOrderStageLabel(st) },
+      { value: 'on_hold', label: 'On Hold' },
+      { value: 'cancelled', label: 'Cancelled' },
+      { value: 'loss', label: 'Loss' },
+    ]
+  }
+  if (st === 'on_hold') {
+    return [
+      { value: 'on_hold', label: 'On Hold' },
+      { value: 'manufacturing', label: 'Manufacturing' },
+      { value: 'cancelled', label: 'Cancelled' },
+      { value: 'loss', label: 'Loss' },
+    ]
+  }
+  if (st === 'cancelled') {
+    return [
+      { value: 'cancelled', label: 'Cancelled' },
+      { value: 'pending_order', label: 'Pending Order' },
+      { value: 'loss', label: 'Loss' },
+    ]
+  }
+  if (st === 'dispatched') {
     return [
       { value: st, label: getOrderStageLabel(st) },
       { value: 'loss', label: 'Loss' },

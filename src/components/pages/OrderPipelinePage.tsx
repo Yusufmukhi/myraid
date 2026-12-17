@@ -60,7 +60,7 @@ export function OrderPipelinePage({
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
 
   const [subTab, setSubTab] = useState<OrderSubTab>('pending')
-  const [mfgFilter, setMfgFilter] = useState<'all' | 'manufacturing' | 'ready'>('all')
+  const [mfgFilter, setMfgFilter] = useState<'all' | 'manufacturing' | 'ready' | 'on_hold' | 'cancelled'>('all')
   const [projects, setProjects] = useState<Project[]>([])
   const [members, setMembers] = useState<Member[]>([])
   const [vendors, setVendors] = useState<OrderVendor[]>([])
@@ -102,6 +102,11 @@ export function OrderPipelinePage({
   const [vendorTabName, setVendorTabName] = useState('')
   const [vendorTabPhone, setVendorTabPhone] = useState('')
   const [vendorTabKind, setVendorTabKind] = useState<OrderVendorKind>('fitter')
+  const [holdCancelModal, setHoldCancelModal] = useState<{
+    project: Project
+    action: 'hold' | 'cancel'
+    reason: string
+  } | null>(null)
 
   const loadAll = useCallback(async () => {
     if (!isAdminOrOwner) {
@@ -199,11 +204,14 @@ export function OrderPipelinePage({
       .filter((p) => {
         if (p.is_archived) return false
         const st = String(p.status || '').toLowerCase()
-        if (st !== 'manufacturing' && st !== 'ready') return false
-        if (mfgFilter !== 'all' && st !== mfgFilter) return false
+        if (mfgFilter === 'all') {
+          if (st !== 'manufacturing' && st !== 'ready' && st !== 'on_hold') return false
+        } else if (st !== mfgFilter) {
+          return false
+        }
         if (!q) return true
         const od = p.summary?.order_details || {}
-        return `${od.order_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''}`
+        return `${od.order_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
           .toLowerCase()
           .includes(q)
       })
@@ -211,15 +219,23 @@ export function OrderPipelinePage({
     return sortOrdersNewestFirst(rows, 'manufacturing')
   }, [projects, search, mfgFilter, getEnrichedOrder])
 
-  const allManufacturingCount = useMemo(
-    () =>
-      projects.filter((p) => {
-        if (p.is_archived) return false
-        const st = String(p.status || '').toLowerCase()
-        return st === 'manufacturing' || st === 'ready'
-      }).length,
-    [projects],
-  )
+  const mfgStatusCounts = useMemo(() => {
+    let mfg = 0
+    let ready = 0
+    let onHold = 0
+    let cancelled = 0
+    for (const p of projects) {
+      if (p.is_archived) continue
+      const st = String(p.status || '').toLowerCase()
+      if (st === 'manufacturing') mfg++
+      else if (st === 'ready') ready++
+      else if (st === 'on_hold') onHold++
+      else if (st === 'cancelled') cancelled++
+    }
+    return { mfg, ready, onHold, cancelled, activeTotal: mfg + ready + onHold }
+  }, [projects])
+
+  const allManufacturingCount = mfgStatusCounts.activeTotal
 
   const dispatchedOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -545,6 +561,81 @@ export function OrderPipelinePage({
     )
   }
 
+  const handleConfirmHoldOrCancel = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!holdCancelModal) return
+    const { project: proj, action, reason } = holdCancelModal
+    const od = normalizeOrderDetails(proj, wb)
+    const nowIso = new Date().toISOString()
+    const cleanReason = reason.trim()
+    if (action === 'hold') {
+      const prevStage = proj.status === 'ready' ? 'ready' : proj.status === 'pending_order' ? 'pending_order' : 'manufacturing'
+      const nextDetails: OrderDetails = {
+        ...od,
+        previous_mfg_status: prevStage,
+        hold_at: nowIso,
+        hold_reason: cleanReason,
+      }
+      await persistOrderProject(
+        proj,
+        'on_hold',
+        nextDetails,
+        `Order placed On Hold (${od.order_no || proj.name})${cleanReason ? `: ${cleanReason}` : ''}`,
+      )
+      setHoldCancelModal(null)
+      toast(`${od.order_no || proj.name} placed On Hold`)
+    } else {
+      const nextDetails: OrderDetails = {
+        ...od,
+        cancelled_at: nowIso,
+        cancel_reason: cleanReason,
+      }
+      await persistOrderProject(
+        proj,
+        'cancelled',
+        nextDetails,
+        `Order cancelled (${od.order_no || proj.name})${cleanReason ? `: ${cleanReason}` : ''}`,
+      )
+      setHoldCancelModal(null)
+      toast(`${od.order_no || proj.name} cancelled`)
+    }
+  }
+
+  const handleResumeFromHold = async (proj: Project) => {
+    const od = normalizeOrderDetails(proj, wb)
+    const progress = getFloorTaskProgress(od)
+    const restoredStatus: ProjectStatus =
+      progress.allDone || od.previous_mfg_status === 'ready' ? 'ready' : 'manufacturing'
+    const nextDetails: OrderDetails = {
+      ...od,
+      hold_at: '',
+      hold_reason: '',
+    }
+    await persistOrderProject(
+      proj,
+      restoredStatus,
+      nextDetails,
+      `Resumed manufacturing (${od.order_no || proj.name})`,
+    )
+    toast(`${od.order_no || proj.name} resumed to ${restoredStatus === 'ready' ? 'Ready' : 'Manufacturing'}`)
+  }
+
+  const handleRestoreCancelledOrder = async (proj: Project) => {
+    const od = normalizeOrderDetails(proj, wb)
+    const nextDetails: OrderDetails = {
+      ...od,
+      cancelled_at: '',
+      cancel_reason: '',
+    }
+    await persistOrderProject(
+      proj,
+      'pending_order',
+      nextDetails,
+      `Restored cancelled order (${od.order_no || proj.name}) to Pending Order`,
+    )
+    toast(`${od.order_no || proj.name} restored to Pending Orders`)
+  }
+
   const handleQuickAddVendor = async () => {
     if (!quickVendorModal) return
     const clean = vendorNameInput.trim()
@@ -653,24 +744,29 @@ export function OrderPipelinePage({
     const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
     return (
       <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-        <button
-          type="button"
-          onClick={() => openPaymentModal(p.id)}
-          className="font-mono"
-          style={{
-            background: 'transparent',
-            border: 'none',
-            borderBottom: '1px dashed #cbd5e1',
-            padding: 0,
-            fontSize: 13,
-            fontWeight: 700,
-            color: isSettled ? '#15803d' : '#0f172a',
-            cursor: 'pointer',
-          }}
-          title={`Total: ${inr(financials.totalAmount)} · Paid: ${inr(financials.paidAmount)} — Click to view payment history or minus amount`}
-        >
-          {inr(financials.balanceAmount)}
-        </button>
+        <div>
+          <button
+            type="button"
+            onClick={() => openPaymentModal(p.id)}
+            className="font-mono"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              borderBottom: '1px dashed #cbd5e1',
+              padding: 0,
+              fontSize: 12.5,
+              fontWeight: 700,
+              color: isSettled ? '#15803d' : '#0f172a',
+              cursor: 'pointer',
+            }}
+            title={`Actual Total: ${inr(financials.totalAmount)} · Paid: ${inr(financials.paidAmount)} — Click to view payment history or minus amount`}
+          >
+            Bal: {inr(financials.balanceAmount)}
+          </button>
+        </div>
+        <div className="font-mono" style={{ fontSize: 10.5, color: '#64748b', marginTop: 2 }}>
+          Actual: {inr(financials.totalAmount)}
+        </div>
       </div>
     )
   }
@@ -929,9 +1025,11 @@ export function OrderPipelinePage({
             <div style={{ display: 'inline-flex', gap: 4, background: '#f8fafc', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0' }}>
               {(
                 [
-                  { id: 'all', label: 'All' },
-                  { id: 'manufacturing', label: 'In Manufacturing' },
-                  { id: 'ready', label: 'Ready' },
+                  { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
+                  { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
+                  { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
+                  { id: 'on_hold', label: `On Hold (${mfgStatusCounts.onHold})` },
+                  { id: 'cancelled', label: `Cancelled (${mfgStatusCounts.cancelled})` },
                 ] as const
               ).map((f) => (
                 <button
@@ -978,10 +1076,24 @@ export function OrderPipelinePage({
               ) : (
                 manufacturingOrders.map((row) => {
                   const { project: p, details, isNoGst, heightStr, bodyTotal, clientName, qtnNo, progress } = row
-                  const isReady = p.status === 'ready'
+                  const st = String(p.status || '').toLowerCase()
+                  const isReady = st === 'ready'
+                  const isOnHold = st === 'on_hold'
+                  const isCancelled = st === 'cancelled'
                   const pct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0
+                  const statusLabel = isReady
+                    ? '✓ Ready'
+                    : progress.completed > 0
+                      ? `Partly Ready (${progress.completed}/${progress.total})`
+                      : `0/${progress.total} Tasks`
                   return (
-                    <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                    <tr
+                      key={p.id}
+                      style={{
+                        borderBottom: '1px solid #f1f5f9',
+                        background: isCancelled ? '#fef2f2' : isOnHold ? '#fffaf5' : undefined,
+                      }}
+                    >
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
                         <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a', fontSize: 12.5 }}>
                           {details.order_no || 'ORD-PENDING'}
@@ -999,12 +1111,12 @@ export function OrderPipelinePage({
                         <button
                           type="button"
                           onClick={() => setTaskModalProjectId(p.id)}
-                          title="Click to update Floor Tasks"
+                          title="Click to update Floor Production Stages"
                           style={{
                             cursor: 'pointer',
-                            border: `1px solid ${isReady ? '#86efac' : '#cbd5e1'}`,
-                            background: isReady ? '#f0fdf4' : '#f8fafc',
-                            color: isReady ? '#166534' : '#334155',
+                            border: `1px solid ${isReady ? '#86efac' : progress.completed > 0 ? '#93c5fd' : '#cbd5e1'}`,
+                            background: isReady ? '#f0fdf4' : progress.completed > 0 ? '#eff6ff' : '#f8fafc',
+                            color: isReady ? '#166534' : progress.completed > 0 ? '#1e40af' : '#334155',
                             borderRadius: 6,
                             padding: '4px 8px',
                             fontSize: 11,
@@ -1012,15 +1124,39 @@ export function OrderPipelinePage({
                             display: 'flex',
                             flexDirection: 'column',
                             gap: 3,
-                            minWidth: 88,
+                            minWidth: 118,
                             textAlign: 'left',
                           }}
                         >
-                          <span>{isReady ? `✓ Ready` : `${progress.completed}/${progress.total} Tasks`}</span>
+                          <span>{statusLabel}</span>
                           <span style={{ display: 'block', width: '100%', height: 3, borderRadius: 99, background: '#e2e8f0', overflow: 'hidden' }}>
-                            <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: isReady ? '#16a34a' : '#0f172a' }} />
+                            <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: isReady ? '#16a34a' : '#2563eb' }} />
                           </span>
                         </button>
+                        {isOnHold && (
+                          <div style={{ marginTop: 4 }}>
+                            <span className="status-pill status-on_hold" style={{ fontSize: 10, padding: '1px 6px' }}>
+                              ⏸ On Hold
+                            </span>
+                            {details.hold_reason && (
+                              <div className="tiny muted" style={{ maxWidth: 140, whiteSpace: 'normal', marginTop: 2 }}>
+                                {details.hold_reason}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {isCancelled && (
+                          <div style={{ marginTop: 4 }}>
+                            <span className="status-pill status-cancelled" style={{ fontSize: 10, padding: '1px 6px' }}>
+                              ✕ Cancelled
+                            </span>
+                            {details.cancel_reason && (
+                              <div className="tiny muted" style={{ maxWidth: 140, whiteSpace: 'normal', marginTop: 2 }}>
+                                {details.cancel_reason}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
                         <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
@@ -1093,19 +1229,74 @@ export function OrderPipelinePage({
                         <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{details.assigned_to || '—'}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                        <div style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                           <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
                             Edit
                           </button>
-                          <button
-                            type="button"
-                            className="btn primary sm"
-                            style={{ padding: '4px 9px', fontSize: 11.5 }}
-                            disabled={savingId === p.id}
-                            onClick={() => openDispatchModal(p)}
-                          >
-                            Dispatch →
-                          </button>
+                          {!isOnHold && !isCancelled && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                style={{ padding: '4px 8px', fontSize: 11.5, color: '#9a3412', borderColor: '#fdba74' }}
+                                disabled={savingId === p.id}
+                                onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
+                              >
+                                Hold
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                style={{ padding: '4px 8px', fontSize: 11.5, color: '#b91c1c', borderColor: '#fca5a5' }}
+                                disabled={savingId === p.id}
+                                onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                className="btn primary sm"
+                                style={{ padding: '4px 9px', fontSize: 11.5 }}
+                                disabled={savingId === p.id}
+                                onClick={() => openDispatchModal(p)}
+                              >
+                                Dispatch →
+                              </button>
+                            </>
+                          )}
+                          {isOnHold && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn primary sm"
+                                style={{ padding: '4px 9px', fontSize: 11.5 }}
+                                disabled={savingId === p.id}
+                                onClick={() => handleResumeFromHold(p)}
+                              >
+                                Resume Mfg
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                style={{ padding: '4px 8px', fontSize: 11.5, color: '#b91c1c', borderColor: '#fca5a5' }}
+                                disabled={savingId === p.id}
+                                onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          )}
+                          {isCancelled && (
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              style={{ padding: '4px 9px', fontSize: 11.5 }}
+                              disabled={savingId === p.id}
+                              onClick={() => handleRestoreCancelledOrder(p)}
+                            >
+                              Restore to Pending
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1789,6 +1980,57 @@ export function OrderPipelinePage({
                 Done
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: HOLD OR CANCEL MANUFACTURING ORDER (ADMIN ONLY) */}
+      {holdCancelModal && (
+        <div className="overlay" onMouseDown={() => setHoldCancelModal(null)}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 420, width: '94vw' }}>
+            <div className="dialog-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15 }}>
+                  {holdCancelModal.action === 'hold' ? 'Put Order On Hold' : 'Cancel Order'}
+                </h3>
+                <div className="tiny muted">
+                  {holdCancelModal.project.summary?.order_details?.order_no || holdCancelModal.project.name} · {resolveClientName(holdCancelModal.project)}
+                </div>
+              </div>
+              <button type="button" className="btn ghost sm" onClick={() => setHoldCancelModal(null)}>✕</button>
+            </div>
+            <form onSubmit={handleConfirmHoldOrCancel}>
+              <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <p className="tiny muted" style={{ margin: 0 }}>
+                  {holdCancelModal.action === 'hold'
+                    ? 'Pauses manufacturing on this order. You can resume it anytime from the On Hold filter.'
+                    : 'Marks this manufacturing order as Cancelled and excludes it from active production.'}
+                </p>
+                <label className="tiny font-bold">
+                  {holdCancelModal.action === 'hold' ? 'Hold Reason (Optional)' : 'Cancellation Reason (Optional)'}
+                  <textarea
+                    rows={2}
+                    className="input sm"
+                    placeholder={holdCancelModal.action === 'hold' ? 'e.g. Awaiting client drawing confirmation / advance payment' : 'e.g. Client cancelled order'}
+                    value={holdCancelModal.reason}
+                    onChange={(e) => setHoldCancelModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))}
+                    style={{ width: '100%', marginTop: 4 }}
+                  />
+                </label>
+              </div>
+              <div className="dialog-footer">
+                <button type="button" className="btn ghost sm" onClick={() => setHoldCancelModal(null)}>
+                  Back
+                </button>
+                <button
+                  type="submit"
+                  className={`btn sm ${holdCancelModal.action === 'cancel' ? 'danger' : 'primary'}`}
+                  disabled={savingId === holdCancelModal.project.id}
+                >
+                  {holdCancelModal.action === 'hold' ? 'Confirm Hold' : 'Confirm Cancel'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

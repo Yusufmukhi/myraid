@@ -1771,6 +1771,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                       (p.status === 'pending_order' ||
                         p.status === 'manufacturing' ||
                         p.status === 'ready' ||
+                        p.status === 'on_hold' ||
                         p.status === 'won' ||
                         p.status === 'approved'),
                   ).length
