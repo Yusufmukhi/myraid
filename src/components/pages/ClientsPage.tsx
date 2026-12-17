@@ -15,7 +15,8 @@ import {
   ClientContactPerson,
   QuotationExtraField,
 } from '../../lib/clientDirectory'
-import { Icon, useCopy, useUI } from '../ui'
+import { EmptyGuide, Icon, useCopy, useSavePulse, useUI } from '../ui'
+import { getViewState, setViewState } from '../../lib/viewState'
 
 interface Props {
   session: Session
@@ -65,9 +66,15 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
   const [clients, setClients] = useState<SavedClient[]>(() => getSavedClients(org.id))
   const [projects, setProjects] = useState<Project[]>(() => initialProjects || [])
   const [viewQuotesClient, setViewQuotesClient] = useState<SavedClient | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [techFilter, setTechFilter] = useState<'all' | 'tech_yes' | 'tech_no' | 'shared'>('all')
-  const [currentPage, setCurrentPage] = useState(1)
+  const [justSavedClient, triggerSaveClientPulse] = useSavePulse()
+  const [searchQuery, setSearchQuery] = useState(() => getViewState<string>('clients:search', ''))
+  const [techFilter, setTechFilter] = useState<'all' | 'tech_yes' | 'tech_no' | 'shared'>(() =>
+    getViewState<'all' | 'tech_yes' | 'tech_no' | 'shared'>('clients:techFilter', 'all'),
+  )
+  const [currentPage, setCurrentPage] = useState(() => getViewState<number>('clients:page', 1))
+  useEffect(() => { setViewState('clients:search', searchQuery) }, [searchQuery])
+  useEffect(() => { setViewState('clients:techFilter', techFilter) }, [techFilter])
+  useEffect(() => { setViewState('clients:page', currentPage) }, [currentPage])
   const [editingClient, setEditingClient] = useState<SavedClient | null>(null)
   const [isCreatingNew, setIsCreatingNew] = useState(false)
   const [orgStaffMembers, setOrgStaffMembers] = useState<Member[]>([])
@@ -420,6 +427,7 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
     try {
       if (isCreatingNew) {
         const saved = await saveClientToDirectoryAsync(payload, org.id, session.username, org.role)
+        triggerSaveClientPulse()
         toast(`Client "${saved.name}" created!`)
         handleCloseModal()
         onClientsChanged?.()
@@ -433,6 +441,7 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
           session.username,
           org.role,
         )
+        triggerSaveClientPulse()
         toast(`Client "${saved.name}" updated!`)
         handleCloseModal()
         onClientsChanged?.()
@@ -579,57 +588,60 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
           border: '1px solid #e2e8f0',
         }}
       >
-        <div style={{ position: 'relative', flex: '1 1 280px', maxWidth: '420px' }}>
-          <input
-            type="text"
-            placeholder="Search by company, GST, contact, phone, email…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '7px 28px 7px 30px',
-              fontSize: '12.5px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              outline: 'none',
-              background: '#f8fafc',
-              color: '#0f172a',
-            }}
-          />
-          <span
-            style={{
-              position: 'absolute',
-              left: '9px',
-              top: '50%',
-              transform: 'translateY(-50%)',
-              fontSize: '12px',
-              color: '#94a3b8',
-              pointerEvents: 'none',
-            }}
-          >
-            {Icon.search}
-          </span>
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
+        <label className="field-stack" style={{ flex: '1 1 280px', maxWidth: '420px', margin: 0 }}>
+          <span className="field-stack-label">Search Clients</span>
+          <div style={{ position: 'relative' }}>
+            <input
+              type="text"
+              placeholder="Company, GST, contact, phone, email…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '7px 28px 7px 30px',
+                fontSize: '12.5px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                outline: 'none',
+                background: '#f8fafc',
+                color: '#0f172a',
+              }}
+            />
+            <span
               style={{
                 position: 'absolute',
-                right: '8px',
+                left: '9px',
                 top: '50%',
                 transform: 'translateY(-50%)',
-                background: 'none',
-                border: 'none',
                 fontSize: '12px',
                 color: '#94a3b8',
-                cursor: 'pointer',
+                pointerEvents: 'none',
               }}
-              title="Clear search"
             >
-              ✕
-            </button>
-          )}
-        </div>
+              {Icon.search}
+            </span>
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                style={{
+                  position: 'absolute',
+                  right: '8px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  background: 'none',
+                  border: 'none',
+                  fontSize: '12px',
+                  color: '#94a3b8',
+                  cursor: 'pointer',
+                }}
+                title="Clear search"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        </label>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           {(
@@ -670,28 +682,19 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
         <div
           className="card"
           style={{
-            textAlign: 'center',
-            padding: '44px 16px',
-            color: '#64748b',
             border: '1px dashed #cbd5e1',
           }}
         >
-          <p style={{ margin: '0 0 6px 0', fontWeight: 700, color: '#0f172a', fontSize: '14.5px' }}>
-            No client records found
-          </p>
-          <span className="tiny" style={{ display: 'block', marginBottom: '14px' }}>
-            {userVisibleClients.length === 0
-              ? 'You have not created any clients yet. Add your first client to prefill quotations.'
-              : 'No clients match your current search or filter.'}
-          </span>
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={userVisibleClients.length === 0 ? handleStartCreateNew : () => { setSearchQuery(''); setTechFilter('all') }}
-            style={{ border: '1px solid #0f172a', color: '#0f172a', fontWeight: 600 }}
-          >
-            {userVisibleClients.length === 0 ? '+ New Client' : 'Reset Filters'}
-          </button>
+          <EmptyGuide
+            title={userVisibleClients.length === 0 ? 'No client accounts added yet' : 'No clients match your filter'}
+            nextStep={
+              userVisibleClients.length === 0
+                ? 'Click "+ New Client" to save buyer details, GSTIN, contacts, and PDF defaults so every quotation prefills automatically.'
+                : 'Reset your search or filter pill above to browse all saved clients.'
+            }
+            actionLabel={userVisibleClients.length === 0 ? '+ New Client' : 'Reset Filters'}
+            onAction={userVisibleClients.length === 0 ? handleStartCreateNew : () => { setSearchQuery(''); setTechFilter('all') }}
+          />
         </div>
       ) : (
         <>
@@ -1788,17 +1791,19 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
 
                 <button
                   type="button"
-                  className="btn primary sm"
+                  className={`btn primary sm ${justSavedClient ? 'btn-save-confirmed' : ''}`}
+                  disabled={!formData.name.trim()}
+                  title={!formData.name.trim() ? 'Disabled: Enter Buyer / Company Name above first' : 'Save client details'}
                   onClick={handleSave}
                   style={{
-                    background: '#0f172a',
-                    borderColor: '#0f172a',
+                    background: justSavedClient ? undefined : '#0f172a',
+                    borderColor: justSavedClient ? undefined : '#0f172a',
                     color: '#ffffff',
                     fontWeight: 700,
                     padding: '6px 16px',
                   }}
                 >
-                  {isCreatingNew ? 'Save Client' : 'Save Changes'}
+                  {justSavedClient ? '✓ Saved!' : isCreatingNew ? 'Save Client' : 'Save Changes'}
                 </button>
               </div>
             </div>

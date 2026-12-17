@@ -9,7 +9,7 @@ import {
   saveBusinessProfile,
 } from '../../lib/businessProfile'
 import { MYRIAD_LOGO_DATA_URL, MYRIAD_WATERMARK_DATA_URL } from '../../assets/companyAssets'
-import { Icon, useUI } from '../ui'
+import { Icon, useSavePulse, useUI } from '../ui'
 
 interface Props {
   session: Session
@@ -18,6 +18,7 @@ interface Props {
 
 export function BusinessProfilePage({ session, org }: Props) {
   const { toast, confirm } = useUI()
+  const [justSaved, triggerSavePulse] = useSavePulse()
   const role = org?.role || 'member'
   const isAdminOrOwner = role === 'owner' || role === 'admin'
 
@@ -139,6 +140,7 @@ export function BusinessProfilePage({ session, org }: Props) {
 
     saveBusinessProfile(profile, org.id, session.username)
     setHasChanges(false)
+    triggerSavePulse()
     toast('Business profile and PDF branding saved successfully!', 'ok')
   }
 
@@ -188,23 +190,24 @@ export function BusinessProfilePage({ session, org }: Props) {
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: 10, flexShrink: 0 }}>
+        <div style={{ display: 'flex', gap: 10, flexShrink: 0, alignItems: 'center' }}>
           <button
             type="button"
             className="btn ghost sm"
             onClick={handleResetDefaults}
-            title="Reset back to default Myriad template"
-            style={{ border: '1px solid #d1d5db' }}
+            title="Reset all fields back to default Myriad Storage Systems details"
+            style={{ border: '1px solid #fecaca', color: '#b91c1c' }}
           >
             Reset Defaults
           </button>
+          <span className="action-sep" aria-hidden />
           <button
             type="button"
-            className="btn primary sm"
+            className={`btn primary sm ${justSaved ? 'btn-save-confirmed' : hasChanges ? 'btn-save-ready' : ''}`}
             onClick={handleSave}
             style={{ fontWeight: 600, minWidth: 120 }}
           >
-            {hasChanges ? 'Save Changes *' : 'Save Changes'}
+            {justSaved ? '✓ Saved!' : hasChanges ? 'Save Changes *' : 'Save Changes'}
           </button>
         </div>
       </div>
@@ -677,7 +680,7 @@ export function BusinessProfilePage({ session, org }: Props) {
             type="button"
             className="btn ghost"
             onClick={handleResetDefaults}
-            style={{ border: '1px solid #d1d5db' }}
+            style={{ border: '1px solid #fecaca', color: '#b91c1c' }}
           >
             Reset All to Default Myriad Template
           </button>
@@ -690,11 +693,11 @@ export function BusinessProfilePage({ session, org }: Props) {
             )}
             <button
               type="button"
-              className="btn primary"
+              className={`btn primary ${justSaved ? 'btn-save-confirmed' : hasChanges ? 'btn-save-ready' : ''}`}
               onClick={handleSave}
               style={{ fontWeight: 700, padding: '8px 24px' }}
             >
-              Save Business Profile
+              {justSaved ? '✓ Saved Business Profile!' : 'Save Business Profile'}
             </button>
           </div>
         </div>

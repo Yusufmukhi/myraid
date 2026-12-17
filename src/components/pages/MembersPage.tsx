@@ -389,39 +389,55 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
             </strong>
           </div>
 
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ display: 'flex', alignItems: 'center', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0 10px', height: '36px', gap: '8px', flex: 1, minWidth: '260px' }}>
-              <span style={{ color: '#64748b', fontSize: '14px' }}>✉️</span>
-              <input
-                type="email"
-                placeholder="colleague@company.com"
-                value={inviteEmail}
-                onChange={(e) => setInviteEmail(e.target.value)}
-                style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '13px', color: '#0f172a' }}
-              />
-            </div>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <label className="field-stack" style={{ flex: 1, minWidth: '260px', margin: 0 }}>
+              <span className="field-stack-label">Member Email *</span>
+              <div style={{ display: 'flex', alignItems: 'center', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0 10px', height: '36px', gap: '8px' }}>
+                <span style={{ color: '#64748b', fontSize: '14px' }}>✉️</span>
+                <input
+                  type="email"
+                  placeholder="colleague@myriadstoragesystem.com"
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '13px', color: '#0f172a' }}
+                />
+              </div>
+            </label>
 
-            <select
-              value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as any)}
-              className="role-select-custom"
-              style={{ height: '36px', minWidth: '160px' }}
-              title="Select Role for new account"
-            >
-              <option value="member">💼 Staff Member</option>
-              <option value="admin">🛡️ Admin</option>
-              <option value="viewer">🏭 Floor Operator</option>
-            </select>
+            <label className="field-stack" style={{ margin: 0 }}>
+              <span className="field-stack-label">Role</span>
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as any)}
+                className="role-select-custom"
+                style={{ height: '36px', minWidth: '160px' }}
+                title="Select Role for new account"
+              >
+                <option value="member">💼 Staff Member</option>
+                <option value="admin">🛡️ Admin</option>
+                <option value="viewer">🏭 Floor Operator</option>
+              </select>
+            </label>
 
             <button
               className="btn primary sm"
               disabled={inviting || !inviteEmail.includes('@')}
               onClick={handleSendInvite}
+              title={
+                inviting
+                  ? 'Provisioning account…'
+                  : !inviteEmail.includes('@')
+                    ? 'Disabled: Enter a valid email address with @ first'
+                    : 'Create team member account and generate temporary password'
+              }
               style={{ height: '36px', padding: '0 16px', fontWeight: 700, whiteSpace: 'nowrap' }}
             >
               {inviting ? <Spinner size={13} /> : 'Add Member & Generate Credentials'}
             </button>
           </div>
+          {!inviteEmail.includes('@') && (
+            <div className="disabled-hint">Enter a valid colleague email address (with @) to enable adding a member</div>
+          )}
 
           {/* Provisioned Credentials Success Card */}
           {createdUser && (

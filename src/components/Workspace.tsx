@@ -36,6 +36,7 @@ import {
   recordUserRecentProject,
 } from '../lib/userRecent'
 import { Navigation, NavTab } from './Navigation'
+import { saveScrollPosition, restoreScrollPosition } from '../lib/viewState'
 import { Dashboard } from './pages/Dashboard'
 const ActivityPage = lazy(() => import('./pages/ActivityPage').then((m) => ({ default: m.ActivityPage })))
 const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })))
@@ -52,7 +53,7 @@ const StaffPerformancePage = lazy(() => import('./pages/StaffPerformancePage').t
 const OrderProfitAnalyticsPage = lazy(() => import('./pages/OrderProfitAnalyticsPage').then((m) => ({ default: m.OrderProfitAnalyticsPage })))
 const OrderPipelinePage = lazy(() => import('./pages/OrderPipelinePage').then((m) => ({ default: m.OrderPipelinePage })))
 import { Logo } from './Screens'
-import { Icon, Spinner, useCopy, useUI } from './ui'
+import { Icon, Spinner, useCopy, useSavePulse, useUI } from './ui'
 
 // Single base workbook definition loaded into engine
 const baseWb = new Workbook(data as unknown as { sheets: SheetData[] }, DEFAULT_NAMED_CONSTANTS)
@@ -73,6 +74,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const { toast, confirm } = useUI()
   const copy = useCopy()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
+  const mainRef = useRef<HTMLElement>(null)
+  const [justSaved, triggerSavePulse] = useSavePulse()
 
   const [tab, setTab] = useState<NavTab>('dashboard')
   const [calculatorDirty, setCalculatorDirty] = useState(false)
@@ -160,9 +163,14 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         sessionStorage.removeItem('apollo_just_created_proj_id')
       } catch {}
     }
+    saveScrollPosition(`workspace_tab:${tab}`, mainRef.current)
     setTab(newTab)
     setNavOpen(false)
   }, [isAdminOrOwner, tab, calculatorDirty, hasUnsavedChanges, toast])
+
+  useEffect(() => {
+    restoreScrollPosition(`workspace_tab:${tab}`, mainRef.current)
+  }, [tab])
 
   const [projects, setProjects] = useState<Project[]>([])
   const [dueReminders, setDueReminders] = useState<Project[]>([])
@@ -1288,6 +1296,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           ),
         )
         setHasUnsavedChanges(false)
+        triggerSavePulse()
         if (showToast) toast('Saved & synced with server')
         return true
       } catch (calcErr: any) {
@@ -1563,24 +1572,36 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 </span>
                 <button
                   type="button"
-                  className="btn primary sm"
+                  className={`btn primary sm ${justSaved ? 'btn-save-confirmed' : 'btn-save-ready'}`}
                   onClick={async () => {
                     if (tab === 'calculator' && calculatorSaveRef.current) {
-                      await calculatorSaveRef.current()
+                      const ok = await calculatorSaveRef.current()
+                      if (ok !== false) triggerSavePulse()
                     } else {
-                      await saveProjectToServer(currentProject, true)
+                      const ok = await saveProjectToServer(currentProject, true)
+                      if (ok) triggerSavePulse()
                     }
                   }}
                   disabled={isSavingProject}
-                  style={{ height: 28, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, background: '#2563eb' }}
-                  title="Save changes to server"
+                  style={{ height: 28, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, background: justSaved ? undefined : '#2563eb' }}
+                  title={isSavingProject ? 'Saving changes to server…' : 'Save changes to server'}
                 >
-                  {isSavingProject ? <Spinner size={12} /> : '💾'}
-                  {isSavingProject ? 'Saving…' : 'Save'}
+                  {isSavingProject ? <Spinner size={12} /> : justSaved ? '✓' : '💾'}
+                  {isSavingProject ? 'Saving…' : justSaved ? 'Saved!' : 'Save'}
                 </button>
               </>
             ) : (
-              <span className="tiny font-mono" style={{ color: '#10b981', background: '#ecfdf5', padding: '2px 8px', borderRadius: 4, border: '1px solid #a7f3d0', fontSize: 11 }}>
+              <span
+                className={`tiny font-mono ${justSaved ? 'btn-save-confirmed' : ''}`}
+                style={{
+                  color: justSaved ? '#ffffff' : '#10b981',
+                  background: justSaved ? '#059669' : '#ecfdf5',
+                  padding: '2px 8px',
+                  borderRadius: 4,
+                  border: `1px solid ${justSaved ? '#059669' : '#a7f3d0'}`,
+                  fontSize: 11,
+                }}
+              >
                 ✓ Saved
               </span>
             )}
@@ -1787,7 +1808,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         {navOpen && <div className="scrim" onClick={() => setNavOpen(false)} />}
 
         {/* Main Content Area */}
-        <main className="main-content">
+        <main className="main-content" ref={mainRef}>
           <Suspense
             fallback={
               <div style={{ padding: '40px 24px', display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
@@ -2403,17 +2424,31 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 })()}
               </div>
             </div>
-            <div className="dialog-actions mt-4">
-              <button className="btn ghost" onClick={() => setShowCreateModal(false)}>
-                Cancel
-              </button>
-              <button
-                className="btn primary"
-                disabled={creating || !newProjectName.trim()}
-                onClick={handleCreateProject}
-              >
-                {creating ? <Spinner size={16} /> : 'Create Project'}
-              </button>
+            <div className="dialog-actions mt-4" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button className="btn ghost" onClick={() => setShowCreateModal(false)}>
+                  Cancel
+                </button>
+                <button
+                  className="btn primary"
+                  disabled={creating || !newProjectName.trim()}
+                  onClick={handleCreateProject}
+                  title={
+                    creating
+                      ? 'Creating project…'
+                      : !newProjectName.trim()
+                        ? 'Disabled: Enter a Quotation / Project Name first'
+                        : 'Create new quotation project'
+                  }
+                >
+                  {creating ? <Spinner size={16} /> : 'Create Project'}
+                </button>
+              </div>
+              {!newProjectName.trim() && (
+                <div className="disabled-hint" style={{ justifyContent: 'flex-end' }}>
+                  Enter a Project Name above to enable Create Project
+                </div>
+              )}
             </div>
           </div>
         </div>

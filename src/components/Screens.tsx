@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react'
 import { api, Org, Session, initClient } from '../lib/api'
 import { APP_NAME, clearConfig, hasEnvConfig, saveConfig, SupaConfig } from '../lib/config'
+import { explainErrorWithFix } from '../lib/errorHelp'
 import { Icon, Spinner, useCopy, useUI } from './ui'
 
 export function Logo({ light }: { light?: boolean }) {
@@ -80,8 +81,22 @@ export function SetupScreen({ onDone }: { onDone: (c: SupaConfig) => void }) {
           Anon public key
           <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="eyJhbGciOi…" />
         </label>
-        {err && <div className="form-error">{err}</div>}
-        <button className="btn primary lg">Connect</button>
+        {err && (() => {
+          const { message, fix } = explainErrorWithFix(err)
+          return (
+            <div className="form-error">
+              <div>{message}</div>
+              {fix && <div style={{ fontSize: 11.5, marginTop: 3, fontWeight: 400 }}>Fix: {fix}</div>}
+            </div>
+          )
+        })()}
+        <button
+          className="btn primary lg"
+          disabled={!url.trim() || !key.trim()}
+          title={!url.trim() || !key.trim() ? 'Disabled: Enter both Project URL and Anon public key first' : 'Connect database'}
+        >
+          Connect
+        </button>
       </form>
     </Shell>
   )
@@ -243,15 +258,36 @@ export function AuthScreen({ onAuth }: { onAuth: (s: Session) => void }) {
           </label>
         </div>
 
-        {err && (
-          <div className={`auth-alert ${isAccountLocked ? 'locked' : isLockoutWarning ? 'warn' : 'error'}`}>
-            <span>{err}</span>
-          </div>
-        )}
+        {err && (() => {
+          const { message, fix } = explainErrorWithFix(err)
+          return (
+            <div className={`auth-alert ${isAccountLocked ? 'locked' : isLockoutWarning ? 'warn' : 'error'}`}>
+              <div>
+                <div>{message}</div>
+                {fix && <div style={{ fontSize: 11.5, marginTop: 3, fontWeight: 400 }}>Fix: {fix}</div>}
+              </div>
+            </div>
+          )
+        })()}
 
-        <button className="btn primary auth-submit" disabled={busy}>
+        <button
+          className="btn primary auth-submit"
+          disabled={busy || !username.trim() || !password}
+          title={
+            busy
+              ? 'Signing you in...'
+              : !username.trim() || !password
+                ? 'Enter your email/username and password to sign in'
+                : 'Sign in to workspace'
+          }
+        >
           {busy ? <Spinner size={16} /> : 'Sign in'}
         </button>
+        {(!username.trim() || !password) && (
+          <div className="disabled-hint" style={{ justifyContent: 'center' }}>
+            Enter both email/username and password to enable Sign in
+          </div>
+        )}
       </form>
 
       {!hasEnvConfig() && (
@@ -341,10 +377,25 @@ export function OrgGate({
             autoFocus
           />
         </label>
-        {err && <div className="form-error">{err}</div>}
-        <button className="btn primary lg" disabled={busy || !name.trim()}>
+        {err && (() => {
+          const { message, fix } = explainErrorWithFix(err)
+          return (
+            <div className="form-error">
+              <div>{message}</div>
+              {fix && <div style={{ fontSize: 11.5, marginTop: 3, fontWeight: 400 }}>Fix: {fix}</div>}
+            </div>
+          )
+        })()}
+        <button
+          className="btn primary lg"
+          disabled={busy || !name.trim()}
+          title={!name.trim() ? 'Enter an organisation name first' : 'Create organisation workspace'}
+        >
           {busy ? <Spinner /> : 'Create organisation'}
         </button>
+        {!name.trim() && (
+          <div className="disabled-hint">Type an organisation name above to enable creation</div>
+        )}
       </form>
     </Shell>
   )

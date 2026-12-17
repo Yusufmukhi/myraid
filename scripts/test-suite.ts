@@ -7175,6 +7175,54 @@ async function runAllTests() {
     logResult(108, 'Manufacturing 6 Stages, Hold/Cancel Controls, Actual+Balance & Stable Buttons', 'FAILED', (e as Error).message)
   }
 
+  // TEST 109: Labels Over Inputs, Error Fix Explanations, Scroll/View State Preservation,
+  //           Destructive Action Separation, Guided Empty States, Disabled Reasons & Save Pulse
+  try {
+    const failures109: string[] = []
+    const { explainErrorWithFix, formatErrorWithFixText } = await import('../src/lib/errorHelp')
+    const { getViewState, setViewState, clearViewStateCaches, saveScrollPosition, getSavedScrollPosition } = await import('../src/lib/viewState')
+
+    const e1 = explainErrorWithFix('Bill No is required before dispatching this order.')
+    const e2 = formatErrorWithFixText('Client already exists')
+    const e3 = explainErrorWithFix('Formula must start with =')
+    if (!e1.fix || !e2.includes('Fix:') || !e3.fix?.includes('=')) {
+      failures109.push(`Error fix explanations invalid: ${JSON.stringify({ e1, e2, e3 })}`)
+    }
+
+    setViewState('test:tab', 'manufacturing')
+    saveScrollPosition('test:scroll', { scrollTop: 420 } as any)
+    if (getViewState('test:tab', '') !== 'manufacturing' || getSavedScrollPosition('test:scroll') !== 420) {
+      failures109.push('viewState scroll or tab state not preserved')
+    }
+    clearViewStateCaches()
+    if (getViewState('test:tab', 'pending') !== 'pending' || getSavedScrollPosition('test:scroll') !== 0) {
+      failures109.push('clearViewStateCaches did not reset state cleanly on logout')
+    }
+
+    const uiSrc109 = fs.readFileSync(path.join(process.cwd(), 'src/components/ui.tsx'), 'utf8')
+    const cssSrc109 = fs.readFileSync(path.join(process.cwd(), 'src/styles.css'), 'utf8')
+    const wsSrc109 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    const pipeSrc109 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    if (!uiSrc109.includes('useSavePulse') || !uiSrc109.includes('EmptyGuide') || !uiSrc109.includes('explainErrorWithFix')) {
+      failures109.push('ui.tsx missing useSavePulse / EmptyGuide / explainErrorWithFix')
+    }
+    if (!cssSrc109.includes('.btn-save-confirmed') || !cssSrc109.includes('.action-sep') || !cssSrc109.includes('.disabled-hint') || !cssSrc109.includes('.field-stack-label')) {
+      failures109.push('styles.css missing UX utility classes')
+    }
+    if (!wsSrc109.includes('restoreScrollPosition') || !pipeSrc109.includes('action-sep') || !pipeSrc109.includes('EmptyGuide')) {
+      failures109.push('Workspace/OrderPipelinePage missing scroll restoration, action separation, or EmptyGuide')
+    }
+
+    if (failures109.length === 0) {
+      logResult(109, 'Site-Wide UX Consistency (Labels, Error Fixes, Scroll/State, Destructive Sep, Empty Guides, Disabled Hints & Save Pulse)', 'PASSED',
+        'Verified explainErrorWithFix error guidance, in-memory scroll/view state store cleared on logout, EmptyGuide empty states, action-sep destructive separation, disabled explanations, and non-shifting green Save confirmation pulse.')
+    } else {
+      logResult(109, 'Site-Wide UX Consistency (Labels, Error Fixes, Scroll/State, Destructive Sep, Empty Guides, Disabled Hints & Save Pulse)', 'FAILED', failures109.join(' | '))
+    }
+  } catch (e) {
+    logResult(109, 'Site-Wide UX Consistency (Labels, Error Fixes, Scroll/State, Destructive Sep, Empty Guides, Disabled Hints & Save Pulse)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

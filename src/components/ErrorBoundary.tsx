@@ -1,4 +1,5 @@
 import { Component, ErrorInfo, ReactNode } from 'react'
+import { explainErrorWithFix } from '../lib/errorHelp'
 
 interface Props {
   children: ReactNode
@@ -71,8 +72,11 @@ export class ErrorBoundary extends Component<Props, State> {
           >
             <div style={{ fontSize: 32, marginBottom: 12 }}>⚠️</div>
             <h2 style={{ fontSize: 18, margin: '0 0 8px 0', fontWeight: 700 }}>Something went wrong</h2>
-            <p style={{ fontSize: 13, color: '#64748b', margin: '0 0 16px 0', lineHeight: 1.5 }}>
+            <p style={{ fontSize: 13, color: '#64748b', margin: '0 0 8px 0', lineHeight: 1.5 }}>
               {this.state.error?.message || 'An unexpected error occurred while loading this page.'}
+            </p>
+            <p style={{ fontSize: 12, color: '#334155', background: '#f1f5f9', padding: '8px 10px', borderRadius: 6, margin: '0 0 16px 0', lineHeight: 1.45 }}>
+              <strong>Fix:</strong> {explainErrorWithFix(this.state.error?.message || '').fix || 'Click Reload Page below or Reset Session if the issue persists.'}
             </p>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
               <button

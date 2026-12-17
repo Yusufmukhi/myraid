@@ -25,7 +25,7 @@ import { fetchClientIp, getCachedClientIp } from '../../lib/clientInfo'
 
 import { getSavedClients, mergeClientSharedWith, resolveProjectClientName } from '../../lib/clientDirectory'
 
-import { Icon, Spinner, useUI } from '../ui'
+import { Icon, Spinner, useSavePulse, useUI } from '../ui'
 import { QuotationActivityModal } from '../ui/QuotationActivityModal'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
 import { UnsavedChangesBlockModal } from '../ui/UnsavedChangesBlockModal'
@@ -894,6 +894,7 @@ export function CalculatorPage({
 
 
   const [saving, setSaving] = useState(false)
+  const [justSavedCalc, triggerSaveCalcPulse] = useSavePulse()
   const lastSavedProjPayloadRef = useRef<{ inputs: Overrides; formula_overrides: Record<string, string>; total: number; summary: any } | null>(null)
   const saveInFlightRef = useRef(false)
 
@@ -3026,6 +3027,7 @@ export function CalculatorPage({
       }
 
       onDirtyChange?.(false)
+      triggerSaveCalcPulse()
       onProjectUpdated(updatedProj)
       return true
 
@@ -4914,18 +4916,21 @@ export function CalculatorPage({
           <div className="top-project-content-left">
             {/* FIRST PART: Project Identity, Status Dropdown, Version, Saved Status */}
             <div className="top-project-first-part">
-              <div className="top-name-wrapper" title="Quotation Name">
-                <span className="top-name-icon">{Icon.fileText}</span>
-                <input
-                  ref={nameInputRef}
-                  type="text"
-                  className="top-name-input"
-                  value={name}
-                  onChange={(e) => { userEditedCalcRef.current = true; setName(e.target.value) }}
-                  placeholder="Project name…"
-                  disabled={isApprovedLocked}
-                />
-              </div>
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Quotation Name</span>
+                <div className="top-name-wrapper" title="Quotation Name">
+                  <span className="top-name-icon">{Icon.fileText}</span>
+                  <input
+                    ref={nameInputRef}
+                    type="text"
+                    className="top-name-input"
+                    value={name}
+                    onChange={(e) => { userEditedCalcRef.current = true; setName(e.target.value) }}
+                    placeholder="Project name…"
+                    disabled={isApprovedLocked}
+                  />
+                </div>
+              </label>
 
               {displayClientName && (
                 <div className="top-client-name-badge" title={`Client: ${displayClientName}`}>
@@ -4934,27 +4939,30 @@ export function CalculatorPage({
                 </div>
               )}
 
-              <div className="top-desc-wrapper" style={{ flex: '1 1 150px', maxWidth: '240px', minWidth: '110px' }}>
-                <input
-                  type="text"
-                  value={projectDescription}
-                  onChange={(e) => setProjectDescription(e.target.value)}
-                  placeholder="Scope / description…"
-                  disabled={isApprovedLocked}
-                  title="Project description / scope details (searchable in estimates)"
-                  style={{
-                    width: '100%',
-                    fontSize: '11px',
-                    padding: '2px 7px',
-                    borderRadius: '5px',
-                    border: '1px solid #cbd5e1',
-                    background: isApprovedLocked ? '#f8fafc' : '#ffffff',
-                    color: '#334155',
-                    outline: 'none',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
+              <label className="field-stack" style={{ flex: '1 1 150px', maxWidth: '240px', minWidth: '110px', margin: 0 }}>
+                <span className="field-stack-label">Scope / Description</span>
+                <div className="top-desc-wrapper" style={{ width: '100%' }}>
+                  <input
+                    type="text"
+                    value={projectDescription}
+                    onChange={(e) => setProjectDescription(e.target.value)}
+                    placeholder="Scope / description…"
+                    disabled={isApprovedLocked}
+                    title={isApprovedLocked ? 'Locked: Approved / Order stage quotations cannot be edited here' : 'Project description / scope details (searchable in estimates)'}
+                    style={{
+                      width: '100%',
+                      fontSize: '11px',
+                      padding: '2px 7px',
+                      borderRadius: '5px',
+                      border: '1px solid #cbd5e1',
+                      background: isApprovedLocked ? '#f8fafc' : '#ffffff',
+                      color: '#334155',
+                      outline: 'none',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                </div>
+              </label>
 
               <div className="top-pills">
                 <select
@@ -5109,8 +5117,13 @@ export function CalculatorPage({
                 {Icon.fileText} Official Quotation (PDF)
               </button>
 
-              <button className="top-save-btn" disabled={saving} onClick={() => save()}>
-                {saving ? <Spinner size={14} /> : Icon.save} Save
+              <button
+                className={`top-save-btn ${justSavedCalc ? 'btn-save-confirmed' : effectiveDirty ? 'btn-save-ready' : ''}`}
+                disabled={saving}
+                onClick={() => save()}
+                title={saving ? 'Saving quotation to server…' : 'Save quotation changes to server'}
+              >
+                {saving ? <Spinner size={14} /> : justSavedCalc ? Icon.check : Icon.save} {saving ? 'Saving…' : justSavedCalc ? 'Saved!' : 'Save'}
               </button>
             </div>
           </div>
@@ -5733,60 +5746,59 @@ export function CalculatorPage({
 
 
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
 
-              <label className="tiny muted font-bold">Active System:</label>
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Active System</span>
+                <input
+                  type="text"
+                  disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
+                  value={systems[activeSystemIdx]?.name ?? ''}
+                  placeholder={`SYSTEM ${String.fromCharCode(65 + activeSystemIdx)}`}
+                  title={isApprovedLocked ? 'Locked: Approved / Order stage' : !isEditingMode ? 'Click Edit Mode to rename system' : 'System display label'}
+                  onChange={(e) => handleUpdateSystemMeta(activeSystemIdx, { name: cleanCopiedText(e.target.value) })}
+                  style={{ fontSize: 12, fontWeight: 700, padding: '2px 6px', border: '1px solid #cbd5e1', borderRadius: 4, width: 130 }}
+                />
+              </label>
 
-              <input
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Sets Qty</span>
+                <input
 
-                type="text"
-                disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
-                value={systems[activeSystemIdx]?.name ?? ''}
-                placeholder={`SYSTEM ${String.fromCharCode(65 + activeSystemIdx)}`}
+                  type="number"
+                  min={1}
+                  disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
+                  value={systems[activeSystemIdx]?.quantity ? Math.max(1, Number(systems[activeSystemIdx].quantity)) : 1}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text')
+                    if (pasted) {
+                      e.preventDefault()
+                      const num = Math.max(1, Math.round(cleanCopiedNumber(pasted)))
+                      handleUpdateSystemMeta(activeSystemIdx, { quantity: num })
+                    }
+                  }}
 
-                onChange={(e) => handleUpdateSystemMeta(activeSystemIdx, { name: cleanCopiedText(e.target.value) })}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    if (val === '') {
+                      handleUpdateSystemMeta(activeSystemIdx, { quantity: '' })
+                      return
+                    }
+                    const num = parseInt(val, 10)
+                    handleUpdateSystemMeta(activeSystemIdx, { quantity: isNaN(num) ? 1 : Math.max(1, num) })
+                  }}
 
-                style={{ fontSize: 12, fontWeight: 700, padding: '2px 6px', border: '1px solid #cbd5e1', borderRadius: 4, width: 130 }}
+                  onBlur={() => {
+                    const cur = systems[activeSystemIdx]?.quantity
+                    if (cur === '' || cur === undefined || isNaN(Number(cur)) || Number(cur) < 1) {
+                      handleUpdateSystemMeta(activeSystemIdx, { quantity: 1 })
+                    }
+                  }}
 
-              />
+                  style={{ fontSize: 12, fontWeight: 700, padding: '2px 6px', border: '1px solid #cbd5e1', borderRadius: 4, width: 50, textAlign: 'center' }}
 
-              <label className="tiny muted font-bold">Sets Qty:</label>
-
-              <input
-
-                type="number"
-                min={1}
-                disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
-                value={systems[activeSystemIdx]?.quantity ? Math.max(1, Number(systems[activeSystemIdx].quantity)) : 1}
-                onPaste={(e) => {
-                  const pasted = e.clipboardData?.getData('text')
-                  if (pasted) {
-                    e.preventDefault()
-                    const num = Math.max(1, Math.round(cleanCopiedNumber(pasted)))
-                    handleUpdateSystemMeta(activeSystemIdx, { quantity: num })
-                  }
-                }}
-
-                onChange={(e) => {
-                  const val = e.target.value
-                  if (val === '') {
-                    handleUpdateSystemMeta(activeSystemIdx, { quantity: '' })
-                    return
-                  }
-                  const num = parseInt(val, 10)
-                  handleUpdateSystemMeta(activeSystemIdx, { quantity: isNaN(num) ? 1 : Math.max(1, num) })
-                }}
-
-                onBlur={() => {
-                  const cur = systems[activeSystemIdx]?.quantity
-                  if (cur === '' || cur === undefined || isNaN(Number(cur)) || Number(cur) < 1) {
-                    handleUpdateSystemMeta(activeSystemIdx, { quantity: 1 })
-                  }
-                }}
-
-                style={{ fontSize: 12, fontWeight: 700, padding: '2px 6px', border: '1px solid #cbd5e1', borderRadius: 4, width: 50, textAlign: 'center' }}
-
-              />
+                />
+              </label>
 
               <button
 

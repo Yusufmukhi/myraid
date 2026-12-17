@@ -7,7 +7,7 @@ import { Overrides, SheetData, Workbook } from '../../lib/engine'
 import { inr, timeAgo } from '../../lib/format'
 import { INPUT_GROUPS } from '../../lib/inputs'
 import { extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, filterCutToCutOverrides, filterCutToCutTemplateDefaults, summarize, Summary } from '../../lib/model'
-import { Icon, NumField, Spinner, useUI } from '../ui'
+import { Icon, NumField, Spinner, useSavePulse, useUI } from '../ui'
 import { CalculationDetails } from './CalculationDetails'
 
 interface Props {
@@ -625,37 +625,34 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
               <span className="version-pill">
                 {isEditingExisting ? `v${editingTemplate!.version_num}` : `New v${nextVersion}`}
               </span>
-              <div className="tpl-studio-meta">
-                <input
-                  className="tpl-title-input"
-                  value={draftName}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  placeholder="Template name"
-                />
-                <input
-                  className="tpl-desc-input"
-                  value={draftDesc}
-                  onChange={(e) => setDraftDesc(e.target.value)}
-                  placeholder="Optional release note"
-                />
+              <div className="tpl-studio-meta" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <label className="field-stack" style={{ margin: 0 }}>
+                  <span className="field-stack-label">Template Name</span>
+                  <input
+                    className="tpl-title-input"
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    placeholder="Template name"
+                  />
+                </label>
+                <label className="field-stack" style={{ margin: 0 }}>
+                  <span className="field-stack-label">Release Note</span>
+                  <input
+                    className="tpl-desc-input"
+                    value={draftDesc}
+                    onChange={(e) => setDraftDesc(e.target.value)}
+                    placeholder="Optional release note"
+                  />
+                </label>
               </div>
             </div>
 
             <div className="tpl-studio-actions">
-              {editingTemplate && canDeleteTemplate(editingTemplate) && (
-                <button
-                  className="btn ghost sm tpl-del-btn"
-                  disabled={publishing}
-                  onClick={() => handleDeleteTemplate(editingTemplate)}
-                  title={`Delete v${editingTemplate.version_num}`}
-                >
-                  {Icon.trash} Delete
-                </button>
-              )}
               {isEditingExisting && (
                 <button
                   className="btn ghost sm"
                   disabled={publishing}
+                  title={publishing ? 'Saving template…' : `Save updates to v${editingTemplate!.version_num}`}
                   onClick={() => handleSaveTemplate('update')}
                 >
                   Save to v{editingTemplate!.version_num}
@@ -664,10 +661,24 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
               <button
                 className="btn primary sm"
                 disabled={publishing}
+                title={publishing ? 'Publishing template…' : `Publish as Template v${nextVersion}`}
                 onClick={() => handleSaveTemplate('publish')}
               >
                 {publishing ? 'Publishing…' : `Publish v${nextVersion}`}
               </button>
+              {editingTemplate && canDeleteTemplate(editingTemplate) && (
+                <>
+                  <span className="action-sep" aria-hidden />
+                  <button
+                    className="btn ghost sm tpl-del-btn"
+                    disabled={publishing}
+                    onClick={() => handleDeleteTemplate(editingTemplate)}
+                    title={`Delete v${editingTemplate.version_num}`}
+                  >
+                    {Icon.trash} Delete
+                  </button>
+                </>
+              )}
             </div>
           </div>
 

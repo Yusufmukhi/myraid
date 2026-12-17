@@ -1,4 +1,5 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { explainErrorWithFix } from '../lib/errorHelp'
 
 /* ----------------------------------------------------------------- icons */
 const P = (d: string) => (
@@ -46,6 +47,55 @@ export const Icon = {
 
 export function Spinner({ size = 16 }: { size?: number }) {
   return <span className="spinner" style={{ width: size, height: size }} aria-label="Loading" />
+}
+
+/**
+ * Provides a non-shifting green pulse state after a successful save action.
+ */
+export function useSavePulse(durationMs = 1800): [boolean, () => void] {
+  const [justSaved, setJustSaved] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const triggerSavePulse = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+    setJustSaved(true)
+    timerRef.current = setTimeout(() => {
+      setJustSaved(false)
+      timerRef.current = null
+    }, durationMs)
+  }, [durationMs])
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  return [justSaved, triggerSavePulse]
+}
+
+export function EmptyGuide({
+  title,
+  nextStep,
+  actionLabel,
+  onAction,
+}: {
+  title: string
+  nextStep: string
+  actionLabel?: string
+  onAction?: () => void
+}) {
+  return (
+    <div className="empty-guide">
+      <div className="empty-guide-title">{title}</div>
+      <div className="empty-guide-step">{nextStep}</div>
+      {actionLabel && onAction && (
+        <button type="button" className="btn primary sm" onClick={onAction} style={{ marginTop: 10 }}>
+          {actionLabel}
+        </button>
+      )}
+    </div>
+  )
 }
 
 /* ------------------------------------------------------ toasts + dialogs */
@@ -98,12 +148,30 @@ export function UIProvider({ children }: { children: ReactNode }) {
     <UICtx.Provider value={{ toast, confirm }}>
       {children}
       <div className="toasts" role="status" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.kind}`}>
-            {t.kind === 'ok' ? Icon.check : Icon.close}
-            <span>{t.text}</span>
-          </div>
-        ))}
+        {toasts.map((t) => {
+          if (t.kind === 'err') {
+            const { message, fix } = explainErrorWithFix(t.text)
+            return (
+              <div key={t.id} className="toast err" style={{ alignItems: 'flex-start' }}>
+                <span style={{ marginTop: 2, display: 'inline-flex', flex: 'none' }}>{Icon.close}</span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span>{message}</span>
+                  {fix && (
+                    <span style={{ fontSize: 11.5, opacity: 0.9, fontWeight: 400 }}>
+                      Fix: {fix}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )
+          }
+          return (
+            <div key={t.id} className={`toast ${t.kind}`}>
+              {Icon.check}
+              <span>{t.text}</span>
+            </div>
+          )
+        })}
       </div>
       {dlg && (
         <div className="overlay" onMouseDown={() => close(false)}>

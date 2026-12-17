@@ -3,6 +3,7 @@ import { api, clearApiSessionCaches, initClient, Org, Session, tokenStore } from
 import { loadConfig, SupaConfig } from './lib/config'
 import { clearClientDirectoryCache } from './lib/clientDirectory'
 import { clearBusinessProfileCache } from './lib/businessProfile'
+import { clearViewStateCaches } from './lib/viewState'
 import { AuthScreen, BootScreen, FirstTimePasswordChangeScreen, OrgGate, SetupScreen } from './components/Screens'
 import { Workspace } from './components/Workspace'
 
@@ -13,6 +14,7 @@ function clearSensitiveBrowserCaches() {
   clearApiSessionCaches()
   clearClientDirectoryCache()
   clearBusinessProfileCache()
+  clearViewStateCaches()
   try { localStorage.removeItem(ORGS_CACHE_KEY) } catch {}
   try { localStorage.removeItem(ORG_KEY) } catch {}
   try { localStorage.removeItem('apollo_last_active') } catch {}

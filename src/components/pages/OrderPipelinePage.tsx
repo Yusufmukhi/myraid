@@ -26,7 +26,8 @@ import {
   sortOrdersNewestFirst,
   validateDispatchOrder,
 } from '../../lib/orderWorkflow'
-import { Spinner, useUI } from '../ui'
+import { EmptyGuide, Spinner, useSavePulse, useUI } from '../ui'
+import { getViewState, setViewState } from '../../lib/viewState'
 import { ManufacturingStartModal } from '../ui/ManufacturingStartModal'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
 
@@ -58,15 +59,32 @@ export function OrderPipelinePage({
 }: Props) {
   const { toast } = useUI()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
+  const [justSavedEdit, triggerSaveEditPulse] = useSavePulse()
 
-  const [subTab, setSubTab] = useState<OrderSubTab>('pending')
-  const [mfgFilter, setMfgFilter] = useState<'all' | 'manufacturing' | 'ready' | 'on_hold' | 'cancelled'>('all')
+  const [subTab, setSubTab] = useState<OrderSubTab>(() =>
+    getViewState<OrderSubTab>('order_pipeline:subTab', 'pending'),
+  )
+  const [mfgFilter, setMfgFilter] = useState<'all' | 'manufacturing' | 'ready' | 'on_hold' | 'cancelled'>(() =>
+    getViewState<'all' | 'manufacturing' | 'ready' | 'on_hold' | 'cancelled'>('order_pipeline:mfgFilter', 'all'),
+  )
   const [projects, setProjects] = useState<Project[]>([])
   const [members, setMembers] = useState<Member[]>([])
   const [vendors, setVendors] = useState<OrderVendor[]>([])
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<string | null>(null)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState<string>(() => getViewState<string>('order_pipeline:search', ''))
+
+  useEffect(() => {
+    setViewState('order_pipeline:subTab', subTab)
+  }, [subTab])
+
+  useEffect(() => {
+    setViewState('order_pipeline:mfgFilter', mfgFilter)
+  }, [mfgFilter])
+
+  useEffect(() => {
+    setViewState('order_pipeline:search', search)
+  }, [search])
 
   // Modals
   const [taskModalProjectId, setTaskModalProjectId] = useState<string | null>(null)
@@ -451,6 +469,7 @@ export function OrderPipelinePage({
       `Updated order details (${editDraft.order_no || proj.name})`,
       { reminder: nextReminder },
     )
+    triggerSaveEditPulse()
     setEditProjectId(null)
     toast('Order details updated')
   }
@@ -792,15 +811,18 @@ export function OrderPipelinePage({
             Pending Order → Manufacturing → Ready → Dispatched
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <input
-            type="search"
-            className="input sm"
-            placeholder="Search order, QTN, client, PI/PO..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ width: 220, fontSize: 12 }}
-          />
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+          <label className="field-stack">
+            <span className="field-stack-label">Search Orders</span>
+            <input
+              type="search"
+              className="input sm"
+              placeholder="Order no, QTN, client, PI/PO..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{ width: 220, fontSize: 12 }}
+            />
+          </label>
           <button
             type="button"
             className="btn primary sm"
@@ -947,8 +969,17 @@ export function OrderPipelinePage({
             <tbody>
               {pendingOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
-                    No pending orders. Switch a quotation to Pending Order or click &ldquo;+ Move Quote to Pending Order&rdquo;.
+                  <td colSpan={7}>
+                    <EmptyGuide
+                      title={search ? 'No matching Pending Orders' : 'No pending orders right now'}
+                      nextStep={
+                        search
+                          ? 'Clear your search query or check the Manufacturing & Ready tab.'
+                          : 'Switch any approved quotation to "Pending Order" in the Calculator, or click "+ Move Quote to Pending Order" above to enter PI/PO and client details.'
+                      }
+                      actionLabel={search ? 'Clear Search' : '+ Move Quote to Pending Order'}
+                      onAction={search ? () => setSearch('') : () => setShowMoveQuoteModal(true)}
+                    />
                   </td>
                 </tr>
               ) : (
@@ -1069,8 +1100,25 @@ export function OrderPipelinePage({
             <tbody>
               {manufacturingOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
-                    No orders currently in Manufacturing or Ready stage.
+                  <td colSpan={7}>
+                    <EmptyGuide
+                      title={
+                        mfgFilter === 'on_hold'
+                          ? 'No orders On Hold'
+                          : mfgFilter === 'cancelled'
+                            ? 'No cancelled orders'
+                            : mfgFilter === 'ready'
+                              ? 'No orders Ready for Dispatch yet'
+                              : 'No orders in Manufacturing'
+                      }
+                      nextStep={
+                        mfgFilter === 'all'
+                          ? 'Open the Pending Orders tab and click "Start Mfg →" to assign an Order No and track TROLLEY FAB, TROLLEY FITTING, LASER, BENDING, SPOT, and PC.'
+                          : 'Switch filter back to "All Active" or move an order from Pending Orders.'
+                      }
+                      actionLabel={mfgFilter === 'all' ? 'Go to Pending Orders' : 'Show All Active'}
+                      onAction={mfgFilter === 'all' ? () => setSubTab('pending') : () => setMfgFilter('all')}
+                    />
                   </td>
                 </tr>
               ) : (
@@ -1237,9 +1285,21 @@ export function OrderPipelinePage({
                             <>
                               <button
                                 type="button"
+                                className="btn primary sm"
+                                style={{ padding: '4px 9px', fontSize: 11.5 }}
+                                disabled={savingId === p.id}
+                                title={savingId === p.id ? 'Saving changes…' : 'Enter Bill No / Fitter / Transport and dispatch'}
+                                onClick={() => openDispatchModal(p)}
+                              >
+                                Dispatch →
+                              </button>
+                              <span className="action-sep" aria-hidden />
+                              <button
+                                type="button"
                                 className="btn ghost sm"
                                 style={{ padding: '4px 8px', fontSize: 11.5, color: '#9a3412', borderColor: '#fdba74' }}
                                 disabled={savingId === p.id}
+                                title={savingId === p.id ? 'Saving changes…' : 'Pause production and move order On Hold'}
                                 onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
                               >
                                 Hold
@@ -1249,18 +1309,10 @@ export function OrderPipelinePage({
                                 className="btn ghost sm"
                                 style={{ padding: '4px 8px', fontSize: 11.5, color: '#b91c1c', borderColor: '#fca5a5' }}
                                 disabled={savingId === p.id}
+                                title={savingId === p.id ? 'Saving changes…' : 'Cancel this manufacturing order'}
                                 onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
                               >
                                 Cancel
-                              </button>
-                              <button
-                                type="button"
-                                className="btn primary sm"
-                                style={{ padding: '4px 9px', fontSize: 11.5 }}
-                                disabled={savingId === p.id}
-                                onClick={() => openDispatchModal(p)}
-                              >
-                                Dispatch →
                               </button>
                             </>
                           )}
@@ -1271,15 +1323,18 @@ export function OrderPipelinePage({
                                 className="btn primary sm"
                                 style={{ padding: '4px 9px', fontSize: 11.5 }}
                                 disabled={savingId === p.id}
+                                title={savingId === p.id ? 'Saving changes…' : 'Resume production back to Manufacturing/Ready'}
                                 onClick={() => handleResumeFromHold(p)}
                               >
                                 Resume Mfg
                               </button>
+                              <span className="action-sep" aria-hidden />
                               <button
                                 type="button"
                                 className="btn ghost sm"
                                 style={{ padding: '4px 8px', fontSize: 11.5, color: '#b91c1c', borderColor: '#fca5a5' }}
                                 disabled={savingId === p.id}
+                                title={savingId === p.id ? 'Saving changes…' : 'Cancel this order'}
                                 onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
                               >
                                 Cancel
@@ -1327,8 +1382,13 @@ export function OrderPipelinePage({
             <tbody>
               {dispatchedOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: '#64748b' }}>
-                    No dispatched orders yet.
+                  <td colSpan={7}>
+                    <EmptyGuide
+                      title="No dispatched orders yet"
+                      nextStep="Once manufacturing tasks are complete, open Manufacturing & Ready and click Dispatch → to assign a Fitter, Transporter, and Bill No."
+                      actionLabel="Go to Manufacturing & Ready"
+                      onAction={() => setSubTab('manufacturing')}
+                    />
                   </td>
                 </tr>
               ) : (
@@ -1671,7 +1731,15 @@ export function OrderPipelinePage({
             </div>
             <div className="dialog-footer">
               <button type="button" className="btn ghost sm" onClick={() => setEditProjectId(null)}>Cancel</button>
-              <button type="button" className="btn primary sm" onClick={handleSaveEditModal}>Save</button>
+              <button
+                type="button"
+                className={`btn primary sm ${justSavedEdit ? 'btn-save-confirmed' : ''}`}
+                disabled={Boolean(savingId)}
+                title={savingId ? 'Saving order changes…' : 'Save updated order details'}
+                onClick={handleSaveEditModal}
+              >
+                {justSavedEdit ? '✓ Saved!' : 'Save'}
+              </button>
             </div>
           </div>
         </div>

@@ -6,7 +6,8 @@ import { filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../../l
 // excelExport is loaded dynamically on click to keep xlsx-js-style out of initial bundles
 import { api, Org, Session } from '../../lib/api'
 import { ValueChange } from '../../lib/revision'
-import { Icon, NumField, useUI } from '../ui'
+import { Icon, NumField, useSavePulse, useUI } from '../ui'
+import { getViewState, saveScrollPosition, restoreScrollPosition, setViewState } from '../../lib/viewState'
 import { QuotationActivityModal } from '../ui/QuotationActivityModal'
 import { UnsavedChangesBlockModal } from '../ui/UnsavedChangesBlockModal'
 
@@ -85,6 +86,8 @@ export function CalculationDetails({
   isSavingProject,
 }: Props) {
   const { toast } = useUI()
+  const [justSaved, triggerSavePulse] = useSavePulse()
+  const gridScrollRef = useRef<HTMLDivElement>(null)
 
   if (!isAdminOrOwner) {
     return (
@@ -209,7 +212,14 @@ export function CalculationDetails({
     toast(`Viewing Excel sheet for ${sysName}`)
   }
 
-  const [workbookType, setWorkbookType] = useState<'actual' | 'c2c'>(initialWorkbookType || 'actual')
+  const viewStatePrefix = `details:${projectId || 'tpl'}`
+  const [workbookType, setWorkbookType] = useState<'actual' | 'c2c'>(() =>
+    initialWorkbookType || getViewState<'actual' | 'c2c'>(`${viewStatePrefix}:wbType`, 'actual'),
+  )
+
+  useEffect(() => {
+    setViewState(`${viewStatePrefix}:wbType`, workbookType)
+  }, [viewStatePrefix, workbookType])
 
   useEffect(() => {
     if (initialWorkbookType) {
@@ -439,7 +449,12 @@ export function CalculationDetails({
     }
   }
 
-  const [name, setName] = useState('Total cal')
+  const [name, setName] = useState<string>(() =>
+    getViewState<string>(`${viewStatePrefix}:sheet`, 'Total cal'),
+  )
+  useEffect(() => {
+    setViewState(`${viewStatePrefix}:sheet`, name)
+  }, [viewStatePrefix, name])
   const [sel, setSel] = useState<{ r: number; c: number } | null>(null)
   const [editFormulaMode, setEditFormulaMode] = useState(false)
   const [formulaInput, setFormulaInput] = useState('')
@@ -489,7 +504,16 @@ export function CalculationDetails({
     setSel(null)
     setEditFormulaMode(false)
     setInlineKey(null)
-  }, [name, workbookType, currentSystemIdx])
+    restoreScrollPosition(`${viewStatePrefix}:grid:${name}`, gridScrollRef.current)
+  }, [name, workbookType, currentSystemIdx, viewStatePrefix])
+
+  useEffect(() => {
+    const el = gridScrollRef.current
+    if (!el) return
+    const onScroll = () => saveScrollPosition(`${viewStatePrefix}:grid:${name}`, el)
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => el.removeEventListener('scroll', onScroll)
+  }, [viewStatePrefix, name])
 
   const selKey = sel ? Workbook.key(name, sel.r, sel.c) : ''
   const selVal = sel ? activeWb.value(name, sel.r, sel.c) : null
@@ -649,14 +673,17 @@ export function CalculationDetails({
           {onSave && (
             <button
               type="button"
-              className={`btn sm ${hasUnsavedChanges ? 'primary' : 'ghost'}`}
-              onClick={() => onSave()}
+              className={`btn sm ${justSaved ? 'btn-save-confirmed' : hasUnsavedChanges ? 'primary btn-save-ready' : 'ghost'}`}
+              onClick={async () => {
+                const ok = await onSave()
+                if (ok !== false) triggerSavePulse()
+              }}
               disabled={isSavingProject}
               style={{ height: 28, fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 8 }}
-              title="Save worksheet changes to server"
+              title={isSavingProject ? 'Saving worksheet changes to server…' : 'Save worksheet changes to server'}
             >
-              {isSavingProject ? <span className="spinner sm" /> : '💾'}
-              {isSavingProject ? 'Saving…' : hasUnsavedChanges ? 'Save Changes' : 'Saved'}
+              {isSavingProject ? <span className="spinner sm" /> : justSaved ? '✓' : '💾'}
+              {isSavingProject ? 'Saving…' : justSaved ? 'Saved!' : hasUnsavedChanges ? 'Save Changes' : 'Saved'}
             </button>
           )}
         </div>
@@ -712,13 +739,17 @@ export function CalculationDetails({
                   }}
                 />
                 {isOverriddenInput && (
-                  <button
-                    className="btn ghost sm"
-                    onClick={() => handleApplyInput(selKey, undefined, workbookType)}
-                    title="Reset to template default"
-                  >
-                    {Icon.reset} Reset Default
-                  </button>
+                  <>
+                    <span className="action-sep" aria-hidden />
+                    <button
+                      className="btn ghost sm"
+                      onClick={() => handleApplyInput(selKey, undefined, workbookType)}
+                      title="Reset cell back to template default"
+                      style={{ color: '#b91c1c', borderColor: '#fecaca' }}
+                    >
+                      {Icon.reset} Reset Default
+                    </button>
+                  </>
                 )}
               </div>
             ) : isFormula ? (
@@ -738,9 +769,17 @@ export function CalculationDetails({
                     {Icon.edit} Override Rule
                   </button>
                   {isOverriddenFormula && (
-                    <button className="btn ghost sm" onClick={handleResetFormula} title="Revert to template standard formula">
-                      {Icon.reset} Revert Standard
-                    </button>
+                    <>
+                      <span className="action-sep" aria-hidden />
+                      <button
+                        className="btn ghost sm"
+                        onClick={handleResetFormula}
+                        title="Revert cell back to template standard formula"
+                        style={{ color: '#b91c1c', borderColor: '#fecaca' }}
+                      >
+                        {Icon.reset} Revert Standard
+                      </button>
+                    </>
                   )}
                   <div className="row gap" style={{ marginLeft: 8 }}>
                     <span className="tiny muted">Or value:</span>
@@ -779,7 +818,7 @@ export function CalculationDetails({
         </div>
 
         {/* Spreadsheet Matrix Grid */}
-        <div className="grid-scroll">
+        <div className="grid-scroll" ref={gridScrollRef}>
           <table className="xl">
             <thead>
               <tr>

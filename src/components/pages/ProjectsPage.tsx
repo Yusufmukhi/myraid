@@ -24,7 +24,8 @@ import {
   parseRevision,
   ProjectFolder,
 } from '../../lib/revision'
-import { Icon, Spinner, useUI } from '../ui'
+import { EmptyGuide, Icon, Spinner, useUI } from '../ui'
+import { getViewState, setViewState } from '../../lib/viewState'
 
 interface Props {
   session: Session
@@ -48,12 +49,13 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   const [projects, setProjects] = useState<Project[]>(() => initialProjects || [])
   const [loading, setLoading] = useState<boolean>(() => !(initialProjects && initialProjects.length > 0))
   const [refreshing, setRefreshing] = useState(false)
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [search, setSearch] = useState(() => getViewState<string>('projects:search', ''))
+  const [debouncedSearch, setDebouncedSearch] = useState(() => getViewState<string>('projects:search', ''))
   const [visibleLimit, setVisibleLimit] = useState(DEFAULT_VISIBLE_LIMIT)
   const searchJsonCacheRef = useRef<Map<string, string>>(new Map())
 
   useEffect(() => {
+    setViewState('projects:search', search)
     if (!search) {
       setDebouncedSearch('')
       return
@@ -70,10 +72,12 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
       return []
     }
   }, [org.id])
-  const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [statusFilter, setStatusFilter] = useState<string>(() => getViewState<string>('projects:statusFilter', 'all'))
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'shared' | 'reminders'>(initialScope || 'all')
-  const [showArchived, setShowArchived] = useState(false)
+  const [showArchived, setShowArchived] = useState<boolean>(() => getViewState<boolean>('projects:showArchived', false))
   const [filtersOpen, setFiltersOpen] = useState(false)
+  useEffect(() => { setViewState('projects:statusFilter', statusFilter) }, [statusFilter])
+  useEffect(() => { setViewState('projects:showArchived', showArchived) }, [showArchived])
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [selectionMode, setSelectionMode] = useState(false)
@@ -128,9 +132,11 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     }
     return `FY (${selectedFys.length} selected)`
   }, [selectedFys, currentFy])
-  const [sortBy, setSortBy] = useState<SortField>('updated_at')
+  const [sortBy, setSortBy] = useState<SortField>(() => getViewState<SortField>('projects:sortBy', 'updated_at'))
   const [sortAsc, setSortAsc] = useState(false)
-  const [viewMode, setViewMode] = useState<'folders' | 'flat' | 'pipeline'>('folders')
+  const [viewMode, setViewMode] = useState<'folders' | 'flat' | 'pipeline'>(() => getViewState<'folders' | 'flat' | 'pipeline'>('projects:viewMode', 'folders'))
+  useEffect(() => { setViewState('projects:sortBy', sortBy) }, [sortBy])
+  useEffect(() => { setViewState('projects:viewMode', viewMode) }, [viewMode])
   // By default, all folders are closed (collapsed) until clicked
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({})
 
@@ -1310,28 +1316,31 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
       {/* Slim Minimal Toolbar: Search + FY + Filters Toggle Button + Select Toggle Button */}
       <div className="card minimal-toolbar-card">
-        <div className="minimal-toolbar-row">
-          <div className="search-wrap minimal-search-wrap">
-            <span className="search-icon">{Icon.search}</span>
-            <input
-              type="text"
-              className="search-input"
-              placeholder={
-                searchType === 'qtn'
-                  ? `Search QTN # (e.g. MSSLP/${currentFy}/...) or project name…`
-                  : searchType === 'client'
-                  ? 'Search client, company, contact person…'
-                  : 'Search quotation #, client, amount, specs…'
-              }
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-            {search && (
-              <button className="icon-btn sm" onClick={() => setSearch('')} title="Clear search">
-                {Icon.close}
-              </button>
-            )}
-          </div>
+        <div className="minimal-toolbar-row" style={{ alignItems: 'flex-end' }}>
+          <label className="field-stack" style={{ flex: '1 1 260px', margin: 0 }}>
+            <span className="field-stack-label">Search Quotations</span>
+            <div className="search-wrap minimal-search-wrap" style={{ width: '100%' }}>
+              <span className="search-icon">{Icon.search}</span>
+              <input
+                type="text"
+                className="search-input"
+                placeholder={
+                  searchType === 'qtn'
+                    ? `Search QTN # (e.g. MSSLP/${currentFy}/...) or project name…`
+                    : searchType === 'client'
+                    ? 'Search client, company, contact person…'
+                    : 'Search quotation #, client, amount, specs…'
+                }
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              {search && (
+                <button className="icon-btn sm" onClick={() => setSearch('')} title="Clear search">
+                  {Icon.close}
+                </button>
+              )}
+            </div>
+          </label>
 
           {/* Compact FY Multi-Select Dropdown */}
           <div ref={fyDropdownRef} style={{ position: 'relative' }}>
@@ -1686,31 +1695,32 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
             <p className="muted">Loading projects…</p>
           </div>
         ) : filteredProjects.length === 0 ? (
-          <div className="empty">
-            <p>
-              {scopeFilter === 'shared'
-                ? 'No quotations have been shared with you yet'
+          <EmptyGuide
+            title={
+              scopeFilter === 'shared'
+                ? 'No quotations shared with you yet'
                 : scopeFilter === 'mine'
-                  ? 'You have not created any quotations yet'
-                  : 'No projects match your current filters'}
-            </p>
-            {search || statusFilter !== 'all' || showArchived ? (
-              <button
-                className="btn ghost sm"
-                onClick={() => {
-                  setSearch('')
-                  setStatusFilter('all')
-                  setShowArchived(false)
-                }}
-              >
-                Reset Filters
-              </button>
-            ) : (
-              <button className="btn primary sm" onClick={onNewProject}>
-                {Icon.plus} Create First Project
-              </button>
-            )}
-          </div>
+                  ? 'No personal quotations yet'
+                  : 'No quotations match these filters'
+            }
+            nextStep={
+              search || statusFilter !== 'all' || showArchived
+                ? 'Clear your search query or reset filters to see all quotations in this financial year.'
+                : scopeFilter === 'shared'
+                  ? 'Ask an Admin or colleague to share a quotation with you, or create your own quotation.'
+                  : 'Click "+ New Project" to create a quotation and auto-generate its QTN number.'
+            }
+            actionLabel={search || statusFilter !== 'all' || showArchived ? 'Reset Filters' : '+ Create First Project'}
+            onAction={
+              search || statusFilter !== 'all' || showArchived
+                ? () => {
+                    setSearch('')
+                    setStatusFilter('all')
+                    setShowArchived(false)
+                  }
+                : onNewProject
+            }
+          />
         ) : viewMode === 'pipeline' ? (
           <div>
             {/* Pipeline Funnel Header */}
@@ -2374,24 +2384,38 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                 />
               </label>
             </div>
-            <div className="dialog-actions mt-4">
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => setSingleDeleteProj(null)}
-                disabled={deletingSingle}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn danger sm"
-                disabled={confirmNameInput.trim() !== singleDeleteProj.name.trim() || deletingSingle}
-                onClick={handleConfirmSingleDelete}
-                style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-              >
-                {deletingSingle ? <Spinner size={14} /> : Icon.trash} Delete Permanently
-              </button>
+            <div className="dialog-actions mt-4" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+              <div className="dialog-footer-split">
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => setSingleDeleteProj(null)}
+                  disabled={deletingSingle}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn danger sm"
+                  disabled={confirmNameInput.trim() !== singleDeleteProj.name.trim() || deletingSingle}
+                  title={
+                    deletingSingle
+                      ? 'Deleting quotation…'
+                      : confirmNameInput.trim() !== singleDeleteProj.name.trim()
+                        ? `Disabled: Type exact name "${singleDeleteProj.name}" above to confirm`
+                        : 'Permanently delete this quotation'
+                  }
+                  onClick={handleConfirmSingleDelete}
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  {deletingSingle ? <Spinner size={14} /> : Icon.trash} Delete Permanently
+                </button>
+              </div>
+              {confirmNameInput.trim() !== singleDeleteProj.name.trim() && (
+                <div className="disabled-hint" style={{ justifyContent: 'flex-end' }}>
+                  Type the exact quotation name above to unlock Delete
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2461,24 +2485,38 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                 </div>
               )}
             </div>
-            <div className="dialog-actions mt-4">
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => setShowBatchDeleteModal(false)}
-                disabled={deletingBatch}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn danger sm"
-                disabled={!batchDeletePassword || deletingBatch}
-                onClick={handleConfirmBatchDelete}
-                style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
-              >
-                {deletingBatch ? <Spinner size={14} /> : Icon.trash} Confirm &amp; Delete All ({selectedIds.size})
-              </button>
+            <div className="dialog-actions mt-4" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+              <div className="dialog-footer-split">
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => setShowBatchDeleteModal(false)}
+                  disabled={deletingBatch}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn danger sm"
+                  disabled={!batchDeletePassword || deletingBatch}
+                  title={
+                    deletingBatch
+                      ? 'Deleting selected quotations…'
+                      : !batchDeletePassword
+                        ? 'Disabled: Enter your account password above to confirm'
+                        : `Permanently delete ${selectedIds.size} quotations`
+                  }
+                  onClick={handleConfirmBatchDelete}
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  {deletingBatch ? <Spinner size={14} /> : Icon.trash} Confirm &amp; Delete All ({selectedIds.size})
+                </button>
+              </div>
+              {!batchDeletePassword && (
+                <div className="disabled-hint" style={{ justifyContent: 'flex-end' }}>
+                  Enter your account password above to unlock batch deletion
+                </div>
+              )}
             </div>
           </div>
         </div>
