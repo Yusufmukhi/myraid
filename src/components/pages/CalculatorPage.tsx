@@ -2835,11 +2835,14 @@ export function CalculatorPage({
         Array.isArray(project.summary?.manual_goods_rows) &&
         project.summary.manual_goods_rows.length > 0,
       )
+      let manualSetsToSave: any[] | null = null
       if (hasManualBayZero) {
-        const manSub = project.summary!.manual_goods_rows.reduce(
+        const manRows = project.summary!.manual_goods_rows
+        const manBeforeDisc = manRows.reduce(
           (a: number, r: any) => a + Math.max(0, Number(r.quantity) || 0) * Math.max(0, Number(r.rate) || 0),
           0,
-        ) * (1 - (Number(discountPct) || 0) / 100)
+        )
+        const manSub = manBeforeDisc * (1 - (Number(discountPct) || 0) / 100)
         const manGst = specialDiscount ? 0 : manSub * 0.18
         const manSales = Math.round(manSub + manGst)
         serverSummary = {
@@ -2849,6 +2852,31 @@ export function CalculatorPage({
           sales: manSales,
         }
         serverTotal = manSales
+        manualSetsToSave = [
+          {
+            id: '1',
+            system_title: 'MANUAL QUOTATION',
+            set_label: 'MANUAL',
+            quantity: 1,
+            unit: manRows[0]?.unit || 'NOS',
+            bay: 0,
+            bay_count: 0,
+            rate: Math.round(manSub),
+            amount: Number(manSub.toFixed(2)),
+            pre_discount_rate: Math.round(manBeforeDisc),
+            pre_discount_amount: Number(manBeforeDisc.toFixed(2)),
+            items: manRows.map((r: any, rIdx: number) => ({
+              id: String(r.id || rIdx + 1),
+              sl_no: r.sl_no !== undefined ? r.sl_no : String(rIdx + 1),
+              model_name: r.description || `Item ${rIdx + 1}`,
+              model_code: r.unit || 'NOS',
+              dimensions: r.sub_description || '',
+              unit_qty: Number(r.quantity) || 0,
+              rate: Number(r.rate) || 0,
+              amount: Number(((Number(r.quantity) || 0) * (Number(r.rate) || 0)).toFixed(2)),
+            })),
+          },
+        ]
       }
 
       let syncedOrderDetails = project.summary?.order_details
@@ -2902,9 +2930,11 @@ export function CalculatorPage({
 
         systems: effectiveSystems,
 
-        quotation_sets: freshCompiledSets,
+        quotation_sets: manualSetsToSave || freshCompiledSets,
 
         quotation_mode: quotationMode,
+
+        ...(currentBay > 0 ? { manual_goods_mode: false } : {}),
 
         extra_amount: extraAmount,
 
@@ -3379,7 +3409,10 @@ export function CalculatorPage({
             0,
           ) * (1 - (Number(discountPct) || 0) / 100)
         : 0
-      const manualGstVal = isManualAdminSave ? manualBeforeGst * 0.18 : 0
+      const effSpecDiscDirty = isAdminOrOwner
+        ? (cleanExtraSettings.special_discount !== undefined ? Boolean(cleanExtraSettings.special_discount) : specialDiscount)
+        : false
+      const manualGstVal = (isManualAdminSave && !effSpecDiscDirty) ? manualBeforeGst * 0.18 : 0
       const manualSalesTotal = isManualAdminSave ? Math.round(manualBeforeGst + manualGstVal) : 0
 
       const savedInputsNext = isManualAdminSave
@@ -3471,6 +3504,8 @@ export function CalculatorPage({
             unit: matchSet.unit || sys?.unit || 'SET',
             bay: matchSet.bay || matchSet.bay_count || sys?.bay,
             overrides: isCur ? finalCleanOverrides : (sys?.overrides || {}),
+            ...(cleanExtraSettings?.include_installation !== undefined ? { includeInstallation: Boolean(cleanExtraSettings.include_installation) } : {}),
+            ...(isAdminOrOwner && cleanExtraSettings?.__profit_pct !== undefined ? { profitPct: Number(cleanExtraSettings.__profit_pct) } : {}),
             extraAmount: isCur
               ? (extraSettings?.extra_amount !== undefined ? extraSettings.extra_amount : extraAmount)
               : (sys?.extraAmount ?? 0),
@@ -3481,6 +3516,8 @@ export function CalculatorPage({
           return {
             ...sys,
             overrides: isCur ? finalCleanOverrides : (sys.overrides || {}),
+            ...(cleanExtraSettings?.include_installation !== undefined ? { includeInstallation: Boolean(cleanExtraSettings.include_installation) } : {}),
+            ...(isAdminOrOwner && cleanExtraSettings?.__profit_pct !== undefined ? { profitPct: Number(cleanExtraSettings.__profit_pct) } : {}),
             extraAmount: isCur
               ? (extraSettings?.extra_amount !== undefined ? extraSettings.extra_amount : extraAmount)
               : (sys.extraAmount ?? 0),
@@ -3511,10 +3548,27 @@ export function CalculatorPage({
       ? (cleanExtraSettings?.special_discount !== undefined ? Boolean(cleanExtraSettings.special_discount) : specialDiscount)
       : false
     const manualGstClean = (isManualNonDirtySave && !effSpecDiscSave) ? manualSubClean * 0.18 : 0
-    const nonManualBeforeGst = Number(allSystemsTotals.beforeGst || (summary.beforeGst * activeSysQty) || 0)
+    const setsSumBeforeGst = effectiveSets
+      ? effectiveSets.reduce((acc, s) => acc + (Number(s?.amount) || 0), 0)
+      : 0
+    const nonManualBeforeGst = setsSumBeforeGst > 0
+      ? setsSumBeforeGst
+      : Number(allSystemsTotals.beforeGst || (summary.beforeGst * activeSysQty) || 0)
+    const nonManualGst = effSpecDiscSave ? 0 : nonManualBeforeGst * 0.18
     const finalSales = isManualNonDirtySave
       ? Math.round(manualSubClean + manualGstClean)
-      : Math.round(effSpecDiscSave ? nonManualBeforeGst : nonManualBeforeGst * 1.18)
+      : Math.round(nonManualBeforeGst + nonManualGst)
+    const hasCommercialPdfUpdate = Boolean(
+      isAdminOrOwner && (
+        cleanExtraSettings?.special_discount !== undefined ||
+        cleanExtraSettings?.extra_amount !== undefined ||
+        cleanExtraSettings?.__profit_pct !== undefined ||
+        cleanExtraSettings?.include_installation !== undefined
+      ),
+    )
+    if (hasCommercialPdfUpdate) {
+      setServerQuote(null)
+    }
 
     const targetClientId = clientInfo.client_id || project.summary?.client_id || (project as any).client_id || ''
     const linkedClientFull = targetClientId ? getSavedClients(org.id).find((c) => c.id === targetClientId) : undefined
@@ -3534,12 +3588,16 @@ export function CalculatorPage({
       body_items: bodyItems,
       quotation_mode: cleanExtraSettings.quotation_mode || quotationMode,
       extra_amount: cleanExtraSettings.extra_amount !== undefined ? cleanExtraSettings.extra_amount : extraAmount,
+      extraAmount: cleanExtraSettings.extra_amount !== undefined ? cleanExtraSettings.extra_amount : extraAmount,
+      ...(cleanExtraSettings.include_installation !== undefined ? { includeInstallation: Boolean(cleanExtraSettings.include_installation) } : {}),
+      ...(isAdminOrOwner && cleanExtraSettings.__profit_pct !== undefined ? { profit_pct: Number(cleanExtraSettings.__profit_pct), profitPct: Number(cleanExtraSettings.__profit_pct) } : {}),
       systems: updatedSystemsList,
       ...(sets ? { quotation_sets: sets } : {}),
       ...cleanExtraSettings,
-      ...(isAdminOrOwner && cleanExtraSettings?.special_discount !== undefined
+      ...(hasCommercialPdfUpdate && !isManualNonDirtySave
         ? {
-            gst: effSpecDiscSave ? 0 : (isManualNonDirtySave ? manualGstClean : nonManualBeforeGst * 0.18),
+            beforeGst: updatedSystemsList.length <= 1 ? (nonManualBeforeGst / Math.max(1, updatedSystemsList[0]?.quantity || 1)) : (project.summary?.beforeGst ?? nonManualBeforeGst),
+            gst: nonManualGst,
             sales: finalSales,
           }
         : {}),
@@ -4781,7 +4839,7 @@ export function CalculatorPage({
 
 
 
-  const activeSysSales = Math.round((compiledSets[activeSystemIdx]?.amount || summary.beforeGst * activeSysQty) * 1.18)
+  const activeSysSales = Math.round((compiledSets[activeSystemIdx]?.amount || summary.beforeGst * activeSysQty) * (specialDiscount ? 1 : 1.18))
 
   // Top KPI widgets display: Values come from Cut-to-Cut (c2c) for Admin/Owner as requested
   const kpiSummary: Summary = (isAdminOrOwner && c2cSummary) ? c2cSummary : summary
@@ -6444,25 +6502,27 @@ export function CalculatorPage({
 
               </div>
 
-              <div className="row between">
+              {!specialDiscount && (
+                <div className="row between">
 
-                <span className="tiny text-muted">GST @ 18%:</span>
+                  <span className="tiny text-muted">GST @ 18%:</span>
 
-                <span className="font-mono tiny font-bold text-muted">
+                  <span className="font-mono tiny font-bold text-muted">
 
-                  +{inr2(compiledSets.reduce((sum, s) => sum + s.amount, 0) * 0.18)}
+                    +{inr2(compiledSets.reduce((sum, s) => sum + s.amount, 0) * 0.18)}
 
-                </span>
+                  </span>
 
-              </div>
+                </div>
+              )}
 
               <div className="row between pt-1" style={{ borderTop: '1px dashed #cbd5e1' }}>
 
-                <strong style={{ fontSize: 13, color: '#166534' }}>Grand Total (Sales with GST):</strong>
+                <strong style={{ fontSize: 13, color: '#166534' }}>Grand Total ({specialDiscount ? 'Final Amount' : 'Sales with GST'}):</strong>
 
                 <strong className="font-mono text-green" style={{ fontSize: 15 }}>
 
-                  {inr2(Math.round(compiledSets.reduce((sum, s) => sum + s.amount, 0) * 1.18))}
+                  {inr2(Math.round(compiledSets.reduce((sum, s) => sum + s.amount, 0) * (specialDiscount ? 1 : 1.18)))}
 
                 </strong>
 
@@ -8664,10 +8724,15 @@ export function CalculatorPage({
 
         const savedBaseTrackDefault = Number(wb.getTemplateDefaults()['Total cal!I3'] ?? wb.raw('Total cal', 2, 8) ?? 2) || 2
         const savedSystemsArr: any[] = Array.isArray(savedSumObj.systems) ? savedSumObj.systems : []
+        const canReconcileLiveSet = Boolean(
+          !effectiveDirty &&
+          !(isAdminOrOwner && currentBay === 0 && savedSumObj.manual_goods_mode) &&
+          (!isAdminOrOwner || wb.sheets.size > 1),
+        )
         const savedSets = (Array.isArray(savedSumObj.quotation_sets) && savedSumObj.quotation_sets.length > 0)
           ? savedSumObj.quotation_sets.map((s: any, idx: number) => {
               const idIsUnique = s?.id !== undefined && savedSumObj.quotation_sets.filter((q: any) => String(q?.id) === String(s.id)).length === 1
-              const liveMatch = !effectiveDirty
+              const liveMatch = canReconcileLiveSet
                 ? (idIsUnique
                     ? (compiledSets.find((cs: any) => cs?.id !== undefined && String(cs.id) === String(s.id)) ?? compiledSets[idx])
                     : compiledSets[idx])
@@ -8679,8 +8744,25 @@ export function CalculatorPage({
               const resolvedTrack = liveMatch?.track_count
                 ? Math.max(1, Math.round(Number(liveMatch.track_count) || 2))
                 : resolveSetTrackCount(s, idx, savedSystemsArr, savedInputs, savedBaseTrackDefault)
+              const shouldUseLiveAmounts = Boolean(
+                liveMatch &&
+                Number(liveMatch.amount) > 0 &&
+                Number(liveMatch.quantity || 1) === Number(s.quantity || 1) &&
+                Math.abs((Number(s.amount) || 0) - Number(liveMatch.amount)) > 1,
+              )
               return {
                 ...s,
+                ...(shouldUseLiveAmounts
+                  ? {
+                      rate: liveMatch.rate,
+                      amount: liveMatch.amount,
+                      pre_discount_rate: liveMatch.pre_discount_rate,
+                      pre_discount_amount: liveMatch.pre_discount_amount,
+                      items: liveMatch.items && liveMatch.items.length > 0 ? liveMatch.items : s.items,
+                      summary: liveMatch.summary || s.summary,
+                      breakdown: liveMatch.breakdown || s.breakdown,
+                    }
+                  : {}),
                 track_count: resolvedTrack,
                 ...(s?.overrides || sysMatch?.overrides
                   ? { overrides: { ...(sysMatch?.overrides || {}), ...(s?.overrides || {}) } }

@@ -1184,10 +1184,29 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               const qty = Math.max(1, Number(qSet.quantity ?? srvSys.quantity ?? 1) || 1)
               const rate = Math.round(Number(srvSys.rate ?? srvSys.summary?.beforeGst ?? qSet.rate ?? 0))
               const amount = Math.round(Number(srvSys.amount ?? (rate * qty)))
+              const srvPreDisc = Number(srvSys.summary?.subtotalWithProfit)
+              const discFactor = 1 - Math.min(Math.max(Number(srvSys.summary?.discountPct ?? discountSetting ?? 0), 0), 99.99) / 100
+              const preDiscRate = Number.isFinite(srvPreDisc) && srvPreDisc > 0
+                ? Math.round(srvPreDisc)
+                : Math.round(discFactor > 0 ? rate / discFactor : rate)
+              const srvModels: any[] = Array.isArray(srvSys.summary?.models) ? srvSys.summary.models : []
+              const syncedItems = Array.isArray(qSet.items) && srvModels.length > 0
+                ? qSet.items.map((it: any) => {
+                    const matched = srvModels.find((m: any) =>
+                      (it.model_code && m.code === it.model_code) ||
+                      (it.model_name && m.code && it.model_name.includes(m.code)),
+                    )
+                    if (!matched) return it
+                    return { ...it, unit_qty: matched.qty }
+                  })
+                : qSet.items
               return {
                 ...qSet,
                 rate,
                 amount,
+                pre_discount_rate: preDiscRate,
+                pre_discount_amount: Math.round(preDiscRate * qty),
+                items: syncedItems,
                 summary: srvSys.summary || qSet.summary,
               }
             })

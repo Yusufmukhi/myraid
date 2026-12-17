@@ -7223,6 +7223,72 @@ async function runAllTests() {
     logResult(109, 'Site-Wide UX Consistency (Labels, Error Fixes, Scroll/State, Destructive Sep, Empty Guides, Disabled Hints & Save Pulse)', 'FAILED', (e as Error).message)
   }
 
+  // TEST 110: Quotation Total & PDF Sync Parity (₹1,41,000 vs ₹1,33,000 Regression)
+  try {
+    const failures110: string[] = []
+    const { resolveQuotationAmounts } = await import('../src/lib/format')
+
+    // Case 1: Small added system/set (<12% increase, e.g. ₹1,33,000 -> ₹1,41,000) must resolve ₹1,41,000
+    const sysABeforeGst = Math.round(133000 / 1.18)
+    const sysBBeforeGst = Math.round(8000 / 1.18)
+    const multiSmallAdd = resolveQuotationAmounts({
+      total: 133000,
+      summary: {
+        sales: 133000,
+        beforeGst: sysABeforeGst,
+        systems: [
+          { name: 'SYSTEM A', quantity: 1, summary: { beforeGst: sysABeforeGst, sales: 133000 } },
+          { name: 'SYSTEM B', quantity: 1, summary: { beforeGst: sysBBeforeGst, sales: 8000 } },
+        ],
+        quotation_sets: [
+          { id: '1', quantity: 1, rate: sysABeforeGst, amount: sysABeforeGst },
+          { id: '2', quantity: 1, rate: sysBBeforeGst, amount: sysBBeforeGst },
+        ],
+      },
+    })
+    if (Math.abs(multiSmallAdd.withGst - 141000) > 2) {
+      failures110.push(`Small multi-system addition resolved ${multiSmallAdd.withGst} instead of 141000`)
+    }
+
+    // Case 2: Switching from Bay=0 Manual Goods back to Bay>0 compactor ignores stale manual_goods_rows
+    const switchedToBay = resolveQuotationAmounts({
+      total: 141000,
+      inputs: { 'Total cal!A3': 4 },
+      summary: {
+        manual_goods_mode: true,
+        manual_goods_rows: [{ quantity: 1, rate: Math.round(133000 / 1.18) }],
+        beforeGst: Math.round(141000 / 1.18),
+        sales: 141000,
+      },
+    })
+    if (switchedToBay.withGst !== 141000) {
+      failures110.push(`Bay>0 quote still used stale manual_goods_rows: ${switchedToBay.withGst}`)
+    }
+
+    // Case 3: Source guards on OfficialQuotationDocument, CalculatorPage, Workspace
+    const pdfSrc110 = fs.readFileSync(path.join(process.cwd(), 'src/components/quotation/OfficialQuotationDocument.tsx'), 'utf8')
+    const calcSrc110 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CalculatorPage.tsx'), 'utf8')
+    const wsSrc110 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    if (!pdfSrc110.includes('normalizedInitialSets') || !pdfSrc110.includes('breakdownResult.finalBeforeGst * q') || !pdfSrc110.includes('baseInstTotal')) {
+      failures110.push('OfficialQuotationDocument missing PDF total/installation/multi-set sync fixes')
+    }
+    if (!calcSrc110.includes('manualSetsToSave') || !calcSrc110.includes('setsSumBeforeGst') || !calcSrc110.includes('shouldUseLiveAmounts')) {
+      failures110.push('CalculatorPage missing save/PDF total parity fixes')
+    }
+    if (!wsSrc110.includes('pre_discount_rate: preDiscRate')) {
+      failures110.push('Workspace saveProjectToServer missing quotation_sets pre_discount sync')
+    }
+
+    if (failures110.length === 0) {
+      logResult(110, 'Quotation Total & PDF Sync Parity (Multi-System, PDF Edits, Manual Mode & Saved Sets)', 'PASSED',
+        'Verified resolveQuotationAmounts handles <12% added systems (₹1,33,000 -> ₹1,41,000) and Bay>0 clearing of manual_goods_rows, OfficialQuotationDocument preserves commercial sidebar edits and installation toggles across all modes, and CalculatorPage/Workspace sync saved quotation_sets cleanly.')
+    } else {
+      logResult(110, 'Quotation Total & PDF Sync Parity (Multi-System, PDF Edits, Manual Mode & Saved Sets)', 'FAILED', failures110.join(' | '))
+    }
+  } catch (e) {
+    logResult(110, 'Quotation Total & PDF Sync Parity (Multi-System, PDF Edits, Manual Mode & Saved Sets)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -56,8 +56,9 @@ export function resolveQuotationAmounts(p: {
     Number(inputs['__special_discount'] || 0) === 1,
   )
 
-  // 1. Admin Bay=0 manual quotation rows
-  if (sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows) && sum.manual_goods_rows.length > 0) {
+  // 1. Admin Bay=0 manual quotation rows (only when Bay / Total cal!A3 is 0 or unset)
+  const isBayZeroOrUnset = inputs['Total cal!A3'] === undefined || Number(inputs['Total cal!A3']) === 0
+  if (isBayZeroOrUnset && sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows) && sum.manual_goods_rows.length > 0) {
     const rawSub = sum.manual_goods_rows.reduce(
       (acc: number, r: any) => acc + Math.max(0, Number(r?.quantity) || 0) * Math.max(0, Number(r?.rate) || 0),
       0,
@@ -105,8 +106,8 @@ export function resolveQuotationAmounts(p: {
       Math.abs(pTotal - setsBeforeGst) <= Math.max(10, setsBeforeGst * 0.015)
     ) {
       withGst = setsWithGst
-    } else if (isMultiUnitOrSys && sumSales > 0 && Math.abs(pTotal - sumSales) <= 15 && setsWithGst > sumSales * 1.12) {
-      // Multi-system / multi-set quote whose project.total was mistakenly stored as 1 system's sales
+    } else if (isMultiUnitOrSys && sumSales > 0 && Math.abs(pTotal - sumSales) <= 20 && Math.abs(setsWithGst - sumSales) > 25) {
+      // Multi-system / multi-set quote whose project.total was mistakenly stored as 1 system's sales (even if added system < 12%)
       withGst = setsWithGst
     }
   } else if (

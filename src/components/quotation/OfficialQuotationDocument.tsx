@@ -385,12 +385,19 @@ export function computeUnitWiseBreakdown(
     ? customTotalBodies
     : ((summary.bodies && summary.bodies > 0) ? summary.bodies : (calculatedTotalBodies > 0 ? calculatedTotalBodies : 1))
 
-  // Labour per body rate: used to scale installation proportionally across combined multi-system bodies
-  const labourRatePerBody = (summary.bodies && summary.bodies > 0)
-    ? ((summary.installation || 0) / summary.bodies)
+  // Labour per body rate: preserve rawInstallation or workbook N23/B49 when toggling Installation ON from an excluded summary
+  const baseInstTotal =
+    (summary.installation && summary.installation > 0)
+      ? summary.installation
+      : ((summary.rawInstallation && summary.rawInstallation > 0)
+          ? summary.rawInstallation
+          : (wb ? (wb.num('Total cal', 'N23') || (wb.num('Total cal', 'B49') || 250) * (summary.bodies || calculatedTotalBodies || 1)) : 0))
+  const baseBodies = (summary.bodies && summary.bodies > 0) ? summary.bodies : (calculatedTotalBodies || 1)
+  const labourRatePerBody = baseBodies > 0
+    ? (baseInstTotal / baseBodies)
     : (wb ? (wb.num('Total cal', 'B49') || 250) : 250)
   const installation = includeInstallation
-    ? ((customTotalBodies && customTotalBodies > 0) ? (labourRatePerBody * totalBodies) : (summary.installation || 0))
+    ? ((customTotalBodies && customTotalBodies > 0) ? (labourRatePerBody * totalBodies) : baseInstTotal)
     : 0
 
   const totalExtraCharges = transport + accommodation + installation
@@ -2504,56 +2511,70 @@ export function OfficialQuotationDocument({
     }))
   }, [breakdownResult, isMultiSystem, sets])
 
+  const baselineExtraAmount = useMemo(() => {
+    if (initialExtraAmount !== undefined && !isNaN(initialExtraAmount)) return initialExtraAmount
+    if (project.inputs?.['__extra_amount'] !== undefined && !isNaN(Number(project.inputs['__extra_amount']))) {
+      return Number(project.inputs['__extra_amount'])
+    }
+    if (project.summary?.extra_amount !== undefined && !isNaN(Number(project.summary.extra_amount))) {
+      return Number(project.summary.extra_amount)
+    }
+    return 0
+  }, [initialExtraAmount, project.inputs, project.summary?.extra_amount])
+
+  const normalizedInitialSets = useMemo(() => {
+    if (!initialSets || initialSets.length === 0) return null
+    return initialSets.map((s: any, idx: number) => ({
+      ...s,
+      system_title:
+        (s.system_title !== undefined && s.system_title !== '')
+          ? s.system_title
+          : (s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${String.fromCharCode(65 + idx)}`),
+      set_label: s.set_label || (Number(s.quantity) > 1 ? `${s.quantity} ${s.unit || 'SET'}S` : `1 ${s.unit || 'SET'}`),
+      unit: s.unit || 'SET',
+      rate: Number(s.rate) || 0,
+      amount:
+        s.amount !== undefined
+          ? Number(s.amount)
+          : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0)),
+      pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
+      pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0))),
+      items: s.items && s.items.length > 0 ? s.items : breakdownResult.rows.map((r, rIdx) => {
+        const sysOv = s.overrides || {}
+        const ovW = Number(sysOv['Total cal!D3'])
+        const ovHt = Number(sysOv['Total cal!C3'])
+        const ovCols = Number(sysOv['Total cal!B3'])
+        const dKey = r.model_code === 'SFMU' ? 'Total cal!E7' : r.model_code === 'SFFU' ? 'Total cal!E11' : (r.model_code === 'DFMU-D' || r.model_code === 'DFFU-D') ? 'Total cal!E19' : r.model_code === 'DFFU' ? 'Total cal!E15' : 'Total cal!E3'
+        const defaultD = (r.model_code === 'SFMU' || r.model_code === 'SFFU') ? 475 : 900
+        const ovD = Number(sysOv[dKey] ?? sysOv['Total cal!E3'] ?? defaultD)
+        const itemDims = (ovW >= 500 || ovHt >= 500 || ovCols > 0)
+          ? `${ovHt >= 500 ? ovHt : 2200} (HT) X ${ovW >= 500 ? ovW : 1830} (W)X ${ovD >= 200 ? ovD : defaultD} (D) MM ${ovCols > 0 ? ovCols : 5} Compartments`
+          : r.dimensions
+        return {
+          id: String(rIdx + 1),
+          model_name: r.model_name,
+          model_code: r.model_code,
+          dimensions: itemDims,
+          unit_qty: r.qty,
+          rate: r.unit_rate_with_profit,
+          amount: r.total_price_with_profit,
+        }
+      }),
+    }))
+  }, [initialSets])
+
   // Live update sets from initialSets (multi-system calculator sync), preserving manual reorder in Edit Pad
   useEffect(() => {
-    if (initialSets && initialSets.length > 0) {
-      const normalized = initialSets.map((s: any, idx: number) => ({
-        ...s,
-        system_title:
-          (s.system_title !== undefined && s.system_title !== '')
-            ? s.system_title
-            : (s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${String.fromCharCode(65 + idx)}`),
-        set_label: s.set_label || (Number(s.quantity) > 1 ? `${s.quantity} ${s.unit || 'SET'}S` : `1 ${s.unit || 'SET'}`),
-        unit: s.unit || 'SET',
-        rate: Number(s.rate) || 0,
-        amount:
-          s.amount !== undefined
-            ? Number(s.amount)
-            : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0)),
-        pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
-        pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0))),
-        items: s.items && s.items.length > 0 ? s.items : breakdownResult.rows.map((r, rIdx) => {
-          const sysOv = s.overrides || {}
-          const ovW = Number(sysOv['Total cal!D3'])
-          const ovHt = Number(sysOv['Total cal!C3'])
-          const ovCols = Number(sysOv['Total cal!B3'])
-          const dKey = r.model_code === 'SFMU' ? 'Total cal!E7' : r.model_code === 'SFFU' ? 'Total cal!E11' : (r.model_code === 'DFMU-D' || r.model_code === 'DFFU-D') ? 'Total cal!E19' : r.model_code === 'DFFU' ? 'Total cal!E15' : 'Total cal!E3'
-          const defaultD = (r.model_code === 'SFMU' || r.model_code === 'SFFU') ? 475 : 900
-          const ovD = Number(sysOv[dKey] ?? sysOv['Total cal!E3'] ?? defaultD)
-          const itemDims = (ovW >= 500 || ovHt >= 500 || ovCols > 0)
-            ? `${ovHt >= 500 ? ovHt : 2200} (HT) X ${ovW >= 500 ? ovW : 1830} (W)X ${ovD >= 200 ? ovD : defaultD} (D) MM ${ovCols > 0 ? ovCols : 5} Compartments`
-            : r.dimensions
-          return {
-            id: String(rIdx + 1),
-            model_name: r.model_name,
-            model_code: r.model_code,
-            dimensions: itemDims,
-            unit_qty: r.qty,
-            rate: r.unit_rate_with_profit,
-            amount: r.total_price_with_profit,
-          }
-        }),
-      }))
-      setSets((prev) => {
-        if (hasReorderedSetsRef.current && prev.length === normalized.length) {
-          const mapById = new Map(normalized.map((item: any) => [item.id, item]))
-          const reordered = prev.map((p) => mapById.get(p.id)).filter(Boolean) as QuotationSet[]
-          if (reordered.length === normalized.length) return reordered
-        }
-        return normalized
-      })
-    }
-  }, [initialSets, breakdownResult])
+    if (!normalizedInitialSets || normalizedInitialSets.length === 0) return
+    setSets((prev) => {
+      if (hasReorderedSetsRef.current && prev.length === normalizedInitialSets.length) {
+        const mapById = new Map(normalizedInitialSets.map((item: any) => [item.id, item]))
+        const reordered = prev.map((p) => mapById.get(p.id)).filter(Boolean) as QuotationSet[]
+        if (reordered.length === normalizedInitialSets.length) return reordered
+      }
+      return normalizedInitialSets
+    })
+  }, [normalizedInitialSets])
 
   // Keep local state in sync when project/defaults update from server or calculator changes
   useEffect(() => {
@@ -2622,32 +2643,99 @@ export function OfficialQuotationDocument({
     })
   }, [breakdownResult, initialSets, isMultiSystem])
 
-  // Live update rates if profitPct is changed locally inside quotation document
+  // Live update set rates & amounts whenever Profit %, Installation toggle, or Extra Amount is adjusted inside PDF sidebar
   useEffect(() => {
-    if (!initialSets || initialSets.length === 0) return
-    if (profitPct === defaultProfitPct) return
+    if (!normalizedInitialSets || normalizedInitialSets.length === 0) return
+    const hasCommercialEdit =
+      profitPct !== defaultProfitPct ||
+      includeInstallation !== defaultIncludeInstallation ||
+      extraAmount !== baselineExtraAmount
 
-    setSets((prev) =>
-      prev.map((s) => {
+    if (!hasCommercialEdit) {
+      setSets((prev) => {
+        const byId = new Map(normalizedInitialSets.map((item: any) => [item.id, item]))
+        const restored = prev.length === normalizedInitialSets.length
+          ? prev.map((p, idx) => byId.get(p.id) || normalizedInitialSets[idx])
+          : normalizedInitialSets
+        return restored
+      })
+      return
+    }
+
+    setSets((prev) => {
+      const baseList = prev.length === normalizedInitialSets.length ? prev : normalizedInitialSets
+      const origById = new Map(normalizedInitialSets.map((item: any) => [item.id, item]))
+      const isSingleSet = baseList.length === 1 && !isMultiSystem
+      if (isSingleSet) {
+        const s = baseList[0]
         const qty = Math.max(1, Number(s.quantity) || 1)
-        if (s.breakdown) {
-          const costBase = s.breakdown.totalCostBase || s.summary?.costBase || s.breakdown.subtotal || 0
-          const profitAmount = costBase * (profitPct / 100)
-          const withProfit = costBase + profitAmount
-          const discountAmount = withProfit * (docDiscountPct / 100)
-          const newRate = Math.round(withProfit - discountAmount)
-          return {
+        const newRate = Math.round(breakdownResult.finalBeforeGst)
+        const preDiscRate = Math.round(breakdownResult.totalPriceWithProfit || newRate)
+        return [
+          {
             ...s,
             rate: newRate,
             amount: Math.round(newRate * qty),
-            pre_discount_rate: Math.round(withProfit / qty),
-            pre_discount_amount: Math.round(withProfit),
-          }
+            pre_discount_rate: preDiscRate,
+            pre_discount_amount: Math.round(preDiscRate * qty),
+            items: breakdownResult.rows.map((r, rIdx) => ({
+              ...(s.items?.[rIdx] || {}),
+              id: s.items?.[rIdx]?.id || String(rIdx + 1),
+              model_name: r.model_name,
+              model_code: r.model_code,
+              dimensions: r.dimensions,
+              unit_qty: r.qty,
+              rate: r.unit_rate_with_profit,
+              amount: r.total_price_with_profit,
+              final_unit_rate: r.final_unit_rate,
+              final_amount: r.final_amount,
+            })),
+          },
+        ]
+      }
+
+      return baseList.map((s, sIdx) => {
+        const orig = origById.get(s.id) || normalizedInitialSets[sIdx] || s
+        const qty = Math.max(1, Number(orig.quantity) || 1)
+        const origRate = Number(orig.rate) || 0
+        const origPreDisc = Number(orig.pre_discount_rate ?? (docDiscountPct > 0 ? origRate / Math.max(0.01, 1 - docDiscountPct / 100) : origRate))
+        const origCostBase = orig.breakdown?.totalCostBase ?? orig.summary?.costBase ?? (origPreDisc / (1 + (defaultProfitPct / 100)))
+        const sysBodiesInfo = calculateSystemBodies(orig, orig.overrides || project.inputs || {}, wb, false)
+        const rawSysInst = orig.summary?.rawInstallation ?? orig.summary?.installation ?? (sysBodiesInfo.singleSetBodies * (wb ? (wb.num('Total cal', 'B49') || 250) : 250))
+        const origInc = (orig as any).includeInstallation ?? defaultIncludeInstallation
+        const instDelta = (includeInstallation ? rawSysInst : 0) - (origInc ? rawSysInst : 0)
+        const unitsCount = orig.summary?.models?.reduce((a: number, m: any) => a + (Number(m.qty) || 0), 0)
+          || orig.items?.reduce((a: number, it: any) => a + (Number(it.unit_qty) || 0), 0)
+          || 1
+        const origExtra = Number((orig as any).extraAmount ?? orig.summary?.extraAmount ?? baselineExtraAmount ?? 0)
+        const extraDelta = (extraAmount !== baselineExtraAmount ? (extraAmount - origExtra) : 0) * unitsCount
+        const adjCostBase = Math.max(0, origCostBase + instDelta + extraDelta)
+        const withProfit = adjCostBase * (1 + profitPct / 100)
+        const newRate = Math.round(withProfit * (1 - docDiscountPct / 100))
+        const preDiscRate = Math.round(withProfit)
+        return {
+          ...orig,
+          rate: newRate,
+          amount: Math.round(newRate * qty),
+          pre_discount_rate: preDiscRate,
+          pre_discount_amount: Math.round(preDiscRate * qty),
         }
-        return s
       })
-    )
-  }, [profitPct, defaultProfitPct, docDiscountPct])
+    })
+  }, [
+    normalizedInitialSets,
+    profitPct,
+    defaultProfitPct,
+    includeInstallation,
+    defaultIncludeInstallation,
+    extraAmount,
+    baselineExtraAmount,
+    docDiscountPct,
+    isMultiSystem,
+    breakdownResult,
+    wb,
+    project.inputs,
+  ])
 
   // Helper to re-sync line items (live dynamic sync is active by default)
   const handleSyncBreakdownToLineItems = () => {
@@ -2916,15 +3004,38 @@ export function OfficialQuotationDocument({
     if (effectiveQuotationMode === 'set_wise') {
       return sets.reduce((acc, s) => acc + (Number(s.amount) || 0), 0)
     }
+    const q = sets[0]?.quantity ? Math.max(1, Number(sets[0].quantity)) : 1
     if (effectiveQuotationMode === 'unit_breakdown') {
-      return breakdownResult.finalBeforeGst
+      return breakdownResult.finalBeforeGst * q
     }
-    if (!isMultiSystem && summary?.beforeGst) {
-      const q = sets[0]?.quantity ? Math.max(1, Number(sets[0].quantity)) : 1
+    const hasSidebarCommercialEdits =
+      profitPct !== defaultProfitPct ||
+      includeInstallation !== defaultIncludeInstallation ||
+      extraAmount !== baselineExtraAmount
+    if (!isMultiSystem && summary?.beforeGst && !hasSidebarCommercialEdits) {
       return summary.beforeGst * q
     }
+    if (!isMultiSystem && breakdownResult.finalBeforeGst > 0) {
+      return breakdownResult.finalBeforeGst * q
+    }
     return lineItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0)
-  }, [isManualGoodsMode, manualGoodsRows, effectiveDiscountPct, isMultiSystem, summary?.beforeGst, effectiveQuotationMode, sets, lineItems, breakdownResult])
+  }, [
+    isManualGoodsMode,
+    manualGoodsRows,
+    effectiveDiscountPct,
+    isMultiSystem,
+    summary?.beforeGst,
+    effectiveQuotationMode,
+    sets,
+    lineItems,
+    breakdownResult,
+    profitPct,
+    defaultProfitPct,
+    includeInstallation,
+    defaultIncludeInstallation,
+    extraAmount,
+    baselineExtraAmount,
+  ])
 
   const gst18 = useMemo(() => (specialDiscount ? 0 : subtotal * 0.18), [subtotal, specialDiscount])
   const rawGrandTotal = subtotal + gst18
