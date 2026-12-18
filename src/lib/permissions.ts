@@ -18,8 +18,12 @@ export function isOfficeRole(role: OrgRole | string): boolean {
   return role === 'office'
 }
 
+export function isFloorOperatorRole(role: OrgRole | string): boolean {
+  return role === 'viewer' || role === 'floor_operator'
+}
+
 export function canAccessOrderPipeline(role: OrgRole | string): boolean {
-  return isAdminOrOwner(role) || isOfficeRole(role)
+  return isAdminOrOwner(role) || isOfficeRole(role) || isFloorOperatorRole(role)
 }
 
 export function canManageTemplates(role: OrgRole | string): boolean {

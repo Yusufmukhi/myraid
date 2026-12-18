@@ -66,6 +66,7 @@ export interface OrderDetails {
   cancelled_at?: string
   cancel_reason?: string
   previous_mfg_status?: 'manufacturing' | 'ready' | 'pending_order'
+  sort_order?: number
 }
 
 export const DEFAULT_FLOOR_TASKS: Array<{ id: string; title: string }> = [
@@ -346,18 +347,18 @@ export function normalizeOrderDetails(
     ? existing.payments
         .map((pm) => ({
           id: String(pm.id || `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
-          amount: Math.max(0, Number(pm.amount) || 0),
+          amount: Math.round(Number(pm.amount) || 0),
           date: String(pm.date || isoDateOnly),
           note: pm.note ? String(pm.note) : '',
           recorded_by: pm.recorded_by || null,
         }))
-        .filter((pm) => pm.amount > 0)
+        .filter((pm) => pm.amount !== 0 || Boolean(pm.note.trim()))
     : []
   const sumPayments = existingPayments.reduce((acc, pm) => acc + pm.amount, 0)
   const resolvedPaidAmount =
     existingPayments.length > 0
       ? sumPayments
-      : Math.max(0, Number(existing.paid_amount) || 0)
+      : Math.round(Number(existing.paid_amount) || 0)
 
   return {
     order_no: existing.order_no || '',
@@ -390,6 +391,7 @@ export function normalizeOrderDetails(
     cancelled_at: existing.cancelled_at || '',
     cancel_reason: existing.cancel_reason || '',
     previous_mfg_status: existing.previous_mfg_status,
+    sort_order: typeof existing.sort_order === 'number' && Number.isFinite(existing.sort_order) ? existing.sort_order : undefined,
   }
 }
 
@@ -472,6 +474,34 @@ export function addCustomFloorTask(details: OrderDetails, title: string): OrderD
   }
 }
 
+export function removeFloorTask(details: OrderDetails, taskId: string): {
+  order_details: OrderDetails
+  nextStatus: 'manufacturing' | 'ready'
+  allDone: boolean
+  completedCount: number
+  totalCount: number
+} {
+  const now = new Date().toISOString()
+  const baseTasks = Array.isArray(details.tasks) && details.tasks.length > 0
+    ? details.tasks
+    : buildDefaultFloorTasks()
+  const nextTasks = baseTasks.filter((t) => t.id !== taskId)
+  const completedCount = nextTasks.filter((t) => t.done).length
+  const totalCount = nextTasks.length
+  const allDone = totalCount > 0 && completedCount === totalCount
+  return {
+    order_details: {
+      ...details,
+      tasks: nextTasks,
+      ready_at: allDone ? details.ready_at || now : '',
+    },
+    nextStatus: allDone ? 'ready' : 'manufacturing',
+    allDone,
+    completedCount,
+    totalCount,
+  }
+}
+
 export function validateDispatchOrder(
   proj: { summary?: any; inputs?: Overrides },
   billNo?: string | null,
@@ -505,9 +535,9 @@ export function computeOrderFinancials(
   )
   const od = details || proj?.summary?.order_details || {}
   const entries = Array.isArray(od?.payments) ? od.payments : []
-  const sumEntries = entries.reduce((acc: number, p: any) => acc + Math.max(0, Number(p?.amount) || 0), 0)
+  const sumEntries = entries.reduce((acc: number, p: any) => acc + (Number(p?.amount) || 0), 0)
   const paidAmount = Math.round(
-    entries.length > 0 ? sumEntries : Math.max(0, Number(od?.paid_amount) || 0),
+    entries.length > 0 ? sumEntries : (Number(od?.paid_amount) || 0),
   )
   return {
     totalAmount,
@@ -523,10 +553,12 @@ export function addOrderPayment(
   actor?: string | null,
   date?: string,
 ): OrderDetails {
-  const cleanAmt = Math.max(0, Math.round(Number(amount) || 0))
-  if (cleanAmt <= 0) return details
+  const parsed = Number(amount)
+  const cleanAmt = Number.isFinite(parsed) ? Math.round(parsed) : 0
+  const cleanNote = (note || '').trim()
+  if (cleanAmt === 0 && !cleanNote) return details
   const prevPayments = Array.isArray(details.payments) ? [...details.payments] : []
-  if (prevPayments.length === 0 && Number(details.paid_amount) > 0) {
+  if (prevPayments.length === 0 && Number(details.paid_amount) !== 0 && !Number.isNaN(Number(details.paid_amount))) {
     prevPayments.push({
       id: `pay_init_${Date.now()}`,
       amount: Math.round(Number(details.paid_amount)),
@@ -539,7 +571,7 @@ export function addOrderPayment(
     id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     amount: cleanAmt,
     date: date || new Date().toISOString().slice(0, 10),
-    note: note?.trim() || '',
+    note: cleanNote,
     recorded_by: actor || null,
   }
   const nextPayments = [...prevPayments, entry]
@@ -578,6 +610,13 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
   }
   return [...rows].sort((a, b) => {
     if (stage === 'manufacturing') {
+      const aSort = typeof a.details.sort_order === 'number' && Number.isFinite(a.details.sort_order) ? a.details.sort_order : null
+      const bSort = typeof b.details.sort_order === 'number' && Number.isFinite(b.details.sort_order) ? b.details.sort_order : null
+      if (aSort !== null && bSort !== null && aSort !== bSort) {
+        return aSort - bSort
+      }
+      if (aSort === null && bSort !== null) return -1
+      if (aSort !== null && bSort === null) return 1
       const seqDiff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
       if (seqDiff !== 0) return seqDiff
       const mfgDiff =

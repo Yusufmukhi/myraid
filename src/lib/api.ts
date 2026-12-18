@@ -852,6 +852,37 @@ export const api = {
     return promise
   },
 
+  getShearingSheet: async (
+    token: string,
+    orgId: string,
+    projectId: string,
+  ): Promise<{
+    order_no?: string
+    color?: string
+    systems: Array<{
+      name: string
+      setsQty: number
+      modelSummaryStr: string
+      sheet: any
+    }>
+  }> => {
+    if (!client) throw new Error('Supabase client is not configured.')
+    const { data, error } = await client.functions.invoke('calculate', {
+      body: { action: 'get_shearing_sheet', org_id: orgId, project_id: projectId },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'x-org-id': orgId,
+      },
+    })
+    if (error) {
+      throw new Error(error.message || 'Could not load Shearing Size sheet from server.')
+    }
+    if (!data?.systems || !Array.isArray(data.systems) || data.systems.length === 0) {
+      throw new Error(data?.error || 'Shearing Size sheet is unavailable.')
+    }
+    return data as any
+  },
+
   // ---- Direct Email Staff Provisioning (Owner-Only)
   orgInviteMember: (token: string, org: string, email: string, role = 'member') =>
     rpc<{

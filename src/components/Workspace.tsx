@@ -75,11 +75,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const copy = useCopy()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
   const isOffice = org.role === 'office'
-  const canAccessOrderPipeline = isAdminOrOwner || isOffice
+  const isFloorOperator = org.role === 'viewer' || org.role === 'floor_operator'
+  const isRestrictedPortalRole = isOffice || isFloorOperator
+  const canAccessOrderPipeline = isAdminOrOwner || isRestrictedPortalRole
   const mainRef = useRef<HTMLElement>(null)
   const [justSaved, triggerSavePulse] = useSavePulse()
 
-  const [tab, setTab] = useState<NavTab>(() => (org.role === 'office' ? 'order_pipeline' : 'dashboard'))
+  const [tab, setTab] = useState<NavTab>(() => (org.role === 'office' || org.role === 'viewer' || org.role === 'floor_operator' ? 'order_pipeline' : 'dashboard'))
   const [calculatorDirty, setCalculatorDirty] = useState(false)
   const hydratedProjectIdRef = useRef<string | null>(null)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
@@ -137,21 +139,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics', 'order_pipeline']
 
   useEffect(() => {
-    if (isOffice) {
+    if (isRestrictedPortalRole) {
       if (tab !== 'order_pipeline') setTab('order_pipeline')
       return
     }
     if (!isAdminOrOwner && ADMIN_ONLY_TABS.includes(tab)) {
       setTab('dashboard')
     }
-  }, [isAdminOrOwner, isOffice, tab])
+  }, [isAdminOrOwner, isRestrictedPortalRole, tab])
 
   const handleTabSwitch = useCallback((newTab: NavTab) => {
-    if (isOffice && newTab !== 'order_pipeline') {
-      toast('Office accounts can only access Order Pipeline.', 'err')
+    if (isRestrictedPortalRole && newTab !== 'order_pipeline') {
+      toast(isFloorOperator ? 'Production accounts can only access Manufacturing Production.' : 'Office accounts can only access Order Pipeline.', 'err')
       return
     }
-    if (!isAdminOrOwner && !(isOffice && newTab === 'order_pipeline') && (ADMIN_ONLY_TABS.includes(newTab) || newTab === 'order_analytics')) {
+    if (!isAdminOrOwner && !(isRestrictedPortalRole && newTab === 'order_pipeline') && (ADMIN_ONLY_TABS.includes(newTab) || newTab === 'order_analytics')) {
       toast('Owner / Admin access required for this page.', 'err')
       return
     }
@@ -176,7 +178,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     saveScrollPosition(`workspace_tab:${tab}`, mainRef.current)
     setTab(newTab)
     setNavOpen(false)
-  }, [isAdminOrOwner, tab, calculatorDirty, hasUnsavedChanges, toast])
+  }, [isAdminOrOwner, isRestrictedPortalRole, isFloorOperator, tab, calculatorDirty, hasUnsavedChanges, toast])
 
   useEffect(() => {
     restoreScrollPosition(`workspace_tab:${tab}`, mainRef.current)
@@ -254,7 +256,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }, [session?.token])
 
   useEffect(() => {
-    if (isOffice) return
+    if (isRestrictedPortalRole) return
     let active = true
     setSavedClients(getSavedClients(org.id))
     fetchClientsFromSupabase(session.token, org.id)
@@ -319,17 +321,17 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   // Protect restricted tabs from non-admins
   useEffect(() => {
-    if (isOffice) {
+    if (isRestrictedPortalRole) {
       if (tab !== 'order_pipeline') setTab('order_pipeline')
       return
     }
     if (!isAdminOrOwner && ['details', 'settings', 'members', 'activity', 'approvals', 'business', 'staff_analytics', 'order_analytics', 'order_pipeline'].includes(tab)) {
       setTab('dashboard')
     }
-  }, [isAdminOrOwner, isOffice, tab])
+  }, [isAdminOrOwner, isRestrictedPortalRole, tab])
 
   const openCreateModal = async () => {
-    if (isOffice) return
+    if (isRestrictedPortalRole) return
     setShowCreateModal(true)
     setNewProjectName('QTN NO ')
     setSelectedTemplateId('')
@@ -356,7 +358,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setProjects(list)
 
       // Alert pop-up on software launch ONLY for due reminders owned by this user
-      if (!isOffice && !hasCheckedDueRemindersRef.current) {
+      if (!isRestrictedPortalRole && !hasCheckedDueRemindersRef.current) {
         hasCheckedDueRemindersRef.current = true
         const endOfToday = new Date()
         endOfToday.setHours(23, 59, 59, 999)
@@ -373,10 +375,10 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         }
       }
 
-      if (selectId && !isOffice) {
+      if (selectId && !isRestrictedPortalRole) {
         const found = list.find((p) => p.id === selectId)
         if (found) setCurrentProject(found)
-      } else if (!currentProject && !isOffice) {
+      } else if (!currentProject && !isRestrictedPortalRole) {
         const userProjects = !isAdminOrOwner
           ? list.filter((p) => {
               const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
@@ -479,7 +481,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   // Open an existing project and switch to calculator
   const handleOpenProject = async (projectId: string) => {
-    if (isOffice) return
+    if (isRestrictedPortalRole) return
     try {
       let openAsEditableRevision = false
       try {
@@ -1647,7 +1649,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         <div className="grow" />
 
         {/* Global Reminders Bell Button */}
-        {!isOffice && (
+        {!isRestrictedPortalRole && (
         <button
           className="btn ghost sm"
           onClick={() => {
@@ -1759,7 +1761,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           >
             {Icon.building}
             <span className="org-name">{formatOrgDisplayName(org.name)}</span>
-            <span className="org-role-tag">{org.role === 'floor_operator' ? 'MEMBER' : org.role}</span>
+            <span className="org-role-tag">{isFloorOperator ? 'PRODUCTION' : org.role}</span>
             {Icon.chevron}
           </button>
           {orgMenu && (
@@ -1823,18 +1825,24 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             sharedCount={mySharedProjects.length}
             clientCount={savedClients.length}
             activeOrdersCount={
-              canAccessOrderPipeline
+              isFloorOperator
                 ? projects.filter(
                     (p) =>
                       !p.is_archived &&
-                      (p.status === 'pending_order' ||
-                        p.status === 'manufacturing' ||
-                        p.status === 'ready' ||
-                        p.status === 'on_hold' ||
-                        p.status === 'won' ||
-                        p.status === 'approved'),
+                      (p.status === 'manufacturing' || p.status === 'ready' || p.status === 'on_hold'),
                   ).length
-                : 0
+                : canAccessOrderPipeline
+                  ? projects.filter(
+                      (p) =>
+                        !p.is_archived &&
+                        (p.status === 'pending_order' ||
+                          p.status === 'manufacturing' ||
+                          p.status === 'ready' ||
+                          p.status === 'on_hold' ||
+                          p.status === 'won' ||
+                          p.status === 'approved'),
+                    ).length
+                  : 0
             }
             hasUnsavedChanges={hasUnsavedChanges || calculatorDirty}
             pendingApprovalsCount={totalPendingApprovals}
@@ -1854,7 +1862,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               </div>
             }
           >
-          {tab === 'dashboard' && !isOffice && (
+          {tab === 'dashboard' && !isRestrictedPortalRole && (
             <Dashboard
               session={session}
               org={org}
@@ -1865,7 +1873,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             />
           )}
 
-          {(tab === 'projects' || tab === 'shared_projects') && !isOffice && (
+          {(tab === 'projects' || tab === 'shared_projects') && !isRestrictedPortalRole && (
             <ProjectsPage
               session={session}
               org={org}

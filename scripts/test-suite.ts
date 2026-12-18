@@ -7547,6 +7547,107 @@ async function runAllTests() {
     logResult(112, 'Individual (unit_wise) Multi-System Preservation & Office Role Access Control', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 113: Negative/Note-Only Payments, Left-to-Collect KPIs, Task Delete, Mfg Drag Sort & Mobile Floor Operator Production Portal
+  // -------------------------------------------------------------------------
+  try {
+    const failures113: string[] = []
+    const {
+      addOrderPayment,
+      computeOrderFinancials,
+      normalizeOrderDetails,
+      removeFloorTask,
+      sortOrdersNewestFirst,
+    } = await import('../src/lib/orderWorkflow')
+    const permMod113 = await import('../src/lib/permissions')
+
+    // 1. Negative (-200) & Note-only (0) payment entries
+    let pDet113 = normalizeOrderDetails({ total: 100000, inputs: {}, summary: {} } as any)
+    pDet113 = addOrderPayment(pDet113, 50000, 'Advance NEFT', 'admin1', '2026-12-18')
+    pDet113 = addOrderPayment(pDet113, -200, 'Bank charge reversal', 'admin1', '2026-12-18')
+    pDet113 = addOrderPayment(pDet113, 0, 'Client requested Monday call', 'admin1', '2026-12-18')
+    const fin113 = computeOrderFinancials({ total: 100000, inputs: {}, summary: { sales: 100000, order_details: pDet113 } } as any, pDet113)
+    if (fin113.paidAmount !== 49800 || fin113.balanceAmount !== 50200 || (pDet113.payments || []).length !== 3) {
+      failures113.push(`Negative/note-only payment balance mismatch: ${JSON.stringify({ fin113, payments: pDet113.payments })}`)
+    }
+
+    // 2. Floor task delete + ready/manufacturing recalculation
+    const remRes1 = removeFloorTask(pDet113, 'trolley_fab')
+    if (remRes1.order_details.tasks?.some((t) => t.id === 'trolley_fab') || remRes1.totalCount !== 5 || remRes1.nextStatus !== 'manufacturing') {
+      failures113.push(`removeFloorTask did not remove task properly: count=${remRes1.totalCount}`)
+    }
+    const almostReadyDet = {
+      ...pDet113,
+      tasks: [
+        { id: 'laser', title: 'LASER', done: true },
+        { id: 'pc', title: 'PC', done: false },
+      ],
+    }
+    const remRes2 = removeFloorTask(almostReadyDet, 'pc')
+    if (remRes2.nextStatus !== 'ready' || !remRes2.allDone) {
+      failures113.push(`removeFloorTask did not auto-mark READY when last undone task deleted: ${remRes2.nextStatus}`)
+    }
+
+    // 3. Manual drag sort_order in Manufacturing
+    const sortedMfg113 = sortOrdersNewestFirst(
+      [
+        { project: { id: 'a', updated_at: '2026-12-18T10:00:00Z' } as any, details: { order_no: 'ORD-0001', sort_order: 20 } },
+        { project: { id: 'b', updated_at: '2026-12-18T10:00:00Z' } as any, details: { order_no: 'ORD-0002', sort_order: 10 } },
+        { project: { id: 'c', updated_at: '2026-12-18T10:05:00Z' } as any, details: { order_no: 'ORD-0003' } },
+      ],
+      'manufacturing',
+    )
+    if (sortedMfg113[0].project.id !== 'c' || sortedMfg113[1].project.id !== 'b' || sortedMfg113[2].project.id !== 'a') {
+      failures113.push(`sortOrdersNewestFirst manufacturing order wrong: ${sortedMfg113.map((x) => x.project.id).join(',')}`)
+    }
+
+    // 4. Permissions, UI, Edge & SQL guards
+    if (!permMod113.isFloorOperatorRole('viewer') || !permMod113.isFloorOperatorRole('floor_operator') || !permMod113.canAccessOrderPipeline('viewer')) {
+      failures113.push('permissions.ts failed floor operator role checks')
+    }
+    const opSrc113 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const navSrc113 = fs.readFileSync(path.join(process.cwd(), 'src/components/Navigation.tsx'), 'utf8')
+    const wsSrc113 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    const cssSrc113 = fs.readFileSync(path.join(process.cwd(), 'src/styles.css'), 'utf8')
+    const edgeSrc113 = fs.readFileSync(path.join(process.cwd(), 'supabase/functions/calculate/index.ts'), 'utf8')
+    const excelSrc113 = fs.readFileSync(path.join(process.cwd(), 'src/lib/excelExport.ts'), 'utf8')
+    const schemaSrc113 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc113 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_office_role.sql'), 'utf8')
+
+    if (
+      !opSrc113.includes('Left to Collect (All)') ||
+      !opSrc113.includes('Left: {inr(kpi.bal)}') ||
+      !opSrc113.includes('handleDeleteFloorTask') ||
+      !opSrc113.includes('handleReorderManufacturingList') ||
+      !opSrc113.includes('handleDownloadShearingSize') ||
+      !opSrc113.includes('op-mobile-cards') ||
+      !opSrc113.includes('isFloorOperator')
+    ) {
+      failures113.push('OrderPipelinePage missing Left-to-Collect KPI, task delete, drag sort, shearing download, floor view, or mobile cards')
+    }
+    if (!navSrc113.includes('if (isFloorOperator)') || !wsSrc113.includes('isFloorOperator')) {
+      failures113.push('Navigation or Workspace missing Floor Operator Production-only routing')
+    }
+    if (!cssSrc113.includes('.op-mobile-cards') || !cssSrc113.includes('.op-desktop-table') || !cssSrc113.includes('.op-drag-row-over')) {
+      failures113.push('styles.css missing mobile responsive or drag classes for Order Pipeline')
+    }
+    if (!edgeSrc113.includes("body.action === 'get_shearing_sheet'") || !excelSrc113.includes('exportShearingSizeOnlyXLSX')) {
+      failures113.push('Edge calculate function or excelExport missing get_shearing_sheet / exportShearingSizeOnlyXLSX')
+    }
+    if (!schemaSrc113.includes('_sanitize_summary_for_floor') || !schemaSrc113.includes('elsif v_is_floor then') || !patchSrc113.includes('_sanitize_summary_for_floor')) {
+      failures113.push('schema.sql or patch_office_role.sql missing _sanitize_summary_for_floor or v_is_floor RPC guard')
+    }
+
+    if (failures113.length === 0) {
+      logResult(113, 'Negative/Note Payments, Left-to-Collect KPIs, Task Delete, Mfg Drag Sort & Mobile Floor Production Portal', 'PASSED',
+        'Verified -200 & note-only payment entries, 5th Left-to-Collect KPI + per-stage Left balances, floor task deletion, persistent drag-and-drop Mfg sequence, Floor Operator Production-only mobile UI + Shearing Size export, and DB floor sanitizer/whitelist.')
+    } else {
+      logResult(113, 'Negative/Note Payments, Left-to-Collect KPIs, Task Delete, Mfg Drag Sort & Mobile Floor Production Portal', 'FAILED', failures113.join(' | '))
+    }
+  } catch (e) {
+    logResult(113, 'Negative/Note Payments, Left-to-Collect KPIs, Task Delete, Mfg Drag Sort & Mobile Floor Production Portal', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

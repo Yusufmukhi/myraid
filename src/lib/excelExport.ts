@@ -1,6 +1,6 @@
 import _XLSX from 'xlsx-js-style'
 const XLSX: any = (_XLSX as any)?.utils ? _XLSX : ((_XLSX as any)?.default || _XLSX)
-import { Workbook, addr } from './engine'
+import { Workbook, addr, type SheetData } from './engine'
 import { getSheetMeta } from './excelStyles'
 import { getWidthExtra } from './model'
 
@@ -1603,6 +1603,104 @@ export function exportMultiSystemWorkbookToXLSX(
   } finally {
     wb.setOverrides(origOverrides)
     wb.setFormulaOverrides(origFormulaOverrides)
+  }
+
+  saveStyledWorkbook(book, filename)
+}
+
+/**
+ * Exports ONLY evaluated SHEARING SIZE worksheet(s) (safe for Production Floor Operators:
+ * contains zero pricing, profit, C2C, GST, or cross-sheet rate formulas).
+ */
+export function exportShearingSizeOnlyXLSX(
+  systemsPayload: Array<{
+    name: string
+    setsQty: number
+    modelSummaryStr: string
+    sheet: SheetData
+  }>,
+  filename: string,
+) {
+  const book = XLSX.utils.book_new()
+  const usedTabs = new Set<string>()
+  const multi = systemsPayload.length > 1
+
+  systemsPayload.forEach((entry, idx) => {
+    const shName = entry.sheet.name || 'Shearing'
+    const sysLabel = (entry.name || `SYSTEM ${String.fromCharCode(65 + idx)}`).trim()
+    const tabName = multi
+      ? makeUniqueTabName(sysLabel, shName, usedTabs)
+      : shName.slice(0, 31)
+    usedTabs.add(tabName)
+
+    const tempWb = new Workbook({ sheets: [entry.sheet] }, {})
+    const crossSheetConfig: CrossSheetSubsetConfig = {
+      sheetRenameMap: { [shName]: tabName },
+      allowedTargetSheets: new Set<string>([shName]),
+    }
+    const ws = buildStyledWorksheet(
+      tempWb,
+      shName,
+      undefined,
+      {
+        setsQty: Math.max(1, Number(entry.setsQty) || 1),
+        modelSummaryStr: entry.modelSummaryStr,
+        isActual: false,
+      },
+      crossSheetConfig,
+    )
+    if (ws) XLSX.utils.book_append_sheet(book, ws, tabName)
+  })
+
+  saveStyledWorkbook(book, filename)
+}
+
+/**
+ * Exports ONLY SHEARING SIZE sheet(s) directly from a loaded full Workbook (Owner/Admin).
+ */
+export function exportShearingSizeFromWorkbook(
+  wb: Workbook,
+  systemsData: Array<{ name?: string; quantity?: number; overrides?: Record<string, any>; formulaOverrides?: Record<string, string> }>,
+  filename: string,
+) {
+  const wbKeys = Array.from(wb.sheets.keys())
+  const shSrcName = wbKeys.find((k) => /^shearing\b/i.test(k) && /\bsize$/i.test(k))
+  if (!shSrcName) {
+    throw new Error('Shearing worksheet is not loaded yet.')
+  }
+  const book = XLSX.utils.book_new()
+  const usedTabs = new Set<string>()
+  const list = systemsData.length > 0 ? systemsData : [{ name: 'SYSTEM A', quantity: 1, overrides: wb.getOverrides(), formulaOverrides: wb.getFormulaOverrides() }]
+  const multi = list.length > 1
+  const origOv = wb.getOverrides()
+  const origFo = wb.getFormulaOverrides()
+
+  try {
+    list.forEach((sys, idx) => {
+      const sysLabel = (sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`).trim()
+      const setsQty = Math.max(1, Number(sys.quantity) || 1)
+      const tabName = multi
+        ? makeUniqueTabName(sysLabel, shSrcName, usedTabs)
+        : shSrcName.slice(0, 31)
+      usedTabs.add(tabName)
+
+      wb.setOverrides(sys.overrides || origOv)
+      if (sys.formulaOverrides) wb.setFormulaOverrides(sys.formulaOverrides)
+
+      withScaledWorkbookOverrides(wb, setsQty, undefined, 0, 0, () => {
+        const ws = buildStyledWorksheet(
+          wb,
+          shSrcName,
+          undefined,
+          { setsQty, isActual: false },
+          { sheetRenameMap: { [shSrcName]: tabName }, allowedTargetSheets: new Set<string>([shSrcName]) },
+        )
+        if (ws) XLSX.utils.book_append_sheet(book, ws, tabName)
+      })
+    })
+  } finally {
+    wb.setOverrides(origOv)
+    wb.setFormulaOverrides(origFo)
   }
 
   saveStyledWorkbook(book, filename)
