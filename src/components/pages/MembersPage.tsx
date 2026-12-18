@@ -43,10 +43,10 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
   const [members, setMembers] = useState<Member[]>([])
   const [loading, setLoading] = useState(true)
   const [inviteEmail, setInviteEmail] = useState('')
-  const [inviteRole, setInviteRole] = useState<'member' | 'admin' | 'viewer'>('member')
+  const [inviteRole, setInviteRole] = useState<'member' | 'admin' | 'office' | 'viewer'>('member')
   const [inviting, setInviting] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [roleFilter, setRoleFilter] = useState<'all' | 'owner' | 'admin' | 'member' | 'viewer'>('all')
+  const [roleFilter, setRoleFilter] = useState<'all' | 'owner' | 'admin' | 'office' | 'member' | 'viewer'>('all')
   const [createdUser, setCreatedUser] = useState<{
     email: string
     username: string
@@ -94,9 +94,10 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
   const counts = useMemo(() => {
     const owner = members.filter((m) => m.role === 'owner').length
     const admin = members.filter((m) => m.role === 'admin').length
+    const office = members.filter((m) => m.role === 'office').length
     const staff = members.filter((m) => m.role === 'member').length
     const viewer = members.filter((m) => m.role === 'viewer' || (m.role as string) === 'floor_operator').length
-    return { total: members.length, owner, admin, staff, viewer }
+    return { total: members.length, owner, admin, office, staff, viewer }
   }, [members])
 
   const filteredMembers = useMemo(() => {
@@ -111,6 +112,7 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
       if (roleFilter === 'all') return true
       if (roleFilter === 'owner') return m.role === 'owner'
       if (roleFilter === 'admin') return m.role === 'admin'
+      if (roleFilter === 'office') return m.role === 'office'
       if (roleFilter === 'member') return m.role === 'member'
       if (roleFilter === 'viewer') return m.role === 'viewer' || (m.role as string) === 'floor_operator'
       return true
@@ -148,6 +150,8 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
           ? 'Floor Operator'
           : roleChangeTarget.newRole === 'admin'
           ? 'Admin'
+          : roleChangeTarget.newRole === 'office'
+          ? 'Office'
           : 'Staff Member'
       toast(`Updated ${roleChangeTarget.member.username}'s role to ${roleLabel}`)
       setRoleChangeTarget(null)
@@ -301,6 +305,7 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
   const getAvatarBg = (username: string, role: string) => {
     if (role === 'owner') return '#7c3aed'
     if (role === 'admin') return '#2563eb'
+    if (role === 'office') return '#0f766e'
     if (role === 'viewer' || (role as string) === 'floor_operator') return '#d97706'
     return '#059669'
   }
@@ -370,6 +375,16 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
         </div>
 
         <div className="members-stat-card">
+          <div className="members-stat-icon" style={{ background: '#f0fdfa', color: '#0f766e' }}>
+            🏢
+          </div>
+          <div className="members-stat-info">
+            <span className="members-stat-value">{counts.office}</span>
+            <span className="members-stat-label">Office</span>
+          </div>
+        </div>
+
+        <div className="members-stat-card">
           <div className="members-stat-icon" style={{ background: '#fffbeb', color: '#d97706' }}>
             🏭
           </div>
@@ -414,6 +429,7 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
                 title="Select Role for new account"
               >
                 <option value="member">💼 Staff Member</option>
+                <option value="office">🏢 Office (Order Pipeline)</option>
                 <option value="admin">🛡️ Admin</option>
                 <option value="viewer">🏭 Floor Operator</option>
               </select>
@@ -523,11 +539,12 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
             </div>
 
             <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: '2px', borderRadius: '6px', gap: '2px' }}>
-              {(['all', 'admin', 'member', 'viewer'] as const).map((r) => {
+              {(['all', 'admin', 'office', 'member', 'viewer'] as const).map((r) => {
                 const isActive = roleFilter === r
                 const label =
                   r === 'all' ? `All (${counts.total})` :
                   r === 'admin' ? `Admin (${counts.admin})` :
+                  r === 'office' ? `Office (${counts.office})` :
                   r === 'member' ? `Staff (${counts.staff})` :
                   `Operator (${counts.viewer})`
                 return (
@@ -618,6 +635,7 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
                             title={`Change role for ${m.username}`}
                           >
                             <option value="admin">🛡️ Admin</option>
+                            <option value="office">🏢 Office</option>
                             <option value="member">💼 Staff Member</option>
                             <option value="viewer">🏭 Floor Operator</option>
                           </select>
@@ -626,12 +644,14 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
                             style={
                               m.role === 'admin'
                                 ? { background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', fontWeight: 700, fontSize: '11px', padding: '3px 8px', borderRadius: '4px', display: 'inline-flex', alignItems: 'center', gap: '4px' }
+                                : m.role === 'office'
+                                ? { background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', fontWeight: 700, fontSize: '11px', padding: '3px 8px', borderRadius: '4px', display: 'inline-flex', alignItems: 'center', gap: '4px' }
                                 : m.role === 'viewer' || (m.role as string) === 'floor_operator'
                                 ? { background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', fontWeight: 700, fontSize: '11px', padding: '3px 8px', borderRadius: '4px', display: 'inline-flex', alignItems: 'center', gap: '4px' }
                                 : { background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0', fontWeight: 700, fontSize: '11px', padding: '3px 8px', borderRadius: '4px', display: 'inline-flex', alignItems: 'center', gap: '4px' }
                             }
                           >
-                            {m.role === 'admin' ? '🛡️ ADMIN' : m.role === 'viewer' || (m.role as string) === 'floor_operator' ? '🏭 FLOOR OPERATOR' : '💼 STAFF MEMBER'}
+                            {m.role === 'admin' ? '🛡️ ADMIN' : m.role === 'office' ? '🏢 OFFICE' : m.role === 'viewer' || (m.role as string) === 'floor_operator' ? '🏭 FLOOR OPERATOR' : '💼 STAFF MEMBER'}
                           </span>
                         )}
                       </td>
@@ -863,11 +883,11 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700 }}>
                 <span style={{ color: '#64748b' }}>
-                  {roleChangeTarget.member.role === 'admin' ? '🛡️ Admin' : roleChangeTarget.member.role === 'viewer' || (roleChangeTarget.member.role as string) === 'floor_operator' ? '🏭 Floor Operator' : '💼 Staff Member'}
+                  {roleChangeTarget.member.role === 'admin' ? '🛡️ Admin' : roleChangeTarget.member.role === 'office' ? '🏢 Office' : roleChangeTarget.member.role === 'viewer' || (roleChangeTarget.member.role as string) === 'floor_operator' ? '🏭 Floor Operator' : '💼 Staff Member'}
                 </span>
                 <span>➔</span>
                 <span style={{ color: '#2563eb' }}>
-                  {roleChangeTarget.newRole === 'admin' ? '🛡️ Admin' : roleChangeTarget.newRole === 'viewer' || roleChangeTarget.newRole === 'floor_operator' ? '🏭 Floor Operator' : '💼 Staff Member'}
+                  {roleChangeTarget.newRole === 'admin' ? '🛡️ Admin' : roleChangeTarget.newRole === 'office' ? '🏢 Office' : roleChangeTarget.newRole === 'viewer' || roleChangeTarget.newRole === 'floor_operator' ? '🏭 Floor Operator' : '💼 Staff Member'}
                 </span>
               </div>
             </div>

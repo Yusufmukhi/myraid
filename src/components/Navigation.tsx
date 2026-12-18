@@ -32,7 +32,48 @@ export function Navigation({
 }: Props) {
   const role = org?.role || 'member'
   const isAdminOrOwner = role === 'owner' || role === 'admin'
+  const isOffice = role === 'office'
   const displayRole = (role === 'floor_operator' ? 'member' : role).toUpperCase()
+
+  if (isOffice) {
+    return (
+      <nav className="nav-sidebar">
+        <div className="nav-org-pill">
+          <strong className="nav-org-name">
+            {!org?.name || /^apollo(\s+storage\s+systems?)?$/i.test(org.name.trim()) ? 'Myriad Storage Systems' : org.name}
+          </strong>
+          <span className="nav-org-role">{displayRole}</span>
+        </div>
+
+        <div className="nav-group">
+          <span className="nav-heading">Office Portal</span>
+          <button
+            className={`nav-item ${currentTab === 'order_pipeline' ? 'active' : ''}`}
+            onClick={() => onSelectTab('order_pipeline')}
+            title="Manage Order Pipeline: Pending Orders, Manufacturing Dispatch, PI/PO, Bill No & Payment Balance"
+          >
+            <span className="nav-icon">{Icon.folder}</span>
+            <span className="nav-text">Order Pipeline</span>
+            {typeof activeOrdersCount === 'number' && activeOrdersCount > 0 && (
+              <span
+                className="nav-badge"
+                style={{
+                  background: '#0f766e',
+                  color: '#fff',
+                  borderRadius: '10px',
+                  padding: '1px 6px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                }}
+              >
+                {activeOrdersCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </nav>
+    )
+  }
 
   return (
     <nav className="nav-sidebar">

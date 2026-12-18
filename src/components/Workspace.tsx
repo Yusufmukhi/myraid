@@ -74,10 +74,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const { toast, confirm } = useUI()
   const copy = useCopy()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
+  const isOffice = org.role === 'office'
+  const canAccessOrderPipeline = isAdminOrOwner || isOffice
   const mainRef = useRef<HTMLElement>(null)
   const [justSaved, triggerSavePulse] = useSavePulse()
 
-  const [tab, setTab] = useState<NavTab>('dashboard')
+  const [tab, setTab] = useState<NavTab>(() => (org.role === 'office' ? 'order_pipeline' : 'dashboard'))
   const [calculatorDirty, setCalculatorDirty] = useState(false)
   const hydratedProjectIdRef = useRef<string | null>(null)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
@@ -135,13 +137,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics', 'order_pipeline']
 
   useEffect(() => {
+    if (isOffice) {
+      if (tab !== 'order_pipeline') setTab('order_pipeline')
+      return
+    }
     if (!isAdminOrOwner && ADMIN_ONLY_TABS.includes(tab)) {
       setTab('dashboard')
     }
-  }, [isAdminOrOwner, tab])
+  }, [isAdminOrOwner, isOffice, tab])
 
   const handleTabSwitch = useCallback((newTab: NavTab) => {
-    if (!isAdminOrOwner && (newTab === 'details' || newTab === 'approvals' || newTab === 'settings' || newTab === 'members' || newTab === 'activity' || newTab === 'business' || newTab === 'staff_analytics' || newTab === 'order_analytics' || newTab === 'order_pipeline')) {
+    if (isOffice && newTab !== 'order_pipeline') {
+      toast('Office accounts can only access Order Pipeline.', 'err')
+      return
+    }
+    if (!isAdminOrOwner && !(isOffice && newTab === 'order_pipeline') && (ADMIN_ONLY_TABS.includes(newTab) || newTab === 'order_analytics')) {
       toast('Owner / Admin access required for this page.', 'err')
       return
     }
@@ -244,6 +254,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }, [session?.token])
 
   useEffect(() => {
+    if (isOffice) return
     let active = true
     setSavedClients(getSavedClients(org.id))
     fetchClientsFromSupabase(session.token, org.id)
@@ -308,12 +319,17 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   // Protect restricted tabs from non-admins
   useEffect(() => {
-    if (!isAdminOrOwner && ['details', 'settings', 'members', 'activity', 'approvals', 'business', 'staff_analytics'].includes(tab)) {
+    if (isOffice) {
+      if (tab !== 'order_pipeline') setTab('order_pipeline')
+      return
+    }
+    if (!isAdminOrOwner && ['details', 'settings', 'members', 'activity', 'approvals', 'business', 'staff_analytics', 'order_analytics', 'order_pipeline'].includes(tab)) {
       setTab('dashboard')
     }
-  }, [isAdminOrOwner, tab])
+  }, [isAdminOrOwner, isOffice, tab])
 
   const openCreateModal = async () => {
+    if (isOffice) return
     setShowCreateModal(true)
     setNewProjectName('QTN NO ')
     setSelectedTemplateId('')
@@ -340,7 +356,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setProjects(list)
 
       // Alert pop-up on software launch ONLY for due reminders owned by this user
-      if (!hasCheckedDueRemindersRef.current) {
+      if (!isOffice && !hasCheckedDueRemindersRef.current) {
         hasCheckedDueRemindersRef.current = true
         const endOfToday = new Date()
         endOfToday.setHours(23, 59, 59, 999)
@@ -357,10 +373,10 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         }
       }
 
-      if (selectId) {
+      if (selectId && !isOffice) {
         const found = list.find((p) => p.id === selectId)
         if (found) setCurrentProject(found)
-      } else if (!currentProject) {
+      } else if (!currentProject && !isOffice) {
         const userProjects = !isAdminOrOwner
           ? list.filter((p) => {
               const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
@@ -463,6 +479,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   // Open an existing project and switch to calculator
   const handleOpenProject = async (projectId: string) => {
+    if (isOffice) return
     try {
       let openAsEditableRevision = false
       try {
@@ -1630,6 +1647,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         <div className="grow" />
 
         {/* Global Reminders Bell Button */}
+        {!isOffice && (
         <button
           className="btn ghost sm"
           onClick={() => {
@@ -1695,6 +1713,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             </span>
           ) : null}
         </button>
+        )}
 
         {/* User Profile Quick Access */}
         <button
@@ -1804,7 +1823,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             sharedCount={mySharedProjects.length}
             clientCount={savedClients.length}
             activeOrdersCount={
-              isAdminOrOwner
+              canAccessOrderPipeline
                 ? projects.filter(
                     (p) =>
                       !p.is_archived &&
@@ -1835,7 +1854,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               </div>
             }
           >
-          {tab === 'dashboard' && (
+          {tab === 'dashboard' && !isOffice && (
             <Dashboard
               session={session}
               org={org}
@@ -1846,7 +1865,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             />
           )}
 
-          {(tab === 'projects' || tab === 'shared_projects') && (
+          {(tab === 'projects' || tab === 'shared_projects') && !isOffice && (
             <ProjectsPage
               session={session}
               org={org}
@@ -2037,7 +2056,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             />
           )}
 
-          {tab === 'order_pipeline' && isAdminOrOwner && (
+          {tab === 'order_pipeline' && canAccessOrderPipeline && (
             <OrderPipelinePage
               session={session}
               org={org}

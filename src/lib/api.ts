@@ -20,7 +20,7 @@ export interface Org {
   current_template_version?: number
   members?: number
 }
-export type OrgRole = 'owner' | 'admin' | 'member' | 'viewer' | 'floor_operator'
+export type OrgRole = 'owner' | 'admin' | 'office' | 'member' | 'viewer' | 'floor_operator'
 
 export interface OrgJoinResult {
   id: string

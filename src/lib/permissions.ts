@@ -14,6 +14,14 @@ export function isAdminOrOwner(role: OrgRole | string): boolean {
   return role === 'owner' || role === 'admin'
 }
 
+export function isOfficeRole(role: OrgRole | string): boolean {
+  return role === 'office'
+}
+
+export function canAccessOrderPipeline(role: OrgRole | string): boolean {
+  return isAdminOrOwner(role) || isOfficeRole(role)
+}
+
 export function canManageTemplates(role: OrgRole | string): boolean {
   return isAdminOrOwner(role)
 }

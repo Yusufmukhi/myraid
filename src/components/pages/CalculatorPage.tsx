@@ -810,20 +810,6 @@ export function CalculatorPage({
 
   const normalizeProjectSystemsForSnapshot = (srcProj: Project, cleanBaseOv: Overrides) => {
     const resolvedIncInst = resolveProjectIncludeInstallation(srcProj)
-    if (srcProj.summary?.quotation_mode === 'unit_wise') {
-      return [
-        {
-          id: '1',
-          name: 'SYSTEM A',
-          quantity: srcProj.summary?.systems?.[0]?.quantity ? Math.max(1, Number(srcProj.summary.systems[0].quantity)) : 1,
-          unit: 'SET',
-          overrides: cleanBaseOv,
-          formulaOverrides: srcProj.formula_overrides ?? {},
-          includeInstallation: resolvedIncInst,
-          extraAmount: Number(srcProj.inputs?.['__extra_amount'] ?? srcProj.summary?.extra_amount ?? 0),
-        },
-      ]
-    }
     if (srcProj.summary?.systems && Array.isArray(srcProj.summary.systems) && srcProj.summary.systems.length > 0) {
       const seenIds = new Set<string>()
       return srcProj.summary.systems.map((s: any, idx: number) => {
@@ -1213,20 +1199,6 @@ export function CalculatorPage({
   // Multi-System Matrices: each system (SYSTEM A, SYSTEM B...) has its own independent matrix, dimensions & inputs
   const [systems, setSystems] = useState<any[]>(() => {
     const resolvedIncInst = resolveProjectIncludeInstallation(project)
-    if (project.summary?.quotation_mode === 'unit_wise') {
-      return [
-        {
-          id: '1',
-          name: 'SYSTEM A',
-          quantity: project.summary?.systems?.[0]?.quantity ? Math.max(1, Number(project.summary.systems[0].quantity)) : 1,
-          unit: 'SET',
-          overrides: project.inputs || {},
-          formulaOverrides: project.formula_overrides || {},
-          includeInstallation: resolvedIncInst,
-          extraAmount: Number(project.inputs?.['__extra_amount'] ?? project.summary?.extra_amount ?? 0),
-        },
-      ]
-    }
     if (project.summary?.systems && Array.isArray(project.summary.systems) && project.summary.systems.length > 0) {
       const seenIds = new Set<string>()
       return project.summary.systems.map((s: any, idx: number) => {
@@ -2727,37 +2699,8 @@ export function CalculatorPage({
           : sys
       })
 
-      const effectiveSystems = quotationMode === 'unit_wise'
-
-        ? [
-
-            {
-
-              id: '1',
-
-              name: 'SYSTEM A',
-
-              quantity: Math.max(1, Number(systems[0]?.quantity) || 1),
-
-              unit: 'SET',
-
-              overrides: serverCleanedOverrides,
-
-              formulaOverrides: isAdminOrOwner ? formulaOverrides : systems[0]?.formulaOverrides,
-
-              includeInstallation,
-
-              extraAmount,
-
-              summary: serverSummary,
-
-              breakdown: calcBreakdown,
-
-            }
-
-          ]
-
-        : updatedSystems
+      // Preserve all systems (SYSTEM A, B, C...) even when quotationMode is 'unit_wise'
+      const effectiveSystems = updatedSystems
 
       setSystems(effectiveSystems)
 
@@ -2797,7 +2740,7 @@ export function CalculatorPage({
         serverSystems: serverSystems.length > 0 ? serverSystems : (!hasFullLocalWorkbook ? serverQuote?.systems : null),
         useServerSetRates: serverSystems.length > 0,
         systemBreakdowns: freshSaveBreakdowns,
-        totalCombinedBodies: quotationMode === 'unit_wise' ? ((serverSummary.bodies || 36) * activeSysQty) : freshSaveTotalBodies,
+        totalCombinedBodies: freshSaveTotalBodies,
         computeBreakdown: computeUnitWiseBreakdown,
       })
 
@@ -2913,7 +2856,7 @@ export function CalculatorPage({
             summary: {
               ...(project.summary || {}),
               systems: effectiveSystems,
-              total_combined_bodies: quotationMode === 'unit_wise' ? (serverSummary.bodies || 36) * activeSysQty : serverTotalBodies,
+              total_combined_bodies: serverTotalBodies,
               special_discount: specialDiscount,
               no_gst: specialDiscount,
               without_bill: specialDiscount,
@@ -2967,7 +2910,7 @@ export function CalculatorPage({
             }
           : {}),
 
-        total_combined_bodies: quotationMode === 'unit_wise' ? (serverSummary.bodies || 36) * activeSysQty : serverTotalBodies,
+        total_combined_bodies: serverTotalBodies,
         c2c_overrides: systems[activeSystemIdx]?.c2c_overrides || project.summary?.c2c_overrides,
         c2c_formula_overrides: systems[activeSystemIdx]?.c2c_formula_overrides || project.summary?.c2c_formula_overrides,
 
@@ -3281,7 +3224,7 @@ export function CalculatorPage({
         serverSystems: serverRecalcSystems,
         useServerSetRates: serverRecalcSystems.length > 0,
         systemBreakdowns: recalcBreakdowns,
-        totalCombinedBodies: quotationMode === 'unit_wise' ? ((baseCalcSummary.bodies || 36) * activeSysQty) : recalcTotalBodies,
+        totalCombinedBodies: recalcTotalBodies,
         computeBreakdown: computeUnitWiseBreakdown,
       })
 
@@ -3311,20 +3254,14 @@ export function CalculatorPage({
         discount_pct: discountPct,
         include_installation: includeInstallation,
         extra_amount: extraAmount,
-        total_combined_bodies: quotationMode === 'unit_wise' ? ((baseCalcSummary.bodies || 36) * activeSysQty) : recalcTotalBodies,
+        total_combined_bodies: recalcTotalBodies,
         calculated_on_server: Boolean(serverRecalcRes),
         ...(preservedClientId ? { client_id: preservedClientId } : {}),
         ...(preservedClientInfo ? { client_info: preservedClientInfo } : {}),
       }
 
-      const primaryMigratedOverrides =
-        quotationMode === 'unit_wise'
-          ? migratedOverrides
-          : (finalMigratedSystems[0]?.overrides || migratedOverrides)
-      const primaryMigratedFormulas =
-        quotationMode === 'unit_wise'
-          ? migratedFormulas
-          : (finalMigratedSystems[0]?.formulaOverrides || migratedFormulas)
+      const primaryMigratedOverrides = finalMigratedSystems[0]?.overrides || migratedOverrides
+      const primaryMigratedFormulas = finalMigratedSystems[0]?.formulaOverrides || migratedFormulas
 
       setOverrides(migratedOverrides)
       setFormulaOverrides(migratedFormulas)
@@ -3623,12 +3560,8 @@ export function CalculatorPage({
       ...(pdfAuditChanges.length > 0 ? { changes: pdfAuditChanges } : {}),
     }
 
-    const primaryInputsForUpdate = quotationMode === 'unit_wise'
-      ? finalCleanOverrides
-      : cleanOverrides(wb, updatedSystemsList[0]?.overrides || finalCleanOverrides)
-    const primaryFOForUpdate = quotationMode === 'unit_wise'
-      ? formulaOverrides
-      : (updatedSystemsList[0]?.formulaOverrides || formulaOverrides)
+    const primaryInputsForUpdate = cleanOverrides(wb, updatedSystemsList[0]?.overrides || finalCleanOverrides)
+    const primaryFOForUpdate = updatedSystemsList[0]?.formulaOverrides || formulaOverrides
 
     const updatedProject: Project = {
       ...project,
@@ -3689,12 +3622,8 @@ export function CalculatorPage({
     const savedSnap = dirty ? lastSavedProjPayloadRef.current : null
     const liveCleanedOverrides = cleanOverrides(wb, overrides)
     const liveSystems = savedSnap?.summary?.systems || getEffectiveSystems(overrides, formulaOverrides)
-    const primaryInputs = quotationMode === 'unit_wise'
-      ? (savedSnap?.inputs || liveCleanedOverrides)
-      : cleanOverrides(wb, liveSystems[0]?.overrides || savedSnap?.inputs || liveCleanedOverrides)
-    const primaryFO = quotationMode === 'unit_wise'
-      ? (savedSnap?.formula_overrides || formulaOverrides)
-      : (liveSystems[0]?.formulaOverrides || savedSnap?.formula_overrides || formulaOverrides)
+    const primaryInputs = cleanOverrides(wb, liveSystems[0]?.overrides || savedSnap?.inputs || liveCleanedOverrides)
+    const primaryFO = liveSystems[0]?.formulaOverrides || savedSnap?.formula_overrides || formulaOverrides
     const primarySummary = savedSnap?.summary || {
       ...project.summary,
       ...(activeSystemIdx === 0 ? summary : (liveSystems[0]?.summary || summary)),
@@ -4857,7 +4786,7 @@ export function CalculatorPage({
   const allC2CRatio = allC2CMetrics ? allC2CMetrics.ratio : singleC2CRatio
 
   const isMultiScope = activeSysQty > 1 || systems.length > 1
-  const isMultiSystem = quotationMode === 'set_wise' && systems.length > 1
+  const isMultiSystem = systems.length > 1
   const c2cProfit = isMultiScope && allC2CProfit !== null ? allC2CProfit : singleC2CProfit
   const c2cTotal = isMultiScope && allC2CTotal !== null ? allC2CTotal : singleC2CTotal
   const c2cRatio = isMultiScope && allC2CRatio !== null ? allC2CRatio : singleC2CRatio
@@ -5773,9 +5702,9 @@ export function CalculatorPage({
 
 
 
-        {/* System Matrix Switcher Tabs (Only visible when in System / Set-Wise mode) */}
+        {/* System Matrix Switcher Tabs (Shown in Set-Wise mode or when multiple systems exist) */}
 
-        {quotationMode === 'set_wise' && (
+        {(quotationMode === 'set_wise' || systems.length > 1) && (
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', background: '#f8fafc', borderBottom: '1px solid #e2e8f0', flexWrap: 'wrap', gap: 8 }}>
 
@@ -6505,9 +6434,9 @@ export function CalculatorPage({
 
 
 
-        {/* Clean All Systems Overview & Comparison Card (Only visible in System / Set-Wise mode) */}
+        {/* Clean All Systems Overview & Comparison Card (Shown whenever multiple systems exist) */}
 
-        {quotationMode === 'set_wise' && systems.length > 1 && (
+        {systems.length > 1 && (
 
           <div style={{ marginTop: 12, padding: '12px 14px', background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0' }}>
 
@@ -6637,7 +6566,7 @@ export function CalculatorPage({
 
             <h4 className="h-card-subhead" style={{ margin: 0 }}>Labour, Transport &amp; Surcharges</h4>
 
-            {quotationMode === 'set_wise' && systems.length > 1 && (
+            {systems.length > 1 && (
 
               <span className="chip primary sm font-bold" style={{ fontSize: 9.5 }}>
 
@@ -8742,7 +8671,7 @@ export function CalculatorPage({
                 summary: {
                   ...(project.summary || {}),
                   systems: getEffectiveSystems(overrides, formulaOverrides),
-                  total_combined_bodies: quotationMode === 'unit_wise' ? (summary.bodies || 36) * Math.max(1, activeSysQty) : totalCombinedBodies,
+                  total_combined_bodies: totalCombinedBodies,
                   special_discount: specialDiscount,
                   no_gst: specialDiscount,
                   without_bill: specialDiscount,

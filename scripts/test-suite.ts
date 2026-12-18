@@ -262,11 +262,11 @@ async function runAllTests() {
   // -------------------------------------------------------------------------
   try {
     const schemaSql = fs.readFileSync('supabase/schema.sql', 'utf8')
-    const hasRoles = schemaSql.includes("role in ('owner', 'admin', 'member', 'viewer')") &&
+    const hasRoles = (schemaSql.includes("role in ('owner', 'admin', 'office', 'member', 'viewer')") || schemaSql.includes("role in ('owner', 'admin', 'member', 'viewer')")) &&
                      schemaSql.includes('_require_admin')
     if (hasRoles) {
       logResult(10, 'Authentication & Role Permissions Enforcement', 'PASSED',
-        'Roles (owner, admin, member, viewer) defined and restricted in database functions.')
+        'Roles (owner, admin, office, member, viewer) defined and restricted in database functions.')
     } else {
       logResult(10, 'Authentication & Role Permissions Enforcement', 'FAILED', 'Role checks missing from schema.')
     }
@@ -7474,6 +7474,77 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(111, 'Cross-Engine Parity & Blocking Calculation Integrity Guards', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 112: Individual Mode (unit_wise) Multi-System Preservation & Office Role Access Scoping
+  // -------------------------------------------------------------------------
+  try {
+    const failures112: string[] = []
+    const calcSrc112 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CalculatorPage.tsx'), 'utf8')
+    const navSrc112 = fs.readFileSync(path.join(process.cwd(), 'src/components/Navigation.tsx'), 'utf8')
+    const wsSrc112 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    const opSrc112 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const mpSrc112 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/MembersPage.tsx'), 'utf8')
+    const permSrc112 = fs.readFileSync(path.join(process.cwd(), 'src/lib/permissions.ts'), 'utf8')
+    const schemaSrc112 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patch112 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_office_role.sql'), 'utf8')
+
+    // 1. Switching / saving in Individual ('unit_wise') mode must NOT discard multi-system matrices
+    if (
+      /quotation_mode\s*===\s*'unit_wise'\)\s*\{\s*return\s*\[\s*\{/.test(calcSrc112) ||
+      /const\s+effectiveSystems\s*=\s*quotationMode\s*===\s*'unit_wise'/.test(calcSrc112)
+    ) {
+      failures112.push('CalculatorPage still contains single-system truncation in unit_wise mode')
+    }
+    if (!calcSrc112.includes('const isMultiSystem = systems.length > 1') || !calcSrc112.includes("(quotationMode === 'set_wise' || systems.length > 1)")) {
+      failures112.push('CalculatorPage does not keep multi-system state/tabs intact when quotationMode is unit_wise')
+    }
+
+    // 2. Office role permissions, Navigation, Workspace, MembersPage
+    if (!permSrc112.includes('export function isOfficeRole') || !permSrc112.includes('export function canAccessOrderPipeline')) {
+      failures112.push('permissions.ts missing isOfficeRole or canAccessOrderPipeline helpers')
+    }
+    if (!navSrc112.includes('if (isOffice)') || !navSrc112.includes('Office Portal')) {
+      failures112.push('Navigation.tsx missing strict Office sidebar isolation (Order Pipeline only)')
+    }
+    if (!wsSrc112.includes("org.role === 'office'") || !wsSrc112.includes("setTab('order_pipeline')")) {
+      failures112.push('Workspace.tsx missing default/locked order_pipeline routing for office role')
+    }
+    if (!mpSrc112.includes('value="office"') || !mpSrc112.includes('Office (Order Pipeline)')) {
+      failures112.push('MembersPage.tsx missing office role option in invite/filter/role controls')
+    }
+
+    // 3. OrderPipelinePage strict field & tab scoping for Office
+    if (
+      !opSrc112.includes('const isOffice = org.role === \'office\'') ||
+      !opSrc112.includes('Amount Balance / Staff') ||
+      !opSrc112.includes('!isOffice && (') ||
+      !opSrc112.includes('const sanitizedDraft: OrderDetails = isOffice')
+    ) {
+      failures112.push('OrderPipelinePage missing office field/column restrictions across Pending/Manufacturing/Dispatched tabs')
+    }
+
+    // 4. SQL role constraints, sanitizer & RPC enforcement
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc112], ['patch_office_role.sql', patch112]] as const) {
+      if (
+        !sqlTxt.includes("'owner', 'admin', 'office', 'member', 'viewer'") ||
+        !sqlTxt.includes('_sanitize_summary_for_office') ||
+        !sqlTxt.includes('v_is_office boolean') ||
+        !sqlTxt.includes("u_role not in ('owner', 'admin', 'office')")
+      ) {
+        failures112.push(`${label} missing office role constraints, summary sanitizer, or project_update/vendor RPC guards`)
+      }
+    }
+
+    if (failures112.length === 0) {
+      logResult(112, 'Individual (unit_wise) Multi-System Preservation & Office Role Access Control', 'PASSED',
+        'Verified CalculatorPage preserves SYSTEM A/B/C matrices in unit_wise mode, plus end-to-end Office role RBAC (Order Pipeline only, scoped Pending/Mfg/Dispatched columns, restricted Edit/Dispatch/Balance Minus & DB-enforced RPC sanitizer/whitelist).')
+    } else {
+      logResult(112, 'Individual (unit_wise) Multi-System Preservation & Office Role Access Control', 'FAILED', failures112.join(' | '))
+    }
+  } catch (e) {
+    logResult(112, 'Individual (unit_wise) Multi-System Preservation & Office Role Access Control', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

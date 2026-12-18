@@ -59,6 +59,8 @@ export function OrderPipelinePage({
 }: Props) {
   const { toast } = useUI()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
+  const isOffice = org.role === 'office'
+  const canAccessOrderPipeline = isAdminOrOwner || isOffice
   const [justSavedEdit, triggerSaveEditPulse] = useSavePulse()
 
   const [subTab, setSubTab] = useState<OrderSubTab>(() =>
@@ -73,6 +75,18 @@ export function OrderPipelinePage({
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<string | null>(null)
   const [search, setSearch] = useState<string>(() => getViewState<string>('order_pipeline:search', ''))
+
+  useEffect(() => {
+    if (isOffice && subTab === 'vendors') {
+      setSubTab('pending')
+    }
+  }, [isOffice, subTab])
+
+  useEffect(() => {
+    if (isOffice && (mfgFilter === 'on_hold' || mfgFilter === 'cancelled')) {
+      setMfgFilter('all')
+    }
+  }, [isOffice, mfgFilter])
 
   useEffect(() => {
     setViewState('order_pipeline:subTab', subTab)
@@ -127,7 +141,7 @@ export function OrderPipelinePage({
   } | null>(null)
 
   const loadAll = useCallback(async () => {
-    if (!isAdminOrOwner) {
+    if (!canAccessOrderPipeline) {
       setLoading(false)
       return
     }
@@ -146,7 +160,7 @@ export function OrderPipelinePage({
     } finally {
       setLoading(false)
     }
-  }, [isAdminOrOwner, session.token, org.id, toast])
+  }, [canAccessOrderPipeline, session.token, org.id, toast])
 
   useEffect(() => {
     loadAll()
@@ -223,19 +237,23 @@ export function OrderPipelinePage({
         if (p.is_archived) return false
         const st = String(p.status || '').toLowerCase()
         if (mfgFilter === 'all') {
-          if (st !== 'manufacturing' && st !== 'ready' && st !== 'on_hold') return false
+          if (isOffice) {
+            if (st !== 'manufacturing' && st !== 'ready') return false
+          } else if (st !== 'manufacturing' && st !== 'ready' && st !== 'on_hold') {
+            return false
+          }
         } else if (st !== mfgFilter) {
           return false
         }
         if (!q) return true
         const od = p.summary?.order_details || {}
-        return `${od.order_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
+        return `${od.order_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
           .toLowerCase()
           .includes(q)
       })
       .map(getEnrichedOrder)
     return sortOrdersNewestFirst(rows, 'manufacturing')
-  }, [projects, search, mfgFilter, getEnrichedOrder])
+  }, [projects, search, mfgFilter, isOffice, getEnrichedOrder])
 
   const mfgStatusCounts = useMemo(() => {
     let mfg = 0
@@ -250,8 +268,8 @@ export function OrderPipelinePage({
       else if (st === 'on_hold') onHold++
       else if (st === 'cancelled') cancelled++
     }
-    return { mfg, ready, onHold, cancelled, activeTotal: mfg + ready + onHold }
-  }, [projects])
+    return { mfg, ready, onHold, cancelled, activeTotal: isOffice ? mfg + ready : mfg + ready + onHold }
+  }, [projects, isOffice])
 
   const allManufacturingCount = mfgStatusCounts.activeTotal
 
@@ -457,6 +475,33 @@ export function OrderPipelinePage({
   const handleSaveEditModal = async () => {
     const proj = projects.find((p) => p.id === editProjectId)
     if (!proj) return
+    const existingOd = normalizeOrderDetails(proj, wb)
+    const matchedFitter = fitters.find((f) => f.id === editDraft.fitter_id)
+    const matchedTrans = transporters.find((t) => t.id === editDraft.transporter_id)
+    const sanitizedDraft: OrderDetails = isOffice
+      ? {
+          ...existingOd,
+          ...(String(proj.status || '').toLowerCase() !== 'pending_order' &&
+          String(proj.status || '').toLowerCase() !== 'won' &&
+          String(proj.status || '').toLowerCase() !== 'approved'
+            ? { order_no: (editDraft.order_no || '').trim() }
+            : {}),
+          order_date: editDraft.order_date || existingOd.order_date,
+          pi_no: editDraft.pi_no || '',
+          po_no: editDraft.po_no || '',
+          color: editDraft.color || '',
+          assigned_to: editDraft.assigned_to || '',
+          bill_no: (editDraft.bill_no || '').trim(),
+          fitter_id: editDraft.fitter_id || '',
+          fitter_name: editDraft.fitter_id ? (matchedFitter?.name || editDraft.fitter_name || '') : '',
+          transporter_id: editDraft.transporter_id || '',
+          transporter_name: editDraft.transporter_id ? (matchedTrans?.name || editDraft.transporter_name || '') : '',
+        }
+      : {
+          ...editDraft,
+          fitter_name: editDraft.fitter_id ? (matchedFitter?.name || editDraft.fitter_name || '') : '',
+          transporter_name: editDraft.transporter_id ? (matchedTrans?.name || editDraft.transporter_name || '') : '',
+        }
     const nextReminder = editReminderCleared
       ? null
       : editReminderDate
@@ -465,8 +510,8 @@ export function OrderPipelinePage({
     await persistOrderProject(
       proj,
       proj.status,
-      editDraft,
-      `Updated order details (${editDraft.order_no || proj.name})`,
+      sanitizedDraft,
+      `Updated order details (${sanitizedDraft.order_no || proj.name})`,
       { reminder: nextReminder },
     )
     triggerSaveEditPulse()
@@ -501,7 +546,7 @@ export function OrderPipelinePage({
       fitter_name: matchedFitter?.name || od.fitter_name || '',
       transporter_id: dispatchTransporterId || '',
       transporter_name: matchedTrans?.name || od.transporter_name || '',
-      special_notes: dispatchNotes.trim(),
+      special_notes: isOffice ? (od.special_notes || '') : dispatchNotes.trim(),
       dispatched_at: new Date().toISOString(),
     }
     await persistOrderProject(
@@ -730,13 +775,13 @@ export function OrderPipelinePage({
     }
   }
 
-  if (!isAdminOrOwner) {
+  if (!canAccessOrderPipeline) {
     return (
       <div className="page-container" style={{ padding: '28px 20px', maxWidth: 680, margin: '0 auto' }}>
         <div className="card" style={{ padding: 28, textAlign: 'center', border: '1px solid #e2e8f0' }}>
-          <h2 style={{ margin: '0 0 6px', fontSize: 18 }}>Owner &amp; Admin Only</h2>
+          <h2 style={{ margin: '0 0 6px', fontSize: 18 }}>Authorized Access Only</h2>
           <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            Order Pipeline, Manufacturing checklists, Dispatches, and Fitter/Transporter records are restricted to Organisation Owners and Administrators.
+            Order Pipeline is restricted to Organisation Owners, Administrators, and Office staff.
           </p>
         </div>
       </div>
@@ -758,7 +803,12 @@ export function OrderPipelinePage({
   const paymentTargetProject = paymentModalProjectId ? projects.find((p) => p.id === paymentModalProjectId) : null
   const paymentTargetEnriched = paymentTargetProject ? getEnrichedOrder(paymentTargetProject) : null
 
-  const renderAmountCell = (row: ReturnType<typeof getEnrichedOrder>) => {
+  const editTargetProject = editProjectId ? projects.find((p) => p.id === editProjectId) || null : null
+  const editTargetStatus = String(editTargetProject?.status || '').toLowerCase()
+  const isEditTargetPending =
+    editTargetStatus === 'pending_order' || editTargetStatus === 'won' || editTargetStatus === 'approved'
+
+  const renderAmountCell = (row: ReturnType<typeof getEnrichedOrder>, showActual: boolean = !isOffice) => {
     const { project: p, financials } = row
     const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
     return (
@@ -778,14 +828,20 @@ export function OrderPipelinePage({
               color: isSettled ? '#15803d' : '#0f172a',
               cursor: 'pointer',
             }}
-            title={`Actual Total: ${inr(financials.totalAmount)} · Paid: ${inr(financials.paidAmount)} — Click to view payment history or minus amount`}
+            title={
+              isOffice
+                ? `Paid: ${inr(financials.paidAmount)} — Click to view payment history or minus amount`
+                : `Actual Total: ${inr(financials.totalAmount)} · Paid: ${inr(financials.paidAmount)} — Click to view payment history or minus amount`
+            }
           >
             Bal: {inr(financials.balanceAmount)}
           </button>
         </div>
-        <div className="font-mono" style={{ fontSize: 10.5, color: '#64748b', marginTop: 2 }}>
-          Actual: {inr(financials.totalAmount)}
-        </div>
+        {showActual && (
+          <div className="font-mono" style={{ fontSize: 10.5, color: '#64748b', marginTop: 2 }}>
+            Actual: {inr(financials.totalAmount)}
+          </div>
+        )}
       </div>
     )
   }
@@ -823,14 +879,16 @@ export function OrderPipelinePage({
               style={{ width: 220, fontSize: 12 }}
             />
           </label>
-          <button
-            type="button"
-            className="btn primary sm"
-            onClick={() => setShowMoveQuoteModal(true)}
-            style={{ fontSize: 12 }}
-          >
-            + Move Quote to Pending Order
-          </button>
+          {isAdminOrOwner && (
+            <button
+              type="button"
+              className="btn primary sm"
+              onClick={() => setShowMoveQuoteModal(true)}
+              style={{ fontSize: 12 }}
+            >
+              + Move Quote to Pending Order
+            </button>
+          )}
         </div>
       </div>
 
@@ -868,13 +926,17 @@ export function OrderPipelinePage({
           >
             <div>
               <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>{kpi.label}</div>
-              <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', fontFamily: 'monospace', marginTop: 2 }}>
-                {inr(kpi.val)}
-              </div>
-              {kpi.bal !== kpi.val && (
-                <div style={{ fontSize: 10.5, color: '#475569', fontFamily: 'monospace' }}>
-                  Bal: {inr(kpi.bal)}
-                </div>
+              {!isOffice && (
+                <>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', fontFamily: 'monospace', marginTop: 2 }}>
+                    {inr(kpi.val)}
+                  </div>
+                  {kpi.bal !== kpi.val && (
+                    <div style={{ fontSize: 10.5, color: '#475569', fontFamily: 'monospace' }}>
+                      Bal: {inr(kpi.bal)}
+                    </div>
+                  )}
+                </>
               )}
             </div>
             <span
@@ -910,7 +972,7 @@ export function OrderPipelinePage({
                 { id: 'pending', label: 'Pending Orders', count: pendingOrders.length },
                 { id: 'manufacturing', label: 'Manufacturing & Ready', count: allManufacturingCount },
                 { id: 'dispatched', label: 'Dispatched', count: dispatchedOrders.length },
-                { id: 'vendors', label: 'Fitters & Transporters', count: vendors.length },
+                ...(isAdminOrOwner ? [{ id: 'vendors', label: 'Fitters & Transporters', count: vendors.length }] : []),
               ] as Array<{ id: OrderSubTab; label: string; count: number }>
             ).map((t) => {
           const active = subTab === t.id
@@ -958,7 +1020,9 @@ export function OrderPipelinePage({
             <thead>
               <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>QTN &amp; Date</th>
-                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Spec</th>
+                {!isOffice && (
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Spec</th>
+                )}
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>PI / PO</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Color</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Assigned / Reminder</th>
@@ -969,16 +1033,18 @@ export function OrderPipelinePage({
             <tbody>
               {pendingOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={7}>
+                  <td colSpan={isOffice ? 6 : 7}>
                     <EmptyGuide
                       title={search ? 'No matching Pending Orders' : 'No pending orders right now'}
                       nextStep={
                         search
                           ? 'Clear your search query or check the Manufacturing & Ready tab.'
-                          : 'Switch any approved quotation to "Pending Order" in the Calculator, or click "+ Move Quote to Pending Order" above to enter PI/PO and client details.'
+                          : isOffice
+                            ? 'Pending orders appear here once an Owner or Administrator moves a quotation into Order Pipeline.'
+                            : 'Switch any approved quotation to "Pending Order" in the Calculator, or click "+ Move Quote to Pending Order" above to enter PI/PO and client details.'
                       }
-                      actionLabel={search ? 'Clear Search' : '+ Move Quote to Pending Order'}
-                      onAction={search ? () => setSearch('') : () => setShowMoveQuoteModal(true)}
+                      actionLabel={search ? 'Clear Search' : isOffice ? undefined : '+ Move Quote to Pending Order'}
+                      onAction={search ? () => setSearch('') : isOffice ? undefined : () => setShowMoveQuoteModal(true)}
                     />
                   </td>
                 </tr>
@@ -990,22 +1056,28 @@ export function OrderPipelinePage({
                   return (
                     <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                        <button
-                          type="button"
-                          className="proj-title-btn"
-                          onClick={() => onOpenProject(p.id)}
-                          style={{ fontWeight: 700, fontSize: 12.5, textAlign: 'left', color: '#0f172a', padding: 0 }}
-                        >
-                          {qtnNo}
-                        </button>
+                        {isOffice ? (
+                          <strong style={{ fontSize: 12.5, color: '#0f172a' }}>{qtnNo}</strong>
+                        ) : (
+                          <button
+                            type="button"
+                            className="proj-title-btn"
+                            onClick={() => onOpenProject(p.id)}
+                            style={{ fontWeight: 700, fontSize: 12.5, textAlign: 'left', color: '#0f172a', padding: 0 }}
+                          >
+                            {qtnNo}
+                          </button>
+                        )}
                         <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>{details.order_date || '—'}</div>
                       </td>
-                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                        <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
-                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
-                          Ht: {heightStr} · Body: <strong style={{ color: '#334155' }}>{bodyTotal || '—'}</strong>
-                        </div>
-                      </td>
+                      {!isOffice && (
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
+                          <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
+                          <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
+                            Ht: {heightStr} · Body: <strong style={{ color: '#334155' }}>{bodyTotal || '—'}</strong>
+                          </div>
+                        </td>
+                      )}
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
                         <div><span style={{ color: '#64748b' }}>PI:</span> {details.pi_no || '—'}</div>
                         <div><span style={{ color: '#64748b' }}>PO:</span> {details.po_no || '—'}</div>
@@ -1022,22 +1094,24 @@ export function OrderPipelinePage({
                         )}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                        {renderAmountCell(row)}
+                        {renderAmountCell(row, !isOffice)}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5 }}>
                           <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
                             Edit
                           </button>
-                          <button
-                            type="button"
-                            className="btn primary sm"
-                            style={{ padding: '4px 9px', fontSize: 11.5 }}
-                            disabled={savingId === p.id}
-                            onClick={() => setMfgStartPopupProject(p)}
-                          >
-                            Start Mfg →
-                          </button>
+                          {isAdminOrOwner && (
+                            <button
+                              type="button"
+                              className="btn primary sm"
+                              style={{ padding: '4px 9px', fontSize: 11.5 }}
+                              disabled={savingId === p.id}
+                              onClick={() => setMfgStartPopupProject(p)}
+                            >
+                              Start Mfg →
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1055,18 +1129,24 @@ export function OrderPipelinePage({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
             <div style={{ display: 'inline-flex', gap: 4, background: '#f8fafc', padding: 3, borderRadius: 7, border: '1px solid #e2e8f0' }}>
               {(
-                [
-                  { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
-                  { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
-                  { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
-                  { id: 'on_hold', label: `On Hold (${mfgStatusCounts.onHold})` },
-                  { id: 'cancelled', label: `Cancelled (${mfgStatusCounts.cancelled})` },
-                ] as const
+                isOffice
+                  ? [
+                      { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
+                      { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
+                      { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
+                    ]
+                  : [
+                      { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
+                      { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
+                      { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
+                      { id: 'on_hold', label: `On Hold (${mfgStatusCounts.onHold})` },
+                      { id: 'cancelled', label: `Cancelled (${mfgStatusCounts.cancelled})` },
+                    ]
               ).map((f) => (
                 <button
                   key={f.id}
                   type="button"
-                  onClick={() => setMfgFilter(f.id)}
+                  onClick={() => setMfgFilter(f.id as any)}
                   style={{
                     border: 'none',
                     borderRadius: 5,
@@ -1089,18 +1169,22 @@ export function OrderPipelinePage({
             <thead>
               <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Order &amp; QTN</th>
-                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Tasks / Status</th>
-                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Specs</th>
+                {!isOffice && (
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Tasks / Status</th>
+                )}
+                {!isOffice && (
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Specs</th>
+                )}
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>PI / PO / Bill</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Fitter &amp; Transport</th>
-                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Amount / Staff</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>{isOffice ? 'Amount Balance / Staff' : 'Amount / Staff'}</th>
                 <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {manufacturingOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={7}>
+                  <td colSpan={isOffice ? 5 : 7}>
                     <EmptyGuide
                       title={
                         mfgFilter === 'on_hold'
@@ -1113,8 +1197,10 @@ export function OrderPipelinePage({
                       }
                       nextStep={
                         mfgFilter === 'all'
-                          ? 'Open the Pending Orders tab and click "Start Mfg →" to assign an Order No and track TROLLEY FAB, TROLLEY FITTING, LASER, BENDING, SPOT, and PC.'
-                          : 'Switch filter back to "All Active" or move an order from Pending Orders.'
+                          ? isOffice
+                            ? 'Orders moved into Manufacturing by Admin appear here for PI/PO, Bill No, Fitter/Transporter, Balance & Dispatch updates.'
+                            : 'Open the Pending Orders tab and click "Start Mfg →" to assign an Order No and track TROLLEY FAB, TROLLEY FITTING, LASER, BENDING, SPOT, and PC.'
+                          : 'Switch filter back to "All Active" or check Pending Orders.'
                       }
                       actionLabel={mfgFilter === 'all' ? 'Go to Pending Orders' : 'Show All Active'}
                       onAction={mfgFilter === 'all' ? () => setSubTab('pending') : () => setMfgFilter('all')}
@@ -1146,77 +1232,85 @@ export function OrderPipelinePage({
                         <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a', fontSize: 12.5 }}>
                           {details.order_no || 'ORD-PENDING'}
                         </div>
-                        <button
-                          type="button"
-                          className="proj-title-btn"
-                          onClick={() => onOpenProject(p.id)}
-                          style={{ fontSize: 11, color: '#475569', padding: 0, textAlign: 'left' }}
-                        >
-                          {qtnNo}
-                        </button>
+                        {isOffice ? (
+                          <div style={{ fontSize: 11, color: '#475569' }}>{qtnNo}</div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="proj-title-btn"
+                            onClick={() => onOpenProject(p.id)}
+                            style={{ fontSize: 11, color: '#475569', padding: 0, textAlign: 'left' }}
+                          >
+                            {qtnNo}
+                          </button>
+                        )}
                       </td>
-                      <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
-                        <button
-                          type="button"
-                          onClick={() => setTaskModalProjectId(p.id)}
-                          title="Click to update Floor Production Stages"
-                          style={{
-                            cursor: 'pointer',
-                            border: `1px solid ${isReady ? '#86efac' : progress.completed > 0 ? '#93c5fd' : '#cbd5e1'}`,
-                            background: isReady ? '#f0fdf4' : progress.completed > 0 ? '#eff6ff' : '#f8fafc',
-                            color: isReady ? '#166534' : progress.completed > 0 ? '#1e40af' : '#334155',
-                            borderRadius: 6,
-                            padding: '4px 8px',
-                            fontSize: 11,
-                            fontWeight: 700,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 3,
-                            minWidth: 118,
-                            textAlign: 'left',
-                          }}
-                        >
-                          <span>{statusLabel}</span>
-                          <span style={{ display: 'block', width: '100%', height: 3, borderRadius: 99, background: '#e2e8f0', overflow: 'hidden' }}>
-                            <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: isReady ? '#16a34a' : '#2563eb' }} />
-                          </span>
-                        </button>
-                        {isOnHold && (
-                          <div style={{ marginTop: 4 }}>
-                            <span className="status-pill status-on_hold" style={{ fontSize: 10, padding: '1px 6px' }}>
-                              ⏸ On Hold
+                      {!isOffice && (
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => setTaskModalProjectId(p.id)}
+                            title="Click to update Floor Production Stages"
+                            style={{
+                              cursor: 'pointer',
+                              border: `1px solid ${isReady ? '#86efac' : progress.completed > 0 ? '#93c5fd' : '#cbd5e1'}`,
+                              background: isReady ? '#f0fdf4' : progress.completed > 0 ? '#eff6ff' : '#f8fafc',
+                              color: isReady ? '#166534' : progress.completed > 0 ? '#1e40af' : '#334155',
+                              borderRadius: 6,
+                              padding: '4px 8px',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 3,
+                              minWidth: 118,
+                              textAlign: 'left',
+                            }}
+                          >
+                            <span>{statusLabel}</span>
+                            <span style={{ display: 'block', width: '100%', height: 3, borderRadius: 99, background: '#e2e8f0', overflow: 'hidden' }}>
+                              <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: isReady ? '#16a34a' : '#2563eb' }} />
                             </span>
-                            {details.hold_reason && (
-                              <div className="tiny muted" style={{ maxWidth: 140, whiteSpace: 'normal', marginTop: 2 }}>
-                                {details.hold_reason}
-                              </div>
-                            )}
+                          </button>
+                          {isOnHold && (
+                            <div style={{ marginTop: 4 }}>
+                              <span className="status-pill status-on_hold" style={{ fontSize: 10, padding: '1px 6px' }}>
+                                ⏸ On Hold
+                              </span>
+                              {details.hold_reason && (
+                                <div className="tiny muted" style={{ maxWidth: 140, whiteSpace: 'normal', marginTop: 2 }}>
+                                  {details.hold_reason}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {isCancelled && (
+                            <div style={{ marginTop: 4 }}>
+                              <span className="status-pill status-cancelled" style={{ fontSize: 10, padding: '1px 6px' }}>
+                                ✕ Cancelled
+                              </span>
+                              {details.cancel_reason && (
+                                <div className="tiny muted" style={{ maxWidth: 140, whiteSpace: 'normal', marginTop: 2 }}>
+                                  {details.cancel_reason}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      )}
+                      {!isOffice && (
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
+                          <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
+                          <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
+                            Ht: {heightStr} · Body: {bodyTotal || '—'} {details.color ? `· ${details.color}` : ''}
                           </div>
-                        )}
-                        {isCancelled && (
-                          <div style={{ marginTop: 4 }}>
-                            <span className="status-pill status-cancelled" style={{ fontSize: 10, padding: '1px 6px' }}>
-                              ✕ Cancelled
-                            </span>
-                            {details.cancel_reason && (
-                              <div className="tiny muted" style={{ maxWidth: 140, whiteSpace: 'normal', marginTop: 2 }}>
-                                {details.cancel_reason}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
-                        <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
-                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
-                          Ht: {heightStr} · Body: {bodyTotal || '—'} {details.color ? `· ${details.color}` : ''}
-                        </div>
-                        {details.special_notes && (
-                          <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
-                            Note: {details.special_notes}
-                          </div>
-                        )}
-                      </td>
+                          {details.special_notes && (
+                            <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+                              Note: {details.special_notes}
+                            </div>
+                          )}
+                        </td>
+                      )}
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
                         <div><span style={{ color: '#64748b' }}>PI:</span> {details.pi_no || '—'}</div>
                         <div><span style={{ color: '#64748b' }}>PO:</span> {details.po_no || '—'}</div>
@@ -1273,7 +1367,7 @@ export function OrderPipelinePage({
                         </div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right' }}>
-                        {renderAmountCell(row)}
+                        {renderAmountCell(row, !isOffice)}
                         <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{details.assigned_to || '—'}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -1293,30 +1387,34 @@ export function OrderPipelinePage({
                               >
                                 Dispatch →
                               </button>
-                              <span className="action-sep" aria-hidden />
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                style={{ padding: '4px 8px', fontSize: 11.5, color: '#9a3412', borderColor: '#fdba74' }}
-                                disabled={savingId === p.id}
-                                title={savingId === p.id ? 'Saving changes…' : 'Pause production and move order On Hold'}
-                                onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
-                              >
-                                Hold
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                style={{ padding: '4px 8px', fontSize: 11.5, color: '#b91c1c', borderColor: '#fca5a5' }}
-                                disabled={savingId === p.id}
-                                title={savingId === p.id ? 'Saving changes…' : 'Cancel this manufacturing order'}
-                                onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
-                              >
-                                Cancel
-                              </button>
+                              {isAdminOrOwner && (
+                                <>
+                                  <span className="action-sep" aria-hidden />
+                                  <button
+                                    type="button"
+                                    className="btn ghost sm"
+                                    style={{ padding: '4px 8px', fontSize: 11.5, color: '#9a3412', borderColor: '#fdba74' }}
+                                    disabled={savingId === p.id}
+                                    title={savingId === p.id ? 'Saving changes…' : 'Pause production and move order On Hold'}
+                                    onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
+                                  >
+                                    Hold
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn ghost sm"
+                                    style={{ padding: '4px 8px', fontSize: 11.5, color: '#b91c1c', borderColor: '#fca5a5' }}
+                                    disabled={savingId === p.id}
+                                    title={savingId === p.id ? 'Saving changes…' : 'Cancel this manufacturing order'}
+                                    onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              )}
                             </>
                           )}
-                          {isOnHold && (
+                          {isAdminOrOwner && isOnHold && (
                             <>
                               <button
                                 type="button"
@@ -1341,7 +1439,7 @@ export function OrderPipelinePage({
                               </button>
                             </>
                           )}
-                          {isCancelled && (
+                          {isAdminOrOwner && isCancelled && (
                             <button
                               type="button"
                               className="btn ghost sm"
@@ -1407,14 +1505,18 @@ export function OrderPipelinePage({
                         </div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
-                        <button
-                          type="button"
-                          className="proj-title-btn"
-                          onClick={() => onOpenProject(p.id)}
-                          style={{ fontWeight: 700, padding: 0, textAlign: 'left', color: '#0f172a' }}
-                        >
-                          {qtnNo}
-                        </button>
+                        {isOffice ? (
+                          <strong style={{ color: '#0f172a' }}>{qtnNo}</strong>
+                        ) : (
+                          <button
+                            type="button"
+                            className="proj-title-btn"
+                            onClick={() => onOpenProject(p.id)}
+                            style={{ fontWeight: 700, padding: 0, textAlign: 'left', color: '#0f172a' }}
+                          >
+                            {qtnNo}
+                          </button>
+                        )}
                         <div style={{ color: '#64748b' }}>
                           PI: {details.pi_no || '—'} · PO: {details.po_no || '—'}
                         </div>
@@ -1437,7 +1539,7 @@ export function OrderPipelinePage({
                         <div style={{ color: '#64748b' }}>{details.dispatched_at ? timeAgo(details.dispatched_at) : '—'}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
-                        {renderAmountCell(row)}
+                        {renderAmountCell(row, true)}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right' }}>
                         <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
@@ -1454,7 +1556,7 @@ export function OrderPipelinePage({
       )}
 
       {/* 4. FITTERS & TRANSPORTERS MASTER */}
-      {subTab === 'vendors' && (
+      {isAdminOrOwner && subTab === 'vendors' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
           <div className="card" style={{ padding: 14, border: '1px solid #e2e8f0' }}>
             <h3 style={{ margin: '0 0 10px', fontSize: 14 }}>Add Fitter or Transporter</h3>
@@ -1624,6 +1726,32 @@ export function OrderPipelinePage({
               <button type="button" className="btn ghost sm" onClick={() => setEditProjectId(null)}>✕</button>
             </div>
             <div className="dialog-body" style={{ padding: '12px 18px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              {(!isOffice || !isEditTargetPending) && (
+                <label className="tiny font-bold">
+                  Order No
+                  <input
+                    type="text"
+                    className="input sm font-mono"
+                    value={editDraft.order_no || ''}
+                    onChange={(e) => setEditDraft((d) => ({ ...d, order_no: e.target.value }))}
+                    placeholder="e.g. ORD-0001"
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+              )}
+              {!isEditTargetPending && (
+                <label className="tiny font-bold">
+                  Bill No
+                  <input
+                    type="text"
+                    className="input sm font-mono"
+                    value={editDraft.bill_no || ''}
+                    onChange={(e) => setEditDraft((d) => ({ ...d, bill_no: e.target.value }))}
+                    placeholder="Invoice / Bill No"
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+              )}
               <label className="tiny font-bold">
                 Order Date
                 <input
@@ -1668,6 +1796,38 @@ export function OrderPipelinePage({
                   style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
+              {!isEditTargetPending && (
+                <>
+                  <label className="tiny font-bold">
+                    Installation Fitter
+                    <select
+                      className="select-input compact"
+                      value={editDraft.fitter_id || ''}
+                      onChange={(e) => setEditDraft((d) => ({ ...d, fitter_id: e.target.value }))}
+                      style={{ width: '100%', marginTop: 3 }}
+                    >
+                      <option value="">Select Fitter...</option>
+                      {fitters.map((f) => (
+                        <option key={f.id} value={f.id}>{f.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="tiny font-bold">
+                    Transportation
+                    <select
+                      className="select-input compact"
+                      value={editDraft.transporter_id || ''}
+                      onChange={(e) => setEditDraft((d) => ({ ...d, transporter_id: e.target.value }))}
+                      style={{ width: '100%', marginTop: 3 }}
+                    >
+                      <option value="">Select Transporter...</option>
+                      {transporters.map((t) => (
+                        <option key={t.id} value={t.id}>{t.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
               <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
                 Color
                 <input
@@ -1682,26 +1842,30 @@ export function OrderPipelinePage({
                   {COLOR_PRESETS.map((c) => <option key={c} value={c} />)}
                 </datalist>
               </label>
-              <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
-                Height Summary
-                <input
-                  type="text"
-                  className="input sm"
-                  value={editDraft.height_display || ''}
-                  onChange={(e) => setEditDraft((d) => ({ ...d, height_display: e.target.value }))}
-                  style={{ width: '100%', marginTop: 3 }}
-                />
-              </label>
-              <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
-                Special Notes
-                <textarea
-                  rows={2}
-                  className="input sm"
-                  value={editDraft.special_notes || ''}
-                  onChange={(e) => setEditDraft((d) => ({ ...d, special_notes: e.target.value }))}
-                  style={{ width: '100%', marginTop: 3 }}
-                />
-              </label>
+              {!isOffice && (
+                <>
+                  <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
+                    Height Summary
+                    <input
+                      type="text"
+                      className="input sm"
+                      value={editDraft.height_display || ''}
+                      onChange={(e) => setEditDraft((d) => ({ ...d, height_display: e.target.value }))}
+                      style={{ width: '100%', marginTop: 3 }}
+                    />
+                  </label>
+                  <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
+                    Special Notes
+                    <textarea
+                      rows={2}
+                      className="input sm"
+                      value={editDraft.special_notes || ''}
+                      onChange={(e) => setEditDraft((d) => ({ ...d, special_notes: e.target.value }))}
+                      style={{ width: '100%', marginTop: 3 }}
+                    />
+                  </label>
+                </>
+              )}
               <label className="tiny font-bold">
                 Reminder Date
                 <input
@@ -1804,16 +1968,18 @@ export function OrderPipelinePage({
                   {transporters.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </div>
-              <label className="tiny font-bold">
-                Special Notes
-                <textarea
-                  rows={2}
-                  className="input sm"
-                  value={dispatchNotes}
-                  onChange={(e) => setDispatchNotes(e.target.value)}
-                  style={{ width: '100%', marginTop: 3 }}
-                />
-              </label>
+              {!isOffice && (
+                <label className="tiny font-bold">
+                  Special Notes
+                  <textarea
+                    rows={2}
+                    className="input sm"
+                    value={dispatchNotes}
+                    onChange={(e) => setDispatchNotes(e.target.value)}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+              )}
             </div>
             <div className="dialog-footer">
               <button type="button" className="btn ghost sm" onClick={() => setDispatchProjectId(null)}>Cancel</button>
