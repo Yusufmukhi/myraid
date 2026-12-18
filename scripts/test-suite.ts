@@ -7358,6 +7358,21 @@ async function runAllTests() {
       failures111.push('Calculator guard failed to catch server vs client ₹8,000 drift')
     }
 
+    // Single-system 2-set scenario (1 set = ₹95,673 incl GST, 2 sets = ₹1,91,346 incl GST, server computed_total = ₹1,62,158 before GST)
+    const okSingleMultiSet = verifyCalculatorIntegrity({
+      compiledSets: [{ id: '1', system_title: 'SYSTEM A', quantity: 2, rate: 81079, amount: 162158 }],
+      allSystemsTotals: { beforeGst: 162158, gst: 162158 * 0.18, sales: 191346 },
+      activeSummary: { subtotalWithProfit: 81079, discountAmount: 0, beforeGst: 81079 },
+      specialDiscount: false,
+      isAdminOrOwner: true,
+      serverQuote: { computed_total: 162158 },
+      isServerQuoteCurrent: true,
+      serverCalculating: false,
+    })
+    if (!okSingleMultiSet.valid) {
+      failures111.push(`Single-system 2-set server parity failed: ${okSingleMultiSet.summaryText}`)
+    }
+
     // 3. PDF Integrity Guard: valid pass + catch row/GST/multi-system breakdown errors
     const okPdf = verifyPdfDocumentIntegrity({
       effectiveQuotationMode: 'set_wise',
@@ -7443,6 +7458,9 @@ async function runAllTests() {
     }
     if (!calcSrc111.includes('calcIntegrity.valid') || !calcSrc111.includes('Calculation Consistency Alert')) {
       failures111.push('CalculatorPage missing calcIntegrity export block banner')
+    }
+    if (calcSrc111.includes('systems.length > 1 ? (result.computed_total ?? s) : s')) {
+      failures111.push('CalculatorPage still overwrites single-system computed_total with 1-set with-GST sales')
     }
     if (!edgeModelSrc.includes("k === 'Total cal!A7'") || !edgeModelSrc.includes("n('G12') * n('D12')")) {
       failures111.push('supabase/functions/calculate/model.ts missing SFFU/DFFU & A7..A19 parity fixes')

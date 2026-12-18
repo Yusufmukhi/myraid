@@ -1967,11 +1967,12 @@ export function CalculatorPage({
       const hasAllSysSummaries = Array.isArray(project.summary?.systems) &&
         project.summary.systems.length > 0 &&
         project.summary.systems.every((s: any) => s?.summary?.models)
+      const initBeforeGst = resolveQuotationAmounts(project).beforeGst
       return {
         active_system_idx: 0,
         summary: initSummary,
         ...(hasAllSysSummaries ? { systems: project.summary.systems } : {}),
-        computed_total: project.total,
+        computed_total: initBeforeGst,
         c2c_summary: project.summary?.c2cSummary,
         total_combined_bodies: project.summary?.total_combined_bodies,
       }
@@ -2254,12 +2255,21 @@ export function CalculatorPage({
                 sales: s,
               }
 
+          const fallbackBeforeGst = Array.isArray(result.systems) && result.systems.length > 0
+            ? result.systems.reduce((acc: number, sysItem: any) => {
+                const sq = Math.max(1, Number(sysItem?.quantity) || 1)
+                const amt = sysItem?.amount !== undefined
+                  ? Number(sysItem.amount)
+                  : Math.round(Number(sysItem?.rate ?? sysItem?.summary?.beforeGst ?? 0) * sq)
+                return acc + (Number.isFinite(amt) ? amt : 0)
+              }, 0)
+            : Math.round(bGst * Math.max(1, Number(systems[activeSystemIdx]?.quantity) || 1))
           setServerQuote({
             ...result,
             active_system_idx: activeSystemIdx,
             requestKey: reqKeyAtStart,
             summary: normalizedSummary,
-            computed_total: systems.length > 1 ? (result.computed_total ?? s) : s,
+            computed_total: result.computed_total !== undefined ? Number(result.computed_total) : fallbackBeforeGst,
           })
           setServerSynced(true)
         }
@@ -2792,13 +2802,16 @@ export function CalculatorPage({
       })
 
       if (freshServerResult) {
+        const saveGstFactor = (isAdminOrOwner && specialDiscount) ? 1 : 1.18
         setServerQuote({
           ...freshServerResult,
           active_system_idx: activeSystemIdx,
           requestKey: calcRequestKey,
           summary: serverSummary,
           systems: serverSystems,
-          computed_total: effectiveSystems.length > 1 ? (freshServerResult.computed_total ?? serverTotal) : serverSummary.sales,
+          computed_total: freshServerResult.computed_total !== undefined
+            ? Number(freshServerResult.computed_total)
+            : Math.round(serverTotal / saveGstFactor),
           total_combined_bodies: freshSaveTotalBodies,
         })
         setServerSynced(true)
