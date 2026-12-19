@@ -866,7 +866,11 @@ export const api = {
       name: string
       setsQty: number
       modelSummaryStr: string
+      hasBoxStiffener?: boolean
+      hasShelfStiffener?: boolean
+      hasDoorStiffener?: boolean
       sheet: any
+      hardwareSheet?: any
     }>
   }> => {
     if (!client) throw new Error('Supabase client is not configured.')

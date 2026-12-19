@@ -174,7 +174,7 @@ const DARK_BORDER = {
  * transport/accommodation onto `wb` so every cross-sheet formula evaluates for `setsQty` sets,
  * invokes `fn`, and guarantees restoring original overrides afterwards.
  */
-function withScaledWorkbookOverrides<T>(
+export function withScaledWorkbookOverrides<T>(
   wb: Workbook,
   setsQty: number,
   profitPct: number | undefined,
@@ -449,8 +449,9 @@ function buildStyledWorksheet(
         }
       }
 
-      // Hardware list & factory sheet customizations (today's date in H2, B6:D6 system summary)
+      // Hardware list & factory sheet customizations (H1 Order No, today's date in H2, B6:D6 system summary)
       if (isHardwareList || isHardwareFactory) {
+        if (r === 0 && c === 7 && options?.orderNo?.trim()) { rowArr.push(sanitizeExcelText(options.orderNo.trim())); continue } // H1 Order No
         if (r === 1 && c === 7) { rowArr.push(todayDateStr); continue } // H2
         if (r === 5) {
           if (c === 1) { rowArr.push(systemModelSummary); continue } // B6
@@ -458,6 +459,7 @@ function buildStyledWorksheet(
           if (c === 4) { rowArr.push(setsQty); continue } // E6
           if (c === 5) { rowArr.push(setsUnitLabel); continue } // F6
         }
+        if (isHardwareList && (r === 8 || r === 9) && c === 3) { rowArr.push(setsQty); continue } // D9 Lock Box, D10 Lock Patti
       }
 
       const evaluatedVal = wb.value(sheetName, r, c)
@@ -608,8 +610,21 @@ function buildStyledWorksheet(
         else if (c === 5) applyFormula(r, c, 'F6')
         continue
       }
+      if ((isHardwareList || isHardwareFactory) && r === 0 && c === 7 && options?.orderNo?.trim()) {
+        if (shearingRefPrefix && (!crossSheetConfig || crossSheetConfig.allowedTargetSheets.has(shearingSheetKey || ''))) {
+          applyFormula(r, c, `${shearingRefPrefix}!H1`)
+        }
+        continue
+      }
       if ((isHardwareList || isHardwareFactory) && r === 1 && c === 7) {
         if (shearingRefPrefix) applyFormula(r, c, `${shearingRefPrefix}!H2`)
+        continue
+      }
+      if (isHardwareList && (r === 8 || r === 9) && c === 3) {
+        if (r === 9) applyFormula(r, c, 'D9')
+        else if (shearingRefPrefix && (!crossSheetConfig || crossSheetConfig.allowedTargetSheets.has(shearingSheetKey || ''))) {
+          applyFormula(r, c, `${shearingRefPrefix}!H48`)
+        }
         continue
       }
       if ((isHardwareList || isHardwareFactory) && r === 5 && (c === 2 || c === 3)) continue
@@ -1765,6 +1780,120 @@ export function exportShearingSizeFromWorkbook(
             driveColor: metaOptions?.driveColor,
           },
           { sheetRenameMap: { [shSrcName]: tabName }, allowedTargetSheets: new Set<string>([shSrcName]) },
+        )
+        if (ws) XLSX.utils.book_append_sheet(book, ws, tabName)
+      })
+    })
+  } finally {
+    wb.setOverrides(origOv)
+    wb.setFormulaOverrides(origFo)
+  }
+
+  saveStyledWorkbook(book, filename)
+}
+
+/**
+ * Exports ONLY evaluated Hardware List worksheet(s) as Excel (.xlsx)
+ * (safe for Admin, Staff & Floor Operators: contains zero pricing, profit, or C2C formulas).
+ */
+export function exportHardwareListOnlyXLSX(
+  systemsPayload: Array<{
+    name: string
+    setsQty: number
+    modelSummaryStr: string
+    hardwareSheet?: SheetData
+  }>,
+  filename: string,
+  metaOptions?: {
+    orderNo?: string
+  },
+) {
+  const validEntries = systemsPayload.filter((e) => Boolean(e.hardwareSheet))
+  if (validEntries.length === 0) {
+    throw new Error('Hardware List worksheet data is unavailable.')
+  }
+  const book = XLSX.utils.book_new()
+  const usedTabs = new Set<string>()
+  const multi = validEntries.length > 1
+
+  validEntries.forEach((entry, idx) => {
+    const hwSheet = entry.hardwareSheet!
+    const hwName = hwSheet.name || 'Hardware List'
+    const sysLabel = (entry.name || `SYSTEM ${String.fromCharCode(65 + idx)}`).trim()
+    const tabName = multi
+      ? makeUniqueTabName(sysLabel, hwName, usedTabs)
+      : hwName.slice(0, 31)
+    usedTabs.add(tabName)
+
+    const tempWb = new Workbook({ sheets: [hwSheet] }, {})
+    const crossSheetConfig: CrossSheetSubsetConfig = {
+      sheetRenameMap: { [hwName]: tabName },
+      allowedTargetSheets: new Set<string>([hwName]),
+    }
+    const ws = buildStyledWorksheet(
+      tempWb,
+      hwName,
+      undefined,
+      {
+        setsQty: Math.max(1, Number(entry.setsQty) || 1),
+        modelSummaryStr: entry.modelSummaryStr,
+        isActual: false,
+        orderNo: metaOptions?.orderNo,
+      },
+      crossSheetConfig,
+    )
+    if (ws) XLSX.utils.book_append_sheet(book, ws, tabName)
+  })
+
+  saveStyledWorkbook(book, filename)
+}
+
+/**
+ * Fallback: exports ONLY Hardware List Excel (.xlsx) directly from a loaded full Workbook (Owner/Admin).
+ */
+export function exportHardwareListFromWorkbook(
+  wb: Workbook,
+  systemsData: Array<{ name?: string; quantity?: number; overrides?: Record<string, any>; formulaOverrides?: Record<string, string> }>,
+  filename: string,
+  metaOptions?: {
+    orderNo?: string
+  },
+) {
+  const wbKeys = Array.from(wb.sheets.keys())
+  const hwSrcName = wbKeys.find((k) => /^hardware\b/i.test(k) && /\blist$/i.test(k))
+  if (!hwSrcName) {
+    throw new Error('Hardware List worksheet is not loaded yet.')
+  }
+  const book = XLSX.utils.book_new()
+  const usedTabs = new Set<string>()
+  const list = systemsData.length > 0 ? systemsData : [{ name: 'SYSTEM A', quantity: 1, overrides: wb.getOverrides(), formulaOverrides: wb.getFormulaOverrides() }]
+  const multi = list.length > 1
+  const origOv = wb.getOverrides()
+  const origFo = wb.getFormulaOverrides()
+
+  try {
+    list.forEach((sys, idx) => {
+      const sysLabel = (sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`).trim()
+      const setsQty = Math.max(1, Number(sys.quantity) || 1)
+      const tabName = multi
+        ? makeUniqueTabName(sysLabel, hwSrcName, usedTabs)
+        : hwSrcName.slice(0, 31)
+      usedTabs.add(tabName)
+
+      wb.setOverrides(sys.overrides || origOv)
+      if (sys.formulaOverrides) wb.setFormulaOverrides(sys.formulaOverrides)
+
+      withScaledWorkbookOverrides(wb, setsQty, undefined, 0, 0, () => {
+        const ws = buildStyledWorksheet(
+          wb,
+          hwSrcName,
+          undefined,
+          {
+            setsQty,
+            isActual: false,
+            orderNo: metaOptions?.orderNo,
+          },
+          { sheetRenameMap: { [hwSrcName]: tabName }, allowedTargetSheets: new Set<string>([hwSrcName]) },
         )
         if (ws) XLSX.utils.book_append_sheet(book, ws, tabName)
       })

@@ -540,7 +540,10 @@ export function OrderPipelinePage({
   const handleDownloadShearingSize = async (proj: Project) => {
     setDownloadingShearingId(proj.id)
     try {
-      const { exportShearingSizeOnlyXLSX, exportShearingSizeFromWorkbook } = await import('../../lib/excelExport')
+      const [{ exportShearingSizePDF, exportShearingSizePDFFromWorkbook }, { exportHardwareListOnlyXLSX, exportHardwareListFromWorkbook }] = await Promise.all([
+        import('../../lib/shearingPdfExport'),
+        import('../../lib/excelExport'),
+      ])
       const od = normalizeOrderDetails(proj, wb)
       const colorParts = resolveOrderColorParts(od)
       const exportOpts = {
@@ -550,30 +553,43 @@ export function OrderPipelinePage({
         driveColor: colorParts.driveColor,
       }
       const orderTag = (od.order_no || resolveQtnNo(proj) || 'Order').replace(/[^a-zA-Z0-9_-]+/g, '_')
-      const fname = `${orderTag}_SHEARING_SIZE.xlsx`
+      const pdfName = `${orderTag}_SHEARING_SIZE.pdf`
+      const hwName = `${orderTag}_HARDWARE_LIST.xlsx`
       try {
         const res = await api.getShearingSheet(session.token, org.id, proj.id)
-        exportShearingSizeOnlyXLSX(res.systems, fname, {
+        const resolvedMeta = {
           orderNo: res.order_no || exportOpts.orderNo,
           bodyColor: res.body_color || exportOpts.bodyColor,
           trolleyColor: res.trolley_color || exportOpts.trolleyColor,
           driveColor: res.drive_color || exportOpts.driveColor,
-        })
-        toast(`Downloaded Shearing Size (${od.order_no || proj.name})`)
+        }
+        exportShearingSizePDF(res.systems, pdfName, resolvedMeta)
+        await new Promise((r) => setTimeout(r, 180))
+        if (res.systems.some((s) => Boolean(s.hardwareSheet))) {
+          exportHardwareListOnlyXLSX(res.systems, hwName, { orderNo: resolvedMeta.orderNo })
+        } else if (isAdminOrOwner && wb && wb.sheets.size > 1) {
+          const fallbackSys = Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
+            ? proj.summary.systems
+            : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
+          exportHardwareListFromWorkbook(wb, fallbackSys, hwName, { orderNo: resolvedMeta.orderNo })
+        }
+        toast(`Downloaded Shearing Size PDF & Hardware List Excel (${od.order_no || proj.name})`)
         return
       } catch (edgeErr: any) {
         if (isAdminOrOwner && wb && wb.sheets.size > 1) {
           const fallbackSystems = Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
             ? proj.summary.systems
             : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
-          exportShearingSizeFromWorkbook(wb, fallbackSystems, fname, exportOpts)
-          toast(`Downloaded Shearing Size (${od.order_no || proj.name})`)
+          exportShearingSizePDFFromWorkbook(wb, fallbackSystems, pdfName, exportOpts)
+          await new Promise((r) => setTimeout(r, 180))
+          exportHardwareListFromWorkbook(wb, fallbackSystems, hwName, { orderNo: exportOpts.orderNo })
+          toast(`Downloaded Shearing Size PDF & Hardware List Excel (${od.order_no || proj.name})`)
           return
         }
         throw edgeErr
       }
     } catch (e: any) {
-      toast(e?.message || 'Could not download Shearing Size sheet', 'err')
+      toast(e?.message || 'Could not download Shearing Size PDF & Hardware List Excel', 'err')
     } finally {
       setDownloadingShearingId(null)
     }
@@ -1611,7 +1627,7 @@ export function OrderPipelinePage({
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Body</th>
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Colour</th>
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Tasks</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Shearing Size</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Shearing PDF / HW</th>
                   <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Hold</th>
                 </tr>
               ) : (
@@ -1790,9 +1806,10 @@ export function OrderPipelinePage({
                             className="btn ghost sm"
                             style={{ padding: '5px 10px', fontSize: 11.5 }}
                             disabled={downloadingShearingId === p.id}
+                            title="Download Shearing Size PDF & Hardware List Excel"
                             onClick={() => handleDownloadShearingSize(p)}
                           >
-                            {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing Size'}
+                            {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
                           </button>
                         </td>
                         <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -2036,16 +2053,16 @@ export function OrderPipelinePage({
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                          {isAdminOrOwner && (
+                          {(isAdminOrOwner || isStaffMember) && (
                             <button
                               type="button"
                               className="btn ghost sm"
                               style={{ padding: '4px 8px', fontSize: 11.5 }}
                               disabled={downloadingShearingId === p.id}
-                              title="Download Shearing Size Excel"
+                              title="Download Shearing Size PDF & Hardware List Excel"
                               onClick={() => handleDownloadShearingSize(p)}
                             >
-                              {downloadingShearingId === p.id ? '…' : '⬇ Shearing'}
+                              {downloadingShearingId === p.id ? '…' : '⬇ Shearing + HW'}
                             </button>
                           )}
                           <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
@@ -2269,9 +2286,10 @@ export function OrderPipelinePage({
                                   type="button"
                                   className="btn ghost sm"
                                   disabled={downloadingShearingId === p.id}
+                                  title="Download Shearing Size PDF & Hardware List Excel"
                                   onClick={() => handleDownloadShearingSize(p)}
                                 >
-                                  {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing Size'}
+                                  {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
                                 </button>
                                 {!isOnHold && (
                                   <button
@@ -2368,9 +2386,9 @@ export function OrderPipelinePage({
                               ⤒ Top
                             </button>
                           )}
-                          {isAdminOrOwner && (
-                            <button type="button" className="btn ghost sm" disabled={downloadingShearingId === p.id} onClick={() => handleDownloadShearingSize(p)}>
-                              {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing'}
+                          {(isAdminOrOwner || isStaffMember) && (
+                            <button type="button" className="btn ghost sm" disabled={downloadingShearingId === p.id} title="Download Shearing Size PDF & Hardware List Excel" onClick={() => handleDownloadShearingSize(p)}>
+                              {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
                             </button>
                           )}
                           <button type="button" className="btn ghost sm" onClick={() => openEditModal(p)}>Edit</button>

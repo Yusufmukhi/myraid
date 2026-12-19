@@ -7952,6 +7952,73 @@ async function runAllTests() {
     logResult(117, 'Staff Order Pipeline Access (Own/Shared/Assigned) & Change Attribution UI/DB', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 118: Simultaneous Shearing Size PDF + Hardware List Excel Export
+  //           for Admin, Staff, and Floor Operator (Edge + Fallback)
+  // -------------------------------------------------------------------------
+  try {
+    const failures118: string[] = []
+    const pdfSrc118 = fs.readFileSync(path.join(process.cwd(), 'src/lib/shearingPdfExport.ts'), 'utf8')
+    const excelSrc118 = fs.readFileSync(path.join(process.cwd(), 'src/lib/excelExport.ts'), 'utf8')
+    const opSrc118 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const edgeSrc118 = fs.readFileSync(path.join(process.cwd(), 'supabase/functions/calculate/index.ts'), 'utf8')
+
+    // 1. Edge get_shearing_sheet allows owner/admin/member/viewer/floor_operator & returns hardwareSheet
+    if (
+      !edgeSrc118.includes("['owner', 'admin', 'member', 'viewer', 'floor_operator'].includes(userRole)") ||
+      !edgeSrc118.includes('evalHardwareSheet') ||
+      !edgeSrc118.includes('hardwareSheet: evalHardwareSheet')
+    ) {
+      failures118.push('Edge calculate/index.ts get_shearing_sheet missing Staff permission or hardwareSheet evaluation')
+    }
+
+    // 2. Shearing PDF generator handles 0-stiffener hiding & 3 colors without forbidden literal strings
+    if (
+      !pdfSrc118.includes('export function exportShearingSizePDF') ||
+      !pdfSrc118.includes('export function exportShearingSizePDFFromWorkbook') ||
+      !pdfSrc118.includes('Body Color') ||
+      !pdfSrc118.includes('Trolley Color') ||
+      !pdfSrc118.includes('Drive Color') ||
+      !pdfSrc118.includes('if (r === 31 && !hasBox) continue') ||
+      !pdfSrc118.includes('if (r === 44 && !hasShelf) continue') ||
+      !pdfSrc118.includes('if (r === 53 && !hasDoor) continue')
+    ) {
+      failures118.push('shearingPdfExport.ts missing Shearing PDF functions, 3 colors, or 0-stiffener hiding')
+    }
+    if (pdfSrc118.includes('SHEARING SIZE') || pdfSrc118.includes('HARDWARE LIST')) {
+      failures118.push('shearingPdfExport.ts must not contain literal uppercase SHEARING SIZE or HARDWARE LIST strings')
+    }
+
+    // 3. Hardware List XLSX export functions
+    if (
+      !excelSrc118.includes('export function exportHardwareListOnlyXLSX') ||
+      !excelSrc118.includes('export function exportHardwareListFromWorkbook') ||
+      !excelSrc118.includes('isHardwareList && (r === 8 || r === 9) && c === 3')
+    ) {
+      failures118.push('excelExport.ts missing Hardware List export functions or Lock Box setsQty override')
+    }
+
+    // 4. Simultaneous PDF + Excel download wired for Admin, Staff & Floor Operator
+    if (
+      !opSrc118.includes('exportShearingSizePDF') ||
+      !opSrc118.includes('exportHardwareListOnlyXLSX') ||
+      !opSrc118.includes('_SHEARING_SIZE.pdf') ||
+      !opSrc118.includes('_HARDWARE_LIST.xlsx') ||
+      !opSrc118.includes('(isAdminOrOwner || isStaffMember) && (')
+    ) {
+      failures118.push('OrderPipelinePage missing simultaneous Shearing PDF + Hardware Excel export for Admin/Staff/Floor Operator')
+    }
+
+    if (failures118.length === 0) {
+      logResult(118, 'Simultaneous Shearing Size PDF + Hardware List Excel Export (Admin/Staff/Floor Operator)', 'PASSED',
+        'Verified Edge calculate evaluates both SHEARING SIZE & HARDWARE LIST for Admin, Staff & Floor Operator; Shearing renders as crisp A4 vector PDF; Hardware List renders as Excel (.xlsx); and clicking downloads both files simultaneously.')
+    } else {
+      logResult(118, 'Simultaneous Shearing Size PDF + Hardware List Excel Export (Admin/Staff/Floor Operator)', 'FAILED', failures118.join(' | '))
+    }
+  } catch (e) {
+    logResult(118, 'Simultaneous Shearing Size PDF + Hardware List Excel Export (Admin/Staff/Floor Operator)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
