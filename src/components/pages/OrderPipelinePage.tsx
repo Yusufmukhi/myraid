@@ -1157,11 +1157,11 @@ export function OrderPipelinePage({
               <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>{kpi.label}</div>
               {isAdminOrOwner && (
                 <>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', fontFamily: 'monospace', marginTop: 2 }}>
-                    {inr(kpi.val)}
-                  </div>
-                  <div style={{ fontSize: 10.5, color: kpi.bal > 0 ? '#b45309' : '#15803d', fontFamily: 'monospace', fontWeight: 700, marginTop: 1 }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: kpi.bal > 0 ? '#b45309' : '#15803d', fontFamily: 'monospace', marginTop: 2 }}>
                     Left: {inr(kpi.bal)}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: '#475569', fontFamily: 'monospace', fontWeight: 600, marginTop: 1 }}>
+                    Total: {inr(kpi.val)}
                   </div>
                 </>
               )}

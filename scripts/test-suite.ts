@@ -7848,6 +7848,13 @@ async function runAllTests() {
       failures116.push('Payment & Notes History list does not render newest/last entry first')
     }
 
+    // 5. Admin KPI cards put Left amount on top followed by Total amount
+    const kpiLeftIdx = opSrc116.indexOf('Left: {inr(kpi.bal)}')
+    const kpiTotalIdx = opSrc116.indexOf('Total: {inr(kpi.val)}')
+    if (kpiLeftIdx < 0 || kpiTotalIdx < 0 || kpiLeftIdx >= kpiTotalIdx) {
+      failures116.push('Admin KPI cards do not render Left amount above Total amount')
+    }
+
     if (failures116.length === 0) {
       logResult(116, 'Shared Staff Names Site-Wide, Office Hold/Cancelled Visibility & Newest-First Payment History', 'PASSED',
         'Verified UUID-to-username Shared Staff labels across Order Pipeline, Modals, Projects, Clients & Dashboard + Office sanitizer; verified Office On Hold & Cancelled tabs/badges; and newest-first Payment & Balance history.')
