@@ -28,6 +28,7 @@ interface Props {
   project: Project | null
   org: Org
   token: string
+  actorUsername?: string
   wb?: Workbook | null
   members: Member[]
   vendors: OrderVendor[]
@@ -42,6 +43,7 @@ export function ManufacturingStartModal({
   project,
   org,
   token,
+  actorUsername,
   wb,
   members,
   vendors,
@@ -151,7 +153,7 @@ export function ManufacturingStartModal({
       }
       const addPayAmt = Math.max(0, Math.round(Number(extraPaymentInput) || 0))
       if (addPayAmt > 0) {
-        finalDetails = addOrderPayment(finalDetails, addPayAmt, extraPaymentNote || 'Payment received')
+        finalDetails = addOrderPayment(finalDetails, addPayAmt, extraPaymentNote || 'Payment received', actorUsername || undefined)
       }
       await onConfirm(finalDetails)
     } finally {

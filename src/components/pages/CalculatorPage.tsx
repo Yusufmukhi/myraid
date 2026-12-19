@@ -8698,6 +8698,7 @@ export function CalculatorPage({
         }
         org={org}
         token={session.token}
+        actorUsername={session.username}
         wb={wb}
         saving={saving}
         onCancel={() => setShowPendingOrderModal(false)}

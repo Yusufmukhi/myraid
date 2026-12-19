@@ -2562,6 +2562,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
         project={pendingOrderTarget}
         org={org}
         token={session.token}
+        actorUsername={session.username}
         saving={savingPendingOrder}
         onCancel={() => setPendingOrderTarget(null)}
         onConfirm={handleConfirmPendingOrderModal}

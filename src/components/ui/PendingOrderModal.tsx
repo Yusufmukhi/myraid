@@ -8,6 +8,7 @@ import {
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
+  recordOrderChange,
 } from '../../lib/orderWorkflow'
 import { getEffectiveProjectSharedWith, getSavedClients, resolveSharedStaffNames } from '../../lib/clientDirectory'
 import { Spinner } from '../ui'
@@ -26,6 +27,7 @@ interface Props {
   project: Partial<Project> | null
   org: Org
   token: string
+  actorUsername?: string
   wb?: Workbook | null
   saving?: boolean
   onCancel: () => void
@@ -37,6 +39,7 @@ export function PendingOrderModal({
   project,
   org,
   token,
+  actorUsername,
   wb,
   saving = false,
   onCancel,
@@ -124,9 +127,12 @@ export function PendingOrderModal({
         without_bill: isNoGst,
       }
       if (typedAdvance > 0 && (!updatedDraft.payments || updatedDraft.payments.length === 0)) {
-        updatedDraft = addOrderPayment(updatedDraft, typedAdvance, 'Advance received', undefined, updatedDraft.order_date)
+        updatedDraft = addOrderPayment(updatedDraft, typedAdvance, 'Advance received', actorUsername || undefined, updatedDraft.order_date)
       } else if (advanceInput !== '' && (!updatedDraft.payments || updatedDraft.payments.length === 0)) {
         updatedDraft.paid_amount = typedAdvance
+      }
+      if (actorUsername) {
+        updatedDraft = recordOrderChange(updatedDraft, actorUsername, 'Moved quotation to Pending Order')
       }
       const nextRem = remDate
         ? { date: new Date(remDate).toISOString(), note: remNote.trim() || 'Follow up on Pending Order', dismissed: false }

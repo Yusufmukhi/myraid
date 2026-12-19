@@ -38,6 +38,12 @@ export interface OrderPaymentEntry {
   recorded_by?: string | null
 }
 
+export interface OrderChangeLogEntry {
+  by: string
+  at: string
+  note: string
+}
+
 export interface OrderDetails {
   order_no?: string
   order_date?: string
@@ -70,6 +76,10 @@ export interface OrderDetails {
   cancel_reason?: string
   previous_mfg_status?: 'manufacturing' | 'ready' | 'pending_order'
   sort_order?: number
+  last_updated_by?: string
+  last_updated_at?: string
+  last_change_note?: string
+  change_history?: OrderChangeLogEntry[]
 }
 
 export const DEFAULT_FLOOR_TASKS: Array<{ id: string; title: string }> = [
@@ -398,7 +408,71 @@ export function normalizeOrderDetails(
     cancel_reason: existing.cancel_reason || '',
     previous_mfg_status: existing.previous_mfg_status,
     sort_order: typeof existing.sort_order === 'number' && Number.isFinite(existing.sort_order) ? existing.sort_order : undefined,
+    last_updated_by: existing.last_updated_by || proj?.updated_by || '',
+    last_updated_at: existing.last_updated_at || proj?.updated_at || '',
+    last_change_note: existing.last_change_note || '',
+    change_history: Array.isArray(existing.change_history) ? existing.change_history : [],
   }
+}
+
+export function recordOrderChange(
+  details: OrderDetails,
+  actor?: string | null,
+  note?: string | null,
+): OrderDetails {
+  const cleanActor = String(actor || '').trim()
+  const cleanNote = String(note || '').trim()
+  if (!cleanActor) return details
+  const nowIso = new Date().toISOString()
+  const entry: OrderChangeLogEntry = {
+    by: cleanActor,
+    at: nowIso,
+    note: cleanNote || 'Updated order',
+  }
+  const prevHistory = Array.isArray(details.change_history) ? details.change_history : []
+  return {
+    ...details,
+    last_updated_by: cleanActor,
+    last_updated_at: nowIso,
+    last_change_note: cleanNote || 'Updated order',
+    change_history: [entry, ...prevHistory].slice(0, 30),
+  }
+}
+
+export function canStaffSeeOrder(
+  proj: Partial<Project> | null | undefined,
+  savedClients?: Array<{ id?: string; name?: string; shared_with?: string[] }> | null,
+  username?: string | null,
+  userId?: string | null,
+): boolean {
+  if (!proj) return false
+  const uLow = (username || '').trim().toLowerCase()
+  const idLow = (userId || '').trim().toLowerCase()
+  const creatorLow = String(proj.created_by || '').trim().toLowerCase()
+  if (uLow && creatorLow === uLow) return true
+  if (idLow && creatorLow === idLow) return true
+
+  const assignedLow = String(proj.summary?.order_details?.assigned_to || '').trim().toLowerCase()
+  if (uLow && assignedLow === uLow) return true
+
+  const matchesList = (arr: any): boolean => {
+    if (!Array.isArray(arr)) return false
+    return arr.some((item) => {
+      const s = String(item || '').trim().toLowerCase()
+      return s === 'all' || s === '*' || (uLow && s === uLow) || (idLow && s === idLow)
+    })
+  }
+  if (matchesList(proj.summary?.shared_with) || matchesList((proj as any).shared_with)) return true
+
+  if (Array.isArray(savedClients) && savedClients.length > 0) {
+    const cid = String(proj.summary?.client_id || proj.summary?.client_info?.client_id || '').trim()
+    const bName = String(proj.summary?.client_info?.buyer_name || '').trim().toLowerCase()
+    const linked =
+      (cid ? savedClients.find((c) => c.id === cid) : undefined) ||
+      (bName ? savedClients.find((c) => String(c.name || '').trim().toLowerCase() === bName) : undefined)
+    if (linked && matchesList(linked.shared_with)) return true
+  }
+  return false
 }
 
 export function resolveOrderColorParts(details?: Partial<OrderDetails> | null): {

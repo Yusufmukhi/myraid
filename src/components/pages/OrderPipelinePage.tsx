@@ -16,6 +16,7 @@ import {
   addCustomFloorTask,
   addOrderPayment,
   applyFloorTaskToggle,
+  canStaffSeeOrder,
   computeHeightSummary,
   computeOrderBodyTotal,
   computeOrderFinancials,
@@ -24,6 +25,7 @@ import {
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
+  recordOrderChange,
   removeFloorTask,
   removeOrderPayment,
   resolveOrderColorParts,
@@ -71,7 +73,8 @@ export function OrderPipelinePage({
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
   const isOffice = org.role === 'office'
   const isFloorOperator = isFloorOperatorRole(org.role)
-  const canAccessOrderPipeline = isAdminOrOwner || isOffice || isFloorOperator
+  const isStaffMember = !isAdminOrOwner && !isOffice && !isFloorOperator
+  const canAccessOrderPipeline = isAdminOrOwner || isOffice || isFloorOperator || isStaffMember
   const [justSavedEdit, triggerSaveEditPulse] = useSavePulse()
 
   const [subTab, setSubTab] = useState<OrderSubTab>(() =>
@@ -139,6 +142,7 @@ export function OrderPipelinePage({
   const [pendingPopupProject, setPendingPopupProject] = useState<Project | null>(null)
   const [mfgStartPopupProject, setMfgStartPopupProject] = useState<Project | null>(null)
   const [paymentModalProjectId, setPaymentModalProjectId] = useState<string | null>(null)
+  const [historyModalProjectId, setHistoryModalProjectId] = useState<string | null>(null)
   const [payAmountInput, setPayAmountInput] = useState('')
   const [payDateInput, setPayDateInput] = useState(() => new Date().toISOString().slice(0, 10))
   const [payNoteInput, setPayNoteInput] = useState('')
@@ -247,9 +251,14 @@ export function OrderPipelinePage({
     [wb, savedClients, members],
   )
 
+  const scopedProjects = useMemo(() => {
+    if (!isStaffMember) return projects
+    return projects.filter((p) => canStaffSeeOrder(p, savedClients, session.username, session.user_id))
+  }, [projects, isStaffMember, savedClients, session.username, session.user_id])
+
   const pendingOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const rows = projects
+    const rows = scopedProjects
       .filter((p) => {
         if (p.is_archived) return false
         const st = String(p.status || '').toLowerCase()
@@ -257,17 +266,17 @@ export function OrderPipelinePage({
         if (!q) return true
         const od = p.summary?.order_details || {}
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.assigned_to || ''} ${sharedTxt}`
+        return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
       .map(getEnrichedOrder)
     return sortOrdersNewestFirst(rows, 'pending')
-  }, [projects, search, savedClients, members, getEnrichedOrder])
+  }, [scopedProjects, search, savedClients, members, getEnrichedOrder])
 
   const manufacturingOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const rows = projects
+    const rows = scopedProjects
       .filter((p) => {
         if (p.is_archived) return false
         const st = String(p.status || '').toLowerCase()
@@ -283,20 +292,20 @@ export function OrderPipelinePage({
         const od = p.summary?.order_details || {}
         const remNote = p.summary?.reminder?.note || ''
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${sharedTxt} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
+        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
           .toLowerCase()
           .includes(q)
       })
       .map(getEnrichedOrder)
     return sortOrdersNewestFirst(rows, 'manufacturing')
-  }, [projects, search, mfgFilter, isFloorOperator, savedClients, members, getEnrichedOrder])
+  }, [scopedProjects, search, mfgFilter, isFloorOperator, savedClients, members, getEnrichedOrder])
 
   const mfgStatusCounts = useMemo(() => {
     let mfg = 0
     let ready = 0
     let onHold = 0
     let cancelled = 0
-    for (const p of projects) {
+    for (const p of scopedProjects) {
       if (p.is_archived) continue
       const st = String(p.status || '').toLowerCase()
       if (st === 'manufacturing') mfg++
@@ -305,25 +314,26 @@ export function OrderPipelinePage({
       else if (st === 'cancelled') cancelled++
     }
     return { mfg, ready, onHold, cancelled, activeTotal: mfg + ready + onHold }
-  }, [projects])
+  }, [scopedProjects])
 
   const allManufacturingCount = mfgStatusCounts.activeTotal
 
   const dispatchedOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
-    const rows = projects
+    const rows = scopedProjects
       .filter((p) => {
         if (p.is_archived) return false
         if (String(p.status || '').toLowerCase() !== 'dispatched') return false
         if (!q) return true
         const od = p.summary?.order_details || {}
-        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.fitter_name || ''} ${od.transporter_name || ''}`
+        const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
+        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
       .map(getEnrichedOrder)
     return sortOrdersNewestFirst(rows, 'dispatched')
-  }, [projects, search, getEnrichedOrder])
+  }, [scopedProjects, search, savedClients, members, getEnrichedOrder])
 
   const openQuotedDeals = useMemo(() => {
     const q = quoteSearch.trim().toLowerCase()
@@ -388,11 +398,12 @@ export function OrderPipelinePage({
   ) => {
     setSavingId(proj.id)
     try {
+      const stampedDetails = recordOrderChange(nextDetails, session.username, note)
       const nextSummary = {
         ...(proj.summary || {}),
         ...(extraSummaryPatch || {}),
         order_details: {
-          ...nextDetails,
+          ...stampedDetails,
           without_bill: isSpecialDiscountProject(proj),
         },
       }
@@ -414,6 +425,7 @@ export function OrderPipelinePage({
                 ...item,
                 status: nextStatus,
                 summary: nextSummary,
+                updated_by: session.username,
                 updated_at: new Date().toISOString(),
               }
             : item,
@@ -697,15 +709,32 @@ export function OrderPipelinePage({
           transporter_id: editDraft.transporter_id || '',
           transporter_name: editDraft.transporter_id ? (matchedTrans?.name || editDraft.transporter_name || '') : '',
         }
-      : {
-          ...editDraft,
-          body_color: cleanBodyColor,
-          trolley_color: cleanTrolleyColor,
-          drive_color: cleanDriveColor,
-          color: colorSummary,
-          fitter_name: editDraft.fitter_id ? (matchedFitter?.name || editDraft.fitter_name || '') : '',
-          transporter_name: editDraft.transporter_id ? (matchedTrans?.name || editDraft.transporter_name || '') : '',
-        }
+      : isStaffMember
+        ? {
+            ...existingOd,
+            order_date: editDraft.order_date || existingOd.order_date,
+            pi_no: editDraft.pi_no || '',
+            po_no: editDraft.po_no || '',
+            body_color: cleanBodyColor,
+            trolley_color: cleanTrolleyColor,
+            drive_color: cleanDriveColor,
+            color: colorSummary,
+            bill_no: (editDraft.bill_no || '').trim(),
+            fitter_id: editDraft.fitter_id || '',
+            fitter_name: editDraft.fitter_id ? (matchedFitter?.name || editDraft.fitter_name || '') : '',
+            transporter_id: editDraft.transporter_id || '',
+            transporter_name: editDraft.transporter_id ? (matchedTrans?.name || editDraft.transporter_name || '') : '',
+            special_notes: editDraft.special_notes ?? existingOd.special_notes ?? '',
+          }
+        : {
+            ...editDraft,
+            body_color: cleanBodyColor,
+            trolley_color: cleanTrolleyColor,
+            drive_color: cleanDriveColor,
+            color: colorSummary,
+            fitter_name: editDraft.fitter_id ? (matchedFitter?.name || editDraft.fitter_name || '') : '',
+            transporter_name: editDraft.transporter_id ? (matchedTrans?.name || editDraft.transporter_name || '') : '',
+          }
     const nextReminder = editReminderCleared
       ? null
       : editReminderDate
@@ -1025,11 +1054,50 @@ export function OrderPipelinePage({
   const dispatchTargetEnriched = dispatchTargetProject ? getEnrichedOrder(dispatchTargetProject) : null
   const paymentTargetProject = paymentModalProjectId ? projects.find((p) => p.id === paymentModalProjectId) : null
   const paymentTargetEnriched = paymentTargetProject ? getEnrichedOrder(paymentTargetProject) : null
+  const historyTargetProject = historyModalProjectId ? projects.find((p) => p.id === historyModalProjectId) : null
+  const historyTargetEnriched = historyTargetProject ? getEnrichedOrder(historyTargetProject) : null
 
   const editTargetProject = editProjectId ? projects.find((p) => p.id === editProjectId) || null : null
   const editTargetStatus = String(editTargetProject?.status || '').toLowerCase()
   const isEditTargetPending =
     editTargetStatus === 'pending_order' || editTargetStatus === 'won' || editTargetStatus === 'approved'
+
+  const renderLastChangeBadge = (row: ReturnType<typeof getEnrichedOrder>, align: 'left' | 'right' = 'left') => {
+    const actor = row.details.last_updated_by || row.project.updated_by || ''
+    const at = row.details.last_updated_at || row.project.updated_at
+    const note = row.details.last_change_note || ''
+    const histCount = Array.isArray(row.details.change_history) ? row.details.change_history.length : 0
+    if (!actor && histCount === 0) return null
+    return (
+      <div style={{ marginTop: 3, textAlign: align }}>
+        <button
+          type="button"
+          onClick={() => setHistoryModalProjectId(row.project.id)}
+          title={note ? `${note}${at ? ` (${timeAgo(at)})` : ''} — Click for full change history` : 'Click to view change history'}
+          style={{
+            background: '#f8fafc',
+            border: '1px solid #e2e8f0',
+            borderRadius: 4,
+            padding: '1px 6px',
+            fontSize: 10.5,
+            color: '#475569',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+        >
+          <span>By <strong style={{ color: '#0f172a' }}>@{actor || 'team'}</strong></span>
+          {at && <span style={{ color: '#94a3b8' }}>· {timeAgo(at)}</span>}
+        </button>
+        {note && (
+          <div className="tiny muted" style={{ fontSize: 10, maxWidth: 210, whiteSpace: 'normal', lineHeight: 1.25, marginTop: 1, marginLeft: align === 'right' ? 'auto' : 0 }}>
+            {note}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   const renderAmountCell = (row: ReturnType<typeof getEnrichedOrder>, showActual: boolean = !isOffice) => {
     const { project: p, financials } = row
@@ -1355,6 +1423,7 @@ export function OrderPipelinePage({
                             🔔 {new Date(rem.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                           </div>
                         )}
+                        {renderLastChangeBadge(row)}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         {renderAmountCell(row, !isOffice)}
@@ -1454,6 +1523,7 @@ export function OrderPipelinePage({
                         {sharedLabel && (
                           <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
                         )}
+                        {renderLastChangeBadge(row)}
                       </div>
                     </div>
                     <div>
@@ -1915,15 +1985,17 @@ export function OrderPipelinePage({
                                 <option key={f.id} value={f.id}>{f.name}</option>
                               ))}
                             </select>
-                            <button
-                              type="button"
-                              className="btn ghost sm"
-                              title="Add Fitter"
-                              onClick={() => setQuickVendorModal({ kind: 'fitter', targetProjectId: p.id })}
-                              style={{ padding: '0 6px', height: 24, fontSize: 11 }}
-                            >
-                              +
-                            </button>
+                            {(isAdminOrOwner || isOffice) && (
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                title="Add Fitter"
+                                onClick={() => setQuickVendorModal({ kind: 'fitter', targetProjectId: p.id })}
+                                style={{ padding: '0 6px', height: 24, fontSize: 11 }}
+                              >
+                                +
+                              </button>
+                            )}
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                             <select
@@ -1938,15 +2010,17 @@ export function OrderPipelinePage({
                                 <option key={t.id} value={t.id}>{t.name}</option>
                               ))}
                             </select>
-                            <button
-                              type="button"
-                              className="btn ghost sm"
-                              title="Add Transporter"
-                              onClick={() => setQuickVendorModal({ kind: 'transporter', targetProjectId: p.id })}
-                              style={{ padding: '0 6px', height: 24, fontSize: 11 }}
-                            >
-                              +
-                            </button>
+                            {(isAdminOrOwner || isOffice) && (
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                title="Add Transporter"
+                                onClick={() => setQuickVendorModal({ kind: 'transporter', targetProjectId: p.id })}
+                                style={{ padding: '0 6px', height: 24, fontSize: 11 }}
+                              >
+                                +
+                              </button>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -1958,6 +2032,7 @@ export function OrderPipelinePage({
                             Shared: {sharedLabel}
                           </div>
                         )}
+                        {renderLastChangeBadge(row, 'right')}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -2244,6 +2319,7 @@ export function OrderPipelinePage({
                               {sharedLabel && (
                                 <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
                               )}
+                              {renderLastChangeBadge(row)}
                             </div>
                           </div>
                           {!isOffice && (
@@ -2406,6 +2482,7 @@ export function OrderPipelinePage({
                           </div>
                         )}
                         <div style={{ color: '#64748b' }}>{details.dispatched_at ? timeAgo(details.dispatched_at) : '—'}</div>
+                        {renderLastChangeBadge(row)}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         {renderAmountCell(row, true)}
@@ -2473,6 +2550,7 @@ export function OrderPipelinePage({
                         {sharedLabel && (
                           <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
                         )}
+                        {renderLastChangeBadge(row)}
                       </div>
                     </div>
                     <div>
@@ -2677,7 +2755,7 @@ export function OrderPipelinePage({
               <button type="button" className="btn ghost sm" onClick={() => setEditProjectId(null)}>✕</button>
             </div>
             <div className="dialog-body" style={{ padding: '12px 18px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              {(!isOffice || !isEditTargetPending) && (
+              {(!isStaffMember && (!isOffice || !isEditTargetPending)) && (
                 <label className="tiny font-bold">
                   Order No
                   <input
@@ -2718,6 +2796,7 @@ export function OrderPipelinePage({
                 <select
                   className="select-input compact"
                   value={editDraft.assigned_to || ''}
+                  disabled={isStaffMember}
                   onChange={(e) => setEditDraft((d) => ({ ...d, assigned_to: e.target.value }))}
                   style={{ width: '100%', marginTop: 3 }}
                 >
@@ -3270,12 +3349,68 @@ export function OrderPipelinePage({
         </div>
       )}
 
+      {/* MODAL: ORDER CHANGE HISTORY (SHOWS WHO MADE WHICH CHANGE) */}
+      {historyTargetEnriched && (
+        <div className="overlay" onMouseDown={() => setHistoryModalProjectId(null)}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 480, width: '94vw' }}>
+            <div className="dialog-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15 }}>
+                  Order Change History — {historyTargetEnriched.details.order_no || historyTargetEnriched.qtnNo}
+                </h3>
+                {!isFloorOperator && (
+                  <div className="tiny muted">{historyTargetEnriched.clientName}</div>
+                )}
+              </div>
+              <button type="button" className="btn ghost sm" onClick={() => setHistoryModalProjectId(null)}>✕</button>
+            </div>
+            <div className="dialog-body" style={{ padding: '12px 18px', maxHeight: 340, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {(!historyTargetEnriched.details.change_history || historyTargetEnriched.details.change_history.length === 0) ? (
+                <div style={{ padding: '10px 12px', borderRadius: 6, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 12 }}>
+                  <div>
+                    Last updated by <strong>@{historyTargetEnriched.details.last_updated_by || historyTargetEnriched.project.updated_by || 'team'}</strong>
+                  </div>
+                  {(historyTargetEnriched.details.last_updated_at || historyTargetEnriched.project.updated_at) && (
+                    <div className="tiny muted" style={{ marginTop: 2 }}>
+                      {timeAgo(historyTargetEnriched.details.last_updated_at || historyTargetEnriched.project.updated_at)}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                historyTargetEnriched.details.change_history.map((ch, idx) => (
+                  <div
+                    key={`${ch.at}_${idx}`}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      border: '1px solid #f1f5f9',
+                      background: idx === 0 ? '#f8fafc' : '#ffffff',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div className="row between" style={{ gap: 8 }}>
+                      <strong style={{ color: '#0f172a' }}>@{ch.by}</strong>
+                      <span className="tiny muted">{ch.at ? timeAgo(ch.at) : ''}</span>
+                    </div>
+                    <div style={{ color: '#334155', marginTop: 2 }}>{ch.note || 'Updated order'}</div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="dialog-footer">
+              <button type="button" className="btn primary sm" onClick={() => setHistoryModalProjectId(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* POPUP FORM: FILL PENDING ORDER FIELDS RIGHT WHEN MOVING TO PENDING ORDER */}
       <PendingOrderModal
         open={Boolean(pendingPopupProject)}
         project={pendingPopupProject}
         org={org}
         token={session.token}
+        actorUsername={session.username}
         wb={wb}
         saving={savingId === pendingPopupProject?.id}
         onCancel={() => setPendingPopupProject(null)}
@@ -3288,6 +3423,7 @@ export function OrderPipelinePage({
         project={mfgStartPopupProject}
         org={org}
         token={session.token}
+        actorUsername={session.username}
         wb={wb}
         members={members}
         vendors={vendors}

@@ -186,6 +186,30 @@ export function Navigation({
           <span className="nav-icon">{Icon.clock}</span>
           <span className="nav-text">Calendar</span>
         </button>
+
+        <button
+          className={`nav-item ${currentTab === 'order_pipeline' ? 'active' : ''}`}
+          onClick={() => onSelectTab('order_pipeline')}
+          title={isAdminOrOwner ? 'Manage Pending Orders, Manufacturing Floor Checklists, Ready status, Dispatch, Fitters & Transporters' : 'View and update Order Pipeline for your own or shared orders'}
+        >
+          <span className="nav-icon">{Icon.folder}</span>
+          <span className="nav-text">Order Pipeline</span>
+          {typeof activeOrdersCount === 'number' && activeOrdersCount > 0 && (
+            <span
+              className="nav-badge"
+              style={{
+                background: '#0f766e',
+                color: '#fff',
+                borderRadius: '10px',
+                padding: '1px 6px',
+                fontSize: '11px',
+                fontWeight: 800,
+              }}
+            >
+              {activeOrdersCount}
+            </span>
+          )}
+        </button>
       </div>
 
       <div className="nav-group">
@@ -224,30 +248,6 @@ export function Navigation({
       {isAdminOrOwner && (
         <div className="nav-group">
           <span className="nav-heading">Company &amp; Governance</span>
-          <button
-            className={`nav-item ${currentTab === 'order_pipeline' ? 'active' : ''}`}
-            onClick={() => onSelectTab('order_pipeline')}
-            title="Manage Pending Orders, Manufacturing Floor Checklists, Ready status, Dispatch, Fitters & Transporters"
-          >
-            <span className="nav-icon">{Icon.folder}</span>
-            <span className="nav-text">Order Pipeline</span>
-            {typeof activeOrdersCount === 'number' && activeOrdersCount > 0 && (
-              <span
-                className="nav-badge"
-                style={{
-                  background: '#0f766e',
-                  color: '#fff',
-                  borderRadius: '10px',
-                  padding: '1px 6px',
-                  fontSize: '11px',
-                  fontWeight: 800,
-                }}
-              >
-                {activeOrdersCount}
-              </span>
-            )}
-          </button>
-
           <button
             className={`nav-item ${currentTab === 'business' ? 'active' : ''}`}
             onClick={() => onSelectTab('business')}

@@ -7865,6 +7865,93 @@ async function runAllTests() {
     logResult(116, 'Shared Staff Names Site-Wide, Office Hold/Cancelled Visibility & Newest-First Payment History', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 117: Staff Order Pipeline Access (Own/Shared/Assigned Orders) &
+  //           Per-Order Change Attribution (Updated By Name + History Modal)
+  // -------------------------------------------------------------------------
+  try {
+    const failures117: string[] = []
+    const { canStaffSeeOrder, recordOrderChange } = await import('../src/lib/orderWorkflow')
+    const permMod117 = await import('../src/lib/permissions')
+
+    if (!permMod117.canAccessOrderPipeline('member')) {
+      failures117.push('canAccessOrderPipeline should allow member (staff)')
+    }
+
+    // 1. Staff visibility filter: own, shared, assigned visible; other unshared hidden
+    const staffClients117 = [{ id: 'c1', name: 'Shared Co', shared_with: ['ravi'] }]
+    const ownOrd = { id: 'o1', created_by: 'ravi', summary: {} }
+    const sharedQuoteOrd = { id: 'o2', created_by: 'owner1', summary: { shared_with: ['ravi'] } }
+    const sharedClientOrd = { id: 'o3', created_by: 'owner1', summary: { client_id: 'c1' } }
+    const assignedOrd = { id: 'o4', created_by: 'owner1', summary: { order_details: { assigned_to: 'ravi' } } }
+    const privateOtherOrd = { id: 'o5', created_by: 'owner1', summary: { order_details: { assigned_to: 'aman' } } }
+
+    if (
+      !canStaffSeeOrder(ownOrd, staffClients117, 'ravi', 'u-ravi') ||
+      !canStaffSeeOrder(sharedQuoteOrd, staffClients117, 'ravi', 'u-ravi') ||
+      !canStaffSeeOrder(sharedClientOrd, staffClients117, 'ravi', 'u-ravi') ||
+      !canStaffSeeOrder(assignedOrd, staffClients117, 'ravi', 'u-ravi') ||
+      canStaffSeeOrder(privateOtherOrd, staffClients117, 'ravi', 'u-ravi')
+    ) {
+      failures117.push('canStaffSeeOrder scoping failed for own/shared/assigned vs private order')
+    }
+
+    // 2. recordOrderChange logs actor name + note newest-first
+    let chOd117 = recordOrderChange({ order_no: 'ORD-010' }, 'ravi', 'Updated PI & color')
+    chOd117 = recordOrderChange(chOd117, 'aman', 'Recorded ₹25,000 payment')
+    if (
+      chOd117.last_updated_by !== 'aman' ||
+      chOd117.last_change_note !== 'Recorded ₹25,000 payment' ||
+      (chOd117.change_history || []).length !== 2 ||
+      chOd117.change_history![0].by !== 'aman' ||
+      chOd117.change_history![1].by !== 'ravi'
+    ) {
+      failures117.push(`recordOrderChange mismatch: ${JSON.stringify(chOd117)}`)
+    }
+
+    // 3. Navigation, Workspace, OrderPipelinePage, and SQL checks
+    const navSrc117 = fs.readFileSync(path.join(process.cwd(), 'src/components/Navigation.tsx'), 'utf8')
+    const wsSrc117 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    const opSrc117 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const schemaSrc117 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc117 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_office_role.sql'), 'utf8')
+
+    if (!wsSrc117.includes("org.role === 'member'") || !wsSrc117.includes('canStaffSeeOrder(p, savedClients')) {
+      failures117.push('Workspace missing member Order Pipeline access or scoped activeOrdersCount')
+    }
+    const adminStartNav = navSrc117.indexOf('{isAdminOrOwner && (')
+    const opBtnIdxNav = navSrc117.indexOf("onSelectTab('order_pipeline')", navSrc117.indexOf('Client &amp; Staff Relations'))
+    if (opBtnIdxNav < 0 || (adminStartNav >= 0 && opBtnIdxNav > adminStartNav)) {
+      failures117.push('Navigation Order Pipeline button should be placed outside Admin-only block so Staff can open it')
+    }
+    if (
+      !opSrc117.includes('const isStaffMember =') ||
+      !opSrc117.includes('scopedProjects') ||
+      !opSrc117.includes('renderLastChangeBadge') ||
+      !opSrc117.includes('Order Change History')
+    ) {
+      failures117.push('OrderPipelinePage missing Staff scoping or Last Change / History attribution UI')
+    }
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc117], ['patch_office_role.sql', patchSrc117]] as const) {
+      if (
+        !sqlTxt.includes("'last_updated_by', 'last_updated_at', 'last_change_note', 'change_history'") ||
+        !sqlTxt.includes("elsif not v_is_admin and lower(coalesce(p.status, '')) in ('pending_order', 'manufacturing', 'ready', 'on_hold', 'dispatched') then") ||
+        !sqlTxt.includes("if u_role not in ('owner', 'admin', 'office', 'member') then")
+      ) {
+        failures117.push(`${label} missing Staff pipeline edit whitelist or change tracking keys`)
+      }
+    }
+
+    if (failures117.length === 0) {
+      logResult(117, 'Staff Order Pipeline Access (Own/Shared/Assigned) & Change Attribution UI/DB', 'PASSED',
+        'Verified member access to Order Pipeline for own/shared/assigned orders only, commercial lock preservation in SQL, vendor read access, and per-order actor change badges + full Change History modal.')
+    } else {
+      logResult(117, 'Staff Order Pipeline Access (Own/Shared/Assigned) & Change Attribution UI/DB', 'FAILED', failures117.join(' | '))
+    }
+  } catch (e) {
+    logResult(117, 'Staff Order Pipeline Access (Own/Shared/Assigned) & Change Attribution UI/DB', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

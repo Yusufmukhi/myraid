@@ -29,6 +29,7 @@ import {
   resolveProjectClientName,
   SavedClient,
 } from '../lib/clientDirectory'
+import { canStaffSeeOrder } from '../lib/orderWorkflow'
 import {
   getRecentProjectsForUser,
   getReminderCreator,
@@ -77,7 +78,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const isOffice = org.role === 'office'
   const isFloorOperator = org.role === 'viewer' || org.role === 'floor_operator'
   const isRestrictedPortalRole = isOffice || isFloorOperator
-  const canAccessOrderPipeline = isAdminOrOwner || isRestrictedPortalRole
+  const canAccessOrderPipeline = isAdminOrOwner || isRestrictedPortalRole || org.role === 'member'
   const mainRef = useRef<HTMLElement>(null)
   const [justSaved, triggerSavePulse] = useSavePulse()
 
@@ -136,7 +137,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
-  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics', 'order_pipeline']
+  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics']
 
   useEffect(() => {
     if (isRestrictedPortalRole) {
@@ -153,7 +154,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       toast(isFloorOperator ? 'Production accounts can only access Manufacturing Production.' : 'Office accounts can only access Order Pipeline.', 'err')
       return
     }
-    if (!isAdminOrOwner && !(isRestrictedPortalRole && newTab === 'order_pipeline') && (ADMIN_ONLY_TABS.includes(newTab) || newTab === 'order_analytics')) {
+    if (!isAdminOrOwner && !(canAccessOrderPipeline && newTab === 'order_pipeline') && (ADMIN_ONLY_TABS.includes(newTab) || newTab === 'order_analytics')) {
       toast('Owner / Admin access required for this page.', 'err')
       return
     }
@@ -325,7 +326,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       if (tab !== 'order_pipeline') setTab('order_pipeline')
       return
     }
-    if (!isAdminOrOwner && ['details', 'settings', 'members', 'activity', 'approvals', 'business', 'staff_analytics', 'order_analytics', 'order_pipeline'].includes(tab)) {
+    if (!isAdminOrOwner && ['details', 'settings', 'members', 'activity', 'approvals', 'business', 'staff_analytics', 'order_analytics'].includes(tab)) {
       setTab('dashboard')
     }
   }, [isAdminOrOwner, isRestrictedPortalRole, tab])
@@ -1840,7 +1841,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                           p.status === 'ready' ||
                           p.status === 'on_hold' ||
                           p.status === 'won' ||
-                          p.status === 'approved'),
+                          p.status === 'approved') &&
+                        (isAdminOrOwner || isOffice || canStaffSeeOrder(p, savedClients, session.username, session.user_id)),
                     ).length
                   : 0
             }
