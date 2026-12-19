@@ -5830,7 +5830,23 @@ export function CalculatorPage({
                   value={systems[activeSystemIdx]?.name ?? ''}
                   placeholder={`SYSTEM ${String.fromCharCode(65 + activeSystemIdx)}`}
                   title={isApprovedLocked ? 'Locked: Approved / Order stage' : !isEditingMode ? 'Click Edit Mode to rename system' : 'System display label'}
-                  onChange={(e) => handleUpdateSystemMeta(activeSystemIdx, { name: cleanCopiedText(e.target.value) })}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text')
+                    if (pasted !== undefined) {
+                      e.preventDefault()
+                      handleUpdateSystemMeta(activeSystemIdx, { name: cleanCopiedText(pasted) })
+                    }
+                  }}
+                  onChange={(e) => handleUpdateSystemMeta(activeSystemIdx, { name: e.target.value })}
+                  onBlur={() => {
+                    const rawName = systems[activeSystemIdx]?.name
+                    if (typeof rawName === 'string') {
+                      const trimmed = cleanCopiedText(rawName)
+                      if (trimmed !== rawName) {
+                        handleUpdateSystemMeta(activeSystemIdx, { name: trimmed })
+                      }
+                    }
+                  }}
                   style={{ fontSize: 12, fontWeight: 700, padding: '2px 6px', border: '1px solid #cbd5e1', borderRadius: 4, width: 130 }}
                 />
               </label>

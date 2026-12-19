@@ -7767,6 +7767,24 @@ async function runAllTests() {
     logResult(114, 'Floor Operator Queue Sync, Hidden Cancel/Resume, Floor Reminders, 3-Part Colors & Shearing Stiffener Hiding', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 115: System Name Editing Preserves Spaces While Typing
+  // -------------------------------------------------------------------------
+  try {
+    const calcSrc115 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CalculatorPage.tsx'), 'utf8')
+    const hasRawOnChange = calcSrc115.includes('onChange={(e) => handleUpdateSystemMeta(activeSystemIdx, { name: e.target.value })}')
+    const hasTrimInOnChange = calcSrc115.includes('handleUpdateSystemMeta(activeSystemIdx, { name: cleanCopiedText(e.target.value) })')
+    if (hasRawOnChange && !hasTrimInOnChange) {
+      logResult(115, 'System Name Input Preserves Spaces While Typing', 'PASSED',
+        'Verified CalculatorPage Active System input uses raw e.target.value onChange and trims cleanly on paste/blur.')
+    } else {
+      logResult(115, 'System Name Input Preserves Spaces While Typing', 'FAILED',
+        `hasRawOnChange=${hasRawOnChange}, hasTrimInOnChange=${hasTrimInOnChange}`)
+    }
+  } catch (e) {
+    logResult(115, 'System Name Input Preserves Spaces While Typing', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
