@@ -692,6 +692,65 @@ export function countUniqueSharedStaff(sharedWith?: string[] | null): number {
 }
 
 /**
+ * Collects effective shared_with entries from a project and its linked client (if any).
+ */
+export function getEffectiveProjectSharedWith(
+  project: { summary?: any; shared_with?: string[] } | null | undefined,
+  savedClients?: SavedClient[] | null,
+): string[] {
+  if (!project) return []
+  const quoteShared = (project.summary?.shared_with || project.shared_with) as string[] | undefined
+  if (!Array.isArray(savedClients) || savedClients.length === 0) {
+    return Array.isArray(quoteShared) ? quoteShared : []
+  }
+  const cId = String(project.summary?.client_id || project.summary?.client_info?.client_id || '').trim()
+  const buyerName = String(project.summary?.client_info?.buyer_name || '').trim().toLowerCase()
+  const linked =
+    (cId ? savedClients.find((c) => c.id === cId) : undefined) ||
+    (buyerName ? savedClients.find((c) => (c.name || '').trim().toLowerCase() === buyerName) : undefined)
+  return mergeClientSharedWith(linked?.shared_with, quoteShared)
+}
+
+/**
+ * Resolves human-readable staff usernames from a shared_with array (translating UUIDs via org members).
+ */
+export function resolveSharedStaffNames(
+  sharedWith?: string[] | null,
+  members?: Array<{ user_id?: string; username?: string }> | null,
+): { isAll: boolean; names: string[]; label: string } {
+  if (!Array.isArray(sharedWith) || sharedWith.length === 0) {
+    return { isAll: false, names: [], label: '' }
+  }
+  const normalized = sharedWith.map((s) => String(s || '').trim()).filter(Boolean)
+  if (normalized.some((s) => s.toLowerCase() === 'all' || s === '*')) {
+    return { isAll: true, names: [], label: 'All Staff' }
+  }
+  const idToName = new Map<string, string>()
+  if (Array.isArray(members)) {
+    for (const m of members) {
+      if (m?.user_id && m?.username) idToName.set(String(m.user_id).toLowerCase(), m.username)
+    }
+  }
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const seenLower = new Set<string>()
+  const names: string[] = []
+  for (const raw of normalized) {
+    const resolved = idToName.get(raw.toLowerCase()) || raw
+    if (uuidRe.test(resolved)) continue
+    const low = resolved.toLowerCase()
+    if (!seenLower.has(low)) {
+      seenLower.add(low)
+      names.push(resolved)
+    }
+  }
+  return {
+    isAll: false,
+    names,
+    label: names.length > 0 ? names.map((n) => `@${n}`).join(', ') : '',
+  }
+}
+
+/**
  * Removes all locally cached client directory entries (called on logout/session expiry for shared workstations).
  */
 export function clearClientDirectoryCache(): void {

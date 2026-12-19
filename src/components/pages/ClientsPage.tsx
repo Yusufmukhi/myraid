@@ -9,6 +9,7 @@ import {
   getSavedClients,
   getVisibleClientsForUser,
   isProjectSharedWithUser,
+  resolveSharedStaffNames,
   saveClientToDirectory,
   saveClientToDirectoryAsync,
   SavedClient,
@@ -941,28 +942,25 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
                               .join(' · ')
                           : 'Standard'}
                       </span>
-                      {(isOwnerOrAdmin || (client.shared_with && client.shared_with.length > 0)) && (
-                        <span
-                          style={{
-                            fontSize: '10px',
-                            color:
-                              client.shared_with?.includes('all') ||
-                              (client.shared_with && client.shared_with.length > 0)
-                                ? '#1d4ed8'
-                                : '#64748b',
-                            background: '#f8fafc',
-                            padding: '1px 6px',
-                            borderRadius: '4px',
-                            border: '1px solid #e2e8f0',
-                          }}
-                        >
-                          {client.shared_with?.includes('all')
-                            ? 'All Staff'
-                            : client.shared_with && client.shared_with.length > 0
-                            ? `Shared (${countUniqueSharedStaff(client.shared_with)} Staff)`
-                            : 'Private'}
-                        </span>
-                      )}
+                      {(isOwnerOrAdmin || (client.shared_with && client.shared_with.length > 0)) && (() => {
+                        const sharedInfo = resolveSharedStaffNames(client.shared_with, orgStaffMembers)
+                        const hasShares = sharedInfo.isAll || sharedInfo.names.length > 0
+                        return (
+                          <span
+                            style={{
+                              fontSize: '10px',
+                              color: hasShares ? '#1d4ed8' : '#64748b',
+                              background: '#f8fafc',
+                              padding: '1px 6px',
+                              borderRadius: '4px',
+                              border: '1px solid #e2e8f0',
+                            }}
+                            title={hasShares ? `Shared with: ${sharedInfo.label}` : 'Private'}
+                          >
+                            {hasShares ? `Shared: ${sharedInfo.label}` : 'Private'}
+                          </span>
+                        )
+                      })()}
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>

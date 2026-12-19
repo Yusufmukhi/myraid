@@ -9,6 +9,7 @@ import {
   normalizeOrderDetails,
   OrderDetails,
 } from '../../lib/orderWorkflow'
+import { getEffectiveProjectSharedWith, getSavedClients, resolveSharedStaffNames } from '../../lib/clientDirectory'
 import { Spinner } from '../ui'
 
 const COLOR_PRESETS = [
@@ -95,9 +96,15 @@ export function PendingOrderModal({
   const qtnNo = project.summary?.client_info?.qtn_no || project.name || '—'
   const clientName = project.summary?.client_info?.buyer_name || project.summary?.client_name || '—'
 
+  const sharedStaff = resolveSharedStaffNames(
+    getEffectiveProjectSharedWith(project as any, getSavedClients(org.id)),
+    members,
+  )
+
   const peopleOptions = Array.from(
     new Set([
       ...members.map((m) => m.username).filter(Boolean),
+      ...sharedStaff.names,
       ...(project.created_by ? [project.created_by] : []),
       ...(draft.assigned_to ? [draft.assigned_to] : []),
     ]),
@@ -218,6 +225,11 @@ export function PendingOrderModal({
                     <option key={u} value={u}>{u}</option>
                   ))}
                 </select>
+                {sharedStaff.label && (
+                  <span className="tiny" style={{ display: 'block', color: '#2563eb', fontWeight: 500, marginTop: 2 }}>
+                    Shared with: {sharedStaff.label}
+                  </span>
+                )}
               </label>
 
               <label className="tiny font-bold">

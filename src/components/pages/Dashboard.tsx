@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, DashboardStats, Org, Project, Session } from '../../lib/api'
+import { api, DashboardStats, Member, Org, Project, Session } from '../../lib/api'
 import { inr, resolveQuotationAmounts, timeAgo, formatOrgDisplayName } from '../../lib/format'
 import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
+import { getEffectiveProjectSharedWith, getSavedClients, resolveSharedStaffNames } from '../../lib/clientDirectory'
 import { parseRevision } from '../../lib/revision'
 import { getRecentProjectsForUser, getUserRecentProjectIds } from '../../lib/userRecent'
 import { Icon, Spinner, useUI } from '../ui'
@@ -35,6 +36,14 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
       : safeProjList
   }
   const [stats, setStats] = useState<DashboardStats | null>(null)
+  const [members, setMembers] = useState<Member[]>([])
+  const savedClients = useMemo(() => {
+    try {
+      return getSavedClients(org.id)
+    } catch {
+      return []
+    }
+  }, [org.id])
   const [myProjects, setMyProjects] = useState<Project[]>(() =>
     initialProjects && initialProjects.length > 0 ? filterProjectsForRole(initialProjects) : [],
   )
@@ -78,6 +87,9 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
         .then((projList) => {
           setMyProjects(filterProjectsForRole(projList))
         })
+      api.orgMembers(session.token, org.id)
+        .then((mList) => { if (Array.isArray(mList)) setMembers(mList) })
+        .catch(() => {})
       await Promise.all([statsPromise, projPromise])
     } catch (e) {
       toast((e as Error).message, 'err')
@@ -747,15 +759,27 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
                               })()}
                               {(() => {
                                 const anyP = p as any
-                                const shared = anyP.summary?.shared_with as string[] | undefined
+                                const effectiveShared = getEffectiveProjectSharedWith(anyP, savedClients)
+                                const sharedInfo = resolveSharedStaffNames(effectiveShared, members)
                                 const isSharedToMe =
-                                  Array.isArray(shared) &&
-                                  (shared.includes(session.username) || (session.user_id && shared.includes(session.user_id))) &&
+                                  (sharedInfo.isAll ||
+                                    effectiveShared.some(
+                                      (u) =>
+                                        u.toLowerCase() === session.username.toLowerCase() ||
+                                        (session.user_id && u.toLowerCase() === session.user_id.toLowerCase()),
+                                    )) &&
                                   anyP.created_by !== session.username
                                 if (isSharedToMe) {
                                   return (
-                                    <span className="chip purple sm">
-                                      Shared
+                                    <span className="chip purple sm" title={`Shared by @${anyP.created_by || 'team'}${sharedInfo.label ? ` (${sharedInfo.label})` : ''}`}>
+                                      Shared by @{anyP.created_by || 'team'}{sharedInfo.label ? ` · ${sharedInfo.label}` : ''}
+                                    </span>
+                                  )
+                                }
+                                if (sharedInfo.label) {
+                                  return (
+                                    <span className="chip purple sm" title={`Shared with: ${sharedInfo.label}`}>
+                                      Shared: {sharedInfo.label}
                                     </span>
                                   )
                                 }

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { api, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib/api'
+import { api, Member, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib/api'
 import { deleteProject } from '../../lib/permissions'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import {
@@ -9,7 +9,12 @@ import {
   isWonOrderStatus,
   OrderDetails,
 } from '../../lib/orderWorkflow'
-import { getSavedClients, isQuotationSharedWithUser } from '../../lib/clientDirectory'
+import {
+  getEffectiveProjectSharedWith,
+  getSavedClients,
+  isQuotationSharedWithUser,
+  resolveSharedStaffNames,
+} from '../../lib/clientDirectory'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
 import { getReminderCreator, matchesDateRange } from '../../lib/userRecent'
 import {
@@ -174,7 +179,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   const [dupName, setDupName] = useState('')
   const [dupUseLatest, setDupUseLatest] = useState(false)
   const [shareProj, setShareProj] = useState<Project | null>(null)
-  const [shareMembers, setShareMembers] = useState<any[]>([])
+  const [shareMembers, setShareMembers] = useState<Member[]>([])
   const [loadingMembers, setLoadingMembers] = useState(false)
 
   // Batch selection and deletion state
@@ -251,6 +256,9 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
   useEffect(() => {
     loadProjects()
+    api.orgMembers(session.token, org.id)
+      .then((list) => { if (Array.isArray(list)) setShareMembers(list) })
+      .catch(() => {})
   }, [org.id])
 
   const savedClientMaps = useMemo(() => {
@@ -1079,22 +1087,26 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                 )
               })()}
               {(() => {
-                const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
+                const effectiveShared = getEffectiveProjectSharedWith(p, savedClients)
+                const sharedInfo = resolveSharedStaffNames(effectiveShared, shareMembers)
                 const isSharedToMe =
-                  isQuotationSharedWithUser(shared, session.username, session.user_id) &&
+                  isQuotationSharedWithUser(effectiveShared, session.username, session.user_id) &&
                   p.created_by !== session.username
-                const count = Array.isArray(shared) ? shared.length : 0
                 if (isSharedToMe) {
                   return (
-                    <span className="chip sm" style={{ background: '#f1f5f9', color: '#334155', border: '1px solid #e2e8f0' }} title={`Shared with you by ${p.created_by || 'teammate'}`}>
-                      Shared with you
+                    <span
+                      className="chip sm"
+                      style={{ background: '#f1f5f9', color: '#334155', border: '1px solid #e2e8f0' }}
+                      title={`Shared by ${p.created_by || 'teammate'}${sharedInfo.label ? ` with ${sharedInfo.label}` : ''}`}
+                    >
+                      Shared by @{p.created_by || 'team'}{sharedInfo.label ? ` · ${sharedInfo.label}` : ''}
                     </span>
                   )
                 }
-                if (count > 0 && Array.isArray(shared)) {
+                if (sharedInfo.isAll || sharedInfo.names.length > 0) {
                   return (
-                    <span className="chip sm font-mono" title={`Shared with: ${shared.join(', ')}`}>
-                      Shared ({count})
+                    <span className="chip sm font-mono" title={`Shared with: ${sharedInfo.label}`}>
+                      Shared: {sharedInfo.label}
                     </span>
                   )
                 }
@@ -1173,7 +1185,15 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
           {resolveQuotationAmounts(p).withGst > 0 ? inr(resolveQuotationAmounts(p).withGst) : '—'}
         </td>
         <td className="muted tiny">
-          {p.created_by || 'Unknown'}
+          <div>{p.created_by || 'Unknown'}</div>
+          {(() => {
+            const sInfo = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), shareMembers)
+            return sInfo.label ? (
+              <div style={{ color: '#2563eb', fontSize: 10.5, marginTop: 1 }}>
+                Shared: {sInfo.label}
+              </div>
+            ) : null
+          })()}
         </td>
         <td className="muted tiny">{timeAgo(p.updated_at)}</td>
         <td className="r">
@@ -1998,15 +2018,31 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                               {folder.totalCount} File{folder.totalCount > 1 ? 's' : ''} ({folder.revisions.map((r) => parseRevision(r.name).currentRev).join(', ')})
                             </span>
                             {folder.hasActive && <span className="chip ok">Active Folder</span>}
-                            {folder.revisions.some((r) => {
-                              const shared = (r.summary?.shared_with || (r as any).shared_with) as string[] | undefined
-                              return (
-                                isQuotationSharedWithUser(shared, session.username, session.user_id) &&
-                                r.created_by !== session.username
+                            {(() => {
+                              const folderSharedRaw = Array.from(
+                                new Set(
+                                  folder.revisions.flatMap((r) => getEffectiveProjectSharedWith(r, savedClients)),
+                                ),
                               )
-                            }) && (
-                              <span className="chip purple sm" title="Contains quotations shared with you">Shared with you</span>
-                            )}
+                              const folderShared = resolveSharedStaffNames(folderSharedRaw, shareMembers)
+                              const hasSharedToMe = folder.revisions.some(
+                                (r) =>
+                                  isQuotationSharedWithUser(
+                                    getEffectiveProjectSharedWith(r, savedClients),
+                                    session.username,
+                                    session.user_id,
+                                  ) && r.created_by !== session.username,
+                              )
+                              if (!hasSharedToMe && !folderShared.label) return null
+                              return (
+                                <span
+                                  className="chip purple sm"
+                                  title={folderShared.label ? `Shared with: ${folderShared.label}` : 'Contains shared quotations'}
+                                >
+                                  Shared: {folderShared.label || 'You'}
+                                </span>
+                              )
+                            })()}
                           </div>
                         </td>
                         <td>

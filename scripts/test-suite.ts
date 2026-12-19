@@ -7785,6 +7785,79 @@ async function runAllTests() {
     logResult(115, 'System Name Input Preserves Spaces While Typing', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 116: Shared Staff Names Across Website, Office Hold/Cancelled Visibility,
+  //           and Newest-First Payment & Balance History
+  // -------------------------------------------------------------------------
+  try {
+    const failures116: string[] = []
+    const { resolveSharedStaffNames, getEffectiveProjectSharedWith } = await import('../src/lib/clientDirectory')
+
+    // 1. resolveSharedStaffNames translates UUIDs + deduplicates + handles 'all'
+    const sampleMembers116 = [
+      { user_id: '11111111-1111-1111-1111-111111111111', username: 'ravi' },
+      { user_id: '22222222-2222-2222-2222-222222222222', username: 'aman' },
+    ]
+    const effShared = getEffectiveProjectSharedWith(
+      { summary: { client_id: 'c116', shared_with: ['11111111-1111-1111-1111-111111111111', 'ravi'] } },
+      [{ id: 'c116', name: 'ABC', shared_with: ['22222222-2222-2222-2222-222222222222', 'aman'] } as any],
+    )
+    const resolved116 = resolveSharedStaffNames(effShared, sampleMembers116)
+    if (resolved116.names.length !== 2 || !resolved116.label.includes('@ravi') || !resolved116.label.includes('@aman')) {
+      failures116.push(`resolveSharedStaffNames failed UUID/client merge: ${JSON.stringify(resolved116)}`)
+    }
+    const resolvedAll116 = resolveSharedStaffNames(['all'], sampleMembers116)
+    if (!resolvedAll116.isAll || resolvedAll116.label !== 'All Staff') {
+      failures116.push(`resolveSharedStaffNames failed All Staff: ${JSON.stringify(resolvedAll116)}`)
+    }
+
+    // 2. Shared names in OrderPipelinePage, Modals, ProjectsPage, ClientsPage, Dashboard & SQL
+    const opSrc116 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const pendSrc116 = fs.readFileSync(path.join(process.cwd(), 'src/components/ui/PendingOrderModal.tsx'), 'utf8')
+    const mfgSrc116 = fs.readFileSync(path.join(process.cwd(), 'src/components/ui/ManufacturingStartModal.tsx'), 'utf8')
+    const projSrc116 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/ProjectsPage.tsx'), 'utf8')
+    const cliSrc116 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/ClientsPage.tsx'), 'utf8')
+    const dashSrc116 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/Dashboard.tsx'), 'utf8')
+    const schemaSrc116 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc116 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_office_role.sql'), 'utf8')
+
+    if (!opSrc116.includes('Shared: {sharedLabel}') || !opSrc116.includes('Shared with: {sLabel}')) {
+      failures116.push('OrderPipelinePage missing Shared person name display alongside Assigned')
+    }
+    if (!pendSrc116.includes('Shared with: {sharedStaff.label}') || !mfgSrc116.includes('Shared with: {sharedStaff.label}')) {
+      failures116.push('PendingOrderModal or ManufacturingStartModal missing Shared with names under Assigned Person')
+    }
+    if (!projSrc116.includes('Shared: {sharedInfo.label}') || !cliSrc116.includes('Shared: ${sharedInfo.label}') || !dashSrc116.includes('Shared: {sharedInfo.label}')) {
+      failures116.push('ProjectsPage, ClientsPage, or Dashboard missing explicit shared person names')
+    }
+    if (!schemaSrc116.includes("'shared_with', p_summary->'shared_with'") || !patchSrc116.includes("'shared_with', p_summary->'shared_with'")) {
+      failures116.push('_sanitize_summary_for_office missing shared_with preservation')
+    }
+
+    // 3. Office sees On Hold + Cancelled in Manufacturing & Ready
+    if (
+      opSrc116.includes("if (isOffice) {\n            if (st !== 'manufacturing' && st !== 'ready') return false") ||
+      !opSrc116.includes('isOffice && isOnHold') ||
+      !opSrc116.includes('isOffice && isCancelled')
+    ) {
+      failures116.push('OrderPipelinePage still hides On Hold / Cancelled orders or status pills from Office users')
+    }
+
+    // 4. Balance & Payments history shows newest/last entry first
+    if (!opSrc116.includes('[...(paymentTargetEnriched.details.payments || [])].reverse().map((pm) => (')) {
+      failures116.push('Payment & Notes History list does not render newest/last entry first')
+    }
+
+    if (failures116.length === 0) {
+      logResult(116, 'Shared Staff Names Site-Wide, Office Hold/Cancelled Visibility & Newest-First Payment History', 'PASSED',
+        'Verified UUID-to-username Shared Staff labels across Order Pipeline, Modals, Projects, Clients & Dashboard + Office sanitizer; verified Office On Hold & Cancelled tabs/badges; and newest-first Payment & Balance history.')
+    } else {
+      logResult(116, 'Shared Staff Names Site-Wide, Office Hold/Cancelled Visibility & Newest-First Payment History', 'FAILED', failures116.join(' | '))
+    }
+  } catch (e) {
+    logResult(116, 'Shared Staff Names Site-Wide, Office Hold/Cancelled Visibility & Newest-First Payment History', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
