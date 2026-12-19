@@ -44,6 +44,9 @@ export interface OrderDetails {
   pi_no?: string
   po_no?: string
   color?: string
+  body_color?: string
+  trolley_color?: string
+  drive_color?: string
   assigned_to?: string
   height_display?: string
   body_total?: number
@@ -366,6 +369,9 @@ export function normalizeOrderDetails(
     pi_no: existing.pi_no || '',
     po_no: existing.po_no || '',
     color: existing.color || '',
+    body_color: existing.body_color || (!existing.trolley_color && !existing.drive_color && existing.color && !String(existing.color).includes('Body:') ? existing.color : ''),
+    trolley_color: existing.trolley_color || '',
+    drive_color: existing.drive_color || '',
     assigned_to: existing.assigned_to || proj?.created_by || '',
     height_display: existing.height_display || computeHeightSummary(proj, wb),
     body_total:
@@ -393,6 +399,34 @@ export function normalizeOrderDetails(
     previous_mfg_status: existing.previous_mfg_status,
     sort_order: typeof existing.sort_order === 'number' && Number.isFinite(existing.sort_order) ? existing.sort_order : undefined,
   }
+}
+
+export function resolveOrderColorParts(details?: Partial<OrderDetails> | null): {
+  bodyColor: string
+  trolleyColor: string
+  driveColor: string
+} {
+  if (!details) return { bodyColor: '', trolleyColor: '', driveColor: '' }
+  const legacy = String(details.color || '').trim()
+  const parsedBody = String(details.body_color || '').trim() || (!details.trolley_color && !details.drive_color && legacy && !legacy.includes('Body:') ? legacy : '')
+  const parsedTrolley = String(details.trolley_color || '').trim()
+  const parsedDrive = String(details.drive_color || '').trim()
+  return {
+    bodyColor: parsedBody,
+    trolleyColor: parsedTrolley,
+    driveColor: parsedDrive,
+  }
+}
+
+export function formatOrderColorSummary(details?: Partial<OrderDetails> | null): string {
+  if (!details) return ''
+  const { bodyColor, trolleyColor, driveColor } = resolveOrderColorParts(details)
+  const parts: string[] = []
+  if (bodyColor) parts.push(`Body: ${bodyColor}`)
+  if (trolleyColor) parts.push(`Trolley: ${trolleyColor}`)
+  if (driveColor) parts.push(`Drive: ${driveColor}`)
+  if (parts.length > 0) return parts.join(' / ')
+  return String(details.color || '').trim()
 }
 
 export function getFloorTaskProgress(details?: OrderDetails | null): {

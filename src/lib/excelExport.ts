@@ -30,6 +30,10 @@ export interface ExcelExportOptions {
   includeInstallation?: boolean
   specialDiscount?: boolean
   extraAmount?: number
+  orderNo?: string
+  bodyColor?: string
+  trolleyColor?: string
+  driveColor?: string
 }
 
 export interface MultiSystemExcelEntry {
@@ -283,6 +287,16 @@ function buildStyledWorksheet(
   const isHardwareList = normSheet === 'hardwarelist'
   const isHardwareFactory = normSheet === 'hardwareinfactory'
 
+  const hasTotalCal = wb.sheets.has('Total cal')
+  const totalCalStiffenerVal = hasTotalCal ? wb.value('Total cal', 2, 9) : null
+  const hasShelfStiffener = !isShearing
+    ? true
+    : hasTotalCal
+      ? (typeof totalCalStiffenerVal === 'number' ? totalCalStiffenerVal > 0 : Number(totalCalStiffenerVal || 0) > 0)
+      : Number(wb.value(sheetName, 44, 7) ?? 0) > 0
+  const hasBoxStiffener = !isShearing ? true : Number(wb.value(sheetName, 31, 7) ?? 0) > 0
+  const hasDoorStiffener = !isShearing ? true : Number(wb.value(sheetName, 53, 7) ?? 0) > 0
+
   const nowDate = new Date()
   const todayDateStr = `${String(nowDate.getDate()).padStart(2, '0')}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${nowDate.getFullYear()}`
   const setsUnitLabel = setsQty > 1 ? 'SETS' : 'SET'
@@ -401,9 +415,14 @@ function buildStyledWorksheet(
         continue
       }
 
-      // Shearing size sheet customizations (today's date in H2/H57, B6:D6 & B62:D62 system summary)
+      // Shearing size sheet customizations (H1 Order No, H2/H57 today's date, H4:H6 Body/Trolley/Drive colors, B6:D6 & B62:D62 system summary, hide unused stiffeners)
       if (isShearing) {
+        if (r === 0 && c === 7 && options?.orderNo?.trim()) { rowArr.push(sanitizeExcelText(options.orderNo.trim())); continue } // H1 Order No
         if (r === 1 && c === 7) { rowArr.push(todayDateStr); continue } // H2
+        if (r === 3 && c === 7 && options?.bodyColor !== undefined) { rowArr.push(options.bodyColor ? sanitizeExcelText(options.bodyColor) : null); continue } // H4 Body Color
+        if (r === 4 && c === 7 && options?.trolleyColor !== undefined) { rowArr.push(options.trolleyColor ? sanitizeExcelText(options.trolleyColor) : null); continue } // H5 Trolley Color
+        if (r === 5 && c === 7 && options?.driveColor !== undefined) { rowArr.push(options.driveColor ? sanitizeExcelText(options.driveColor) : null); continue } // H6 Drive Color
+        if (r === 55 && c === 7 && options?.orderNo?.trim()) { rowArr.push(sanitizeExcelText(options.orderNo.trim())); continue } // H56 Order No (=H1)
         if (r === 56 && c === 7) { rowArr.push(todayDateStr); continue } // H57 (=H2)
         if (r === 5 || r === 61) {
           if (c === 1) { rowArr.push(systemModelSummary); continue } // B6 / B62
@@ -411,20 +430,20 @@ function buildStyledWorksheet(
           if (c === 4) { rowArr.push(setsQty); continue } // E6 / E62
           if (c === 5) { rowArr.push(setsUnitLabel); continue } // F6 / F62
         }
-        if (r === 44) {
+        if (r === 31 && c <= 7 && !hasBoxStiffener) { rowArr.push(null); continue } // Hide empty box stiffener row
+        if (r === 53 && c <= 7 && !hasDoorStiffener) { rowArr.push(null); continue } // Hide empty DFMU-D door stiffener row
+        if (r === 44 && c <= 7) {
+          if (!hasShelfStiffener) {
+            rowArr.push(null)
+            continue
+          }
           if (c === 5) {
-            const stiffenerVal = wb.value('Total cal', 2, 9)
-            rowArr.push(typeof stiffenerVal === 'number' || typeof stiffenerVal === 'string' ? stiffenerVal : 0)
+            rowArr.push(typeof totalCalStiffenerVal === 'number' || typeof totalCalStiffenerVal === 'string' ? totalCalStiffenerVal : 0)
             continue
           }
           if (c === 7) {
-            const stiffenerVal = wb.value('Total cal', 2, 9)
-            if (!stiffenerVal || Number(stiffenerVal) === 0) {
-              rowArr.push(0)
-            } else {
-              const h45Val = wb.value(sheetName, 44, 7) ?? wb.value('Sheet1', 81, 8) ?? 0
-              rowArr.push(typeof h45Val === 'number' || typeof h45Val === 'string' ? h45Val : 0)
-            }
+            const h45Val = wb.value(sheetName, 44, 7) ?? wb.value('Sheet1', 81, 8) ?? 0
+            rowArr.push(typeof h45Val === 'number' || typeof h45Val === 'string' ? h45Val : 0)
             continue
           }
         }
@@ -569,7 +588,15 @@ function buildStyledWorksheet(
       if (c >= cols) continue
 
       // Shearing size sheet customizations
+      if (isShearing && r === 0 && c === 7 && options?.orderNo?.trim()) continue // H1 literal Order No
       if (isShearing && r === 1 && c === 7) continue // H2 today's date string
+      if (isShearing && r === 3 && c === 7 && options?.bodyColor !== undefined) continue
+      if (isShearing && r === 4 && c === 7 && options?.trolleyColor !== undefined) continue
+      if (isShearing && r === 5 && c === 7 && options?.driveColor !== undefined) continue
+      if (isShearing && r === 55 && c === 7) {
+        applyFormula(r, c, 'H1')
+        continue
+      }
       if (isShearing && r === 56 && c === 7) {
         applyFormula(r, c, 'H2')
         continue
@@ -595,13 +622,18 @@ function buildStyledWorksheet(
         }
         continue
       }
-      if (isShearing && r === 44 && c === 5) {
-        applyFormula(r, c, "'Total cal'!J3")
-        continue
-      }
-      if (isShearing && r === 44 && c === 7) {
-        applyFormula(r, c, "IF('Total cal'!J3=0,0,Sheet1!I82)")
-        continue
+      if (isShearing && r === 31 && c <= 7 && !hasBoxStiffener) continue
+      if (isShearing && r === 53 && c <= 7 && !hasDoorStiffener) continue
+      if (isShearing && r === 44 && c <= 7) {
+        if (!hasShelfStiffener) continue
+        if (c === 5) {
+          applyFormula(r, c, "'Total cal'!J3")
+          continue
+        }
+        if (c === 7) {
+          applyFormula(r, c, "IF('Total cal'!J3=0,0,Sheet1!I82)")
+          continue
+        }
       }
 
       if (!wb.isOverridden?.(sheetName, r, c)) {
@@ -632,6 +664,14 @@ function buildStyledWorksheet(
       fallbackCols.push({ wch: Math.min(18, Math.max(10, maxLen + 2)) })
     }
     ws['!cols'] = fallbackCols
+  }
+
+  if (isShearing) {
+    const shCols = ws['!cols'] || []
+    while (shCols.length < 8) shCols.push({ wch: 10 })
+    shCols[6] = { ...(shCols[6] || {}), wch: Math.max(Number(shCols[6]?.wch) || 0, 14) }
+    shCols[7] = { ...(shCols[7] || {}), wch: Math.max(Number(shCols[7]?.wch) || 0, 26) }
+    ws['!cols'] = shCols
   }
 
   if (sheetName === 'Total cal') {
@@ -694,6 +734,14 @@ function buildStyledWorksheet(
   }
 
   // Style Total cal custom summary cells
+  if (isShearing) {
+    const shCols = ws['!cols'] || []
+    while (shCols.length < 8) shCols.push({ wch: 10 })
+    shCols[6] = { ...(shCols[6] || {}), wch: Math.max(Number(shCols[6]?.wch) || 0, 14) }
+    shCols[7] = { ...(shCols[7] || {}), wch: Math.max(Number(shCols[7]?.wch) || 0, 26) }
+    ws['!cols'] = shCols
+  }
+
   if (sheetName === 'Total cal') {
     const styleLabel = (ref: string) => {
       if (ws[ref]) {
@@ -1620,6 +1668,12 @@ export function exportShearingSizeOnlyXLSX(
     sheet: SheetData
   }>,
   filename: string,
+  metaOptions?: {
+    orderNo?: string
+    bodyColor?: string
+    trolleyColor?: string
+    driveColor?: string
+  },
 ) {
   const book = XLSX.utils.book_new()
   const usedTabs = new Set<string>()
@@ -1646,6 +1700,10 @@ export function exportShearingSizeOnlyXLSX(
         setsQty: Math.max(1, Number(entry.setsQty) || 1),
         modelSummaryStr: entry.modelSummaryStr,
         isActual: false,
+        orderNo: metaOptions?.orderNo,
+        bodyColor: metaOptions?.bodyColor,
+        trolleyColor: metaOptions?.trolleyColor,
+        driveColor: metaOptions?.driveColor,
       },
       crossSheetConfig,
     )
@@ -1662,6 +1720,12 @@ export function exportShearingSizeFromWorkbook(
   wb: Workbook,
   systemsData: Array<{ name?: string; quantity?: number; overrides?: Record<string, any>; formulaOverrides?: Record<string, string> }>,
   filename: string,
+  metaOptions?: {
+    orderNo?: string
+    bodyColor?: string
+    trolleyColor?: string
+    driveColor?: string
+  },
 ) {
   const wbKeys = Array.from(wb.sheets.keys())
   const shSrcName = wbKeys.find((k) => /^shearing\b/i.test(k) && /\bsize$/i.test(k))
@@ -1692,7 +1756,14 @@ export function exportShearingSizeFromWorkbook(
           wb,
           shSrcName,
           undefined,
-          { setsQty, isActual: false },
+          {
+            setsQty,
+            isActual: false,
+            orderNo: metaOptions?.orderNo,
+            bodyColor: metaOptions?.bodyColor,
+            trolleyColor: metaOptions?.trolleyColor,
+            driveColor: metaOptions?.driveColor,
+          },
           { sheetRenameMap: { [shSrcName]: tabName }, allowedTargetSheets: new Set<string>([shSrcName]) },
         )
         if (ws) XLSX.utils.book_append_sheet(book, ws, tabName)

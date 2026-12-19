@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   api,
+  invalidateProjectListCache,
   Member,
   OrderVendor,
   OrderVendorKind,
@@ -18,12 +19,14 @@ import {
   computeHeightSummary,
   computeOrderBodyTotal,
   computeOrderFinancials,
+  formatOrderColorSummary,
   getFloorTaskProgress,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
   removeFloorTask,
   removeOrderPayment,
+  resolveOrderColorParts,
   sortOrdersNewestFirst,
   validateDispatchOrder,
 } from '../../lib/orderWorkflow'
@@ -83,14 +86,15 @@ export function OrderPipelinePage({
   const [search, setSearch] = useState<string>(() => getViewState<string>('order_pipeline:search', ''))
 
   useEffect(() => {
-    if (isFloorOperator && subTab !== 'manufacturing') {
-      setSubTab('manufacturing')
+    if (isFloorOperator) {
+      if (subTab !== 'manufacturing') setSubTab('manufacturing')
+      if (mfgFilter === 'cancelled') setMfgFilter('all')
       return
     }
     if (isOffice && subTab === 'vendors') {
       setSubTab('pending')
     }
-  }, [isOffice, isFloorOperator, subTab])
+  }, [isOffice, isFloorOperator, subTab, mfgFilter])
 
   useEffect(() => {
     if (isOffice && (mfgFilter === 'on_hold' || mfgFilter === 'cancelled')) {
@@ -150,13 +154,16 @@ export function OrderPipelinePage({
     reason: string
   } | null>(null)
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (forceRefresh = true) => {
     if (!canAccessOrderPipeline) {
       setLoading(false)
       return
     }
     setLoading(true)
     try {
+      if (forceRefresh) {
+        invalidateProjectListCache(org.id)
+      }
       const [projList, memberList, vendorList] = await Promise.all([
         api.projectList(session.token, org.id, true),
         isFloorOperator ? Promise.resolve([] as Member[]) : api.orgMembers(session.token, org.id).catch(() => [] as Member[]),
@@ -232,7 +239,7 @@ export function OrderPipelinePage({
         if (st !== 'pending_order' && st !== 'won' && st !== 'approved') return false
         if (!q) return true
         const od = p.summary?.order_details || {}
-        return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''}`
+        return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''}`
           .toLowerCase()
           .includes(q)
       })
@@ -246,6 +253,7 @@ export function OrderPipelinePage({
       .filter((p) => {
         if (p.is_archived) return false
         const st = String(p.status || '').toLowerCase()
+        if (isFloorOperator && st === 'cancelled') return false
         if (mfgFilter === 'all') {
           if (isOffice) {
             if (st !== 'manufacturing' && st !== 'ready') return false
@@ -257,13 +265,14 @@ export function OrderPipelinePage({
         }
         if (!q) return true
         const od = p.summary?.order_details || {}
-        return `${od.order_no || ''} ${od.color || ''} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
+        const remNote = p.summary?.reminder?.note || ''
+        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
           .toLowerCase()
           .includes(q)
       })
       .map(getEnrichedOrder)
     return sortOrdersNewestFirst(rows, 'manufacturing')
-  }, [projects, search, mfgFilter, isOffice, getEnrichedOrder])
+  }, [projects, search, mfgFilter, isOffice, isFloorOperator, getEnrichedOrder])
 
   const mfgStatusCounts = useMemo(() => {
     let mfg = 0
@@ -504,11 +513,23 @@ export function OrderPipelinePage({
     try {
       const { exportShearingSizeOnlyXLSX, exportShearingSizeFromWorkbook } = await import('../../lib/excelExport')
       const od = normalizeOrderDetails(proj, wb)
+      const colorParts = resolveOrderColorParts(od)
+      const exportOpts = {
+        orderNo: od.order_no || '',
+        bodyColor: colorParts.bodyColor,
+        trolleyColor: colorParts.trolleyColor,
+        driveColor: colorParts.driveColor,
+      }
       const orderTag = (od.order_no || resolveQtnNo(proj) || 'Order').replace(/[^a-zA-Z0-9_-]+/g, '_')
       const fname = `${orderTag}_SHEARING_SIZE.xlsx`
       try {
         const res = await api.getShearingSheet(session.token, org.id, proj.id)
-        exportShearingSizeOnlyXLSX(res.systems, fname)
+        exportShearingSizeOnlyXLSX(res.systems, fname, {
+          orderNo: res.order_no || exportOpts.orderNo,
+          bodyColor: res.body_color || exportOpts.bodyColor,
+          trolleyColor: res.trolley_color || exportOpts.trolleyColor,
+          driveColor: res.drive_color || exportOpts.driveColor,
+        })
         toast(`Downloaded Shearing Size (${od.order_no || proj.name})`)
         return
       } catch (edgeErr: any) {
@@ -516,7 +537,7 @@ export function OrderPipelinePage({
           const fallbackSystems = Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
             ? proj.summary.systems
             : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
-          exportShearingSizeFromWorkbook(wb, fallbackSystems, fname)
+          exportShearingSizeFromWorkbook(wb, fallbackSystems, fname, exportOpts)
           toast(`Downloaded Shearing Size (${od.order_no || proj.name})`)
           return
         }
@@ -544,25 +565,37 @@ export function OrderPipelinePage({
       orderRankMap.set(row.project.id, (idx + 1) * 10)
     })
 
+    // Ensure active mfg items hidden by a current filter keep unique ranks after the reordered block
+    let nextExtraRank = (reordered.length + 1) * 10
+    for (const item of projects) {
+      if (item.is_archived) continue
+      const st = String(item.status || '').toLowerCase()
+      if ((st === 'manufacturing' || st === 'ready' || st === 'on_hold') && !orderRankMap.has(item.id)) {
+        orderRankMap.set(item.id, nextExtraRank)
+        nextExtraRank += 10
+      }
+    }
+
     const updatesToSave: Array<{ proj: Project; nextSummary: any }> = []
-    setProjects((prev) =>
-      prev.map((item) => {
-        const rank = orderRankMap.get(item.id)
-        if (rank === undefined) return item
-        const od = normalizeOrderDetails(item, wb)
-        if (od.sort_order === rank) return item
-        const nextSummary = {
-          ...(item.summary || {}),
-          order_details: {
-            ...od,
-            sort_order: rank,
-            without_bill: isSpecialDiscountProject(item),
-          },
-        }
-        updatesToSave.push({ proj: item, nextSummary })
-        return { ...item, summary: nextSummary }
-      }),
-    )
+    const nextProjects = projects.map((item) => {
+      const rank = orderRankMap.get(item.id)
+      if (rank === undefined) return item
+      const od = normalizeOrderDetails(item, wb)
+      if (od.sort_order === rank) return item
+      const nextSummary = {
+        ...(item.summary || {}),
+        order_details: {
+          ...od,
+          sort_order: rank,
+          without_bill: isSpecialDiscountProject(item),
+        },
+      }
+      updatesToSave.push({ proj: item, nextSummary })
+      return { ...item, summary: nextSummary }
+    })
+
+    if (updatesToSave.length === 0) return
+    setProjects(nextProjects)
 
     try {
       await Promise.all(
@@ -580,17 +613,24 @@ export function OrderPipelinePage({
           ),
         ),
       )
+      onProjectsChanged?.()
       toast('Manufacturing order sequence updated')
     } catch (e: any) {
       toast(e?.message || 'Failed to save new sequence', 'err')
-      loadAll()
+      loadAll(true)
     }
   }
 
   const openEditModal = (proj: Project) => {
     const od = normalizeOrderDetails(proj, wb)
+    const cp = resolveOrderColorParts(od)
     setEditProjectId(proj.id)
-    setEditDraft({ ...od })
+    setEditDraft({
+      ...od,
+      body_color: cp.bodyColor,
+      trolley_color: cp.trolleyColor,
+      drive_color: cp.driveColor,
+    })
     const rem = proj.summary?.reminder
     if (rem && !rem.dismissed && rem.date) {
       setEditReminderDate(String(rem.date).slice(0, 16))
@@ -609,6 +649,15 @@ export function OrderPipelinePage({
     const existingOd = normalizeOrderDetails(proj, wb)
     const matchedFitter = fitters.find((f) => f.id === editDraft.fitter_id)
     const matchedTrans = transporters.find((t) => t.id === editDraft.transporter_id)
+    const cleanBodyColor = (editDraft.body_color || '').trim()
+    const cleanTrolleyColor = (editDraft.trolley_color || '').trim()
+    const cleanDriveColor = (editDraft.drive_color || '').trim()
+    const colorSummary = formatOrderColorSummary({
+      body_color: cleanBodyColor,
+      trolley_color: cleanTrolleyColor,
+      drive_color: cleanDriveColor,
+      color: editDraft.color || '',
+    })
     const sanitizedDraft: OrderDetails = isOffice
       ? {
           ...existingOd,
@@ -620,7 +669,10 @@ export function OrderPipelinePage({
           order_date: editDraft.order_date || existingOd.order_date,
           pi_no: editDraft.pi_no || '',
           po_no: editDraft.po_no || '',
-          color: editDraft.color || '',
+          body_color: cleanBodyColor,
+          trolley_color: cleanTrolleyColor,
+          drive_color: cleanDriveColor,
+          color: colorSummary,
           assigned_to: editDraft.assigned_to || '',
           bill_no: (editDraft.bill_no || '').trim(),
           fitter_id: editDraft.fitter_id || '',
@@ -630,6 +682,10 @@ export function OrderPipelinePage({
         }
       : {
           ...editDraft,
+          body_color: cleanBodyColor,
+          trolley_color: cleanTrolleyColor,
+          drive_color: cleanDriveColor,
+          color: colorSummary,
           fitter_name: editDraft.fitter_id ? (matchedFitter?.name || editDraft.fitter_name || '') : '',
           transporter_name: editDraft.transporter_id ? (matchedTrans?.name || editDraft.transporter_name || '') : '',
         }
@@ -1031,6 +1087,16 @@ export function OrderPipelinePage({
               style={{ width: 220, fontSize: 12 }}
             />
           </label>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
           {isAdminOrOwner && (
             <button
               type="button"
@@ -1072,7 +1138,17 @@ export function OrderPipelinePage({
           >
             <div>
               <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>{kpi.label}</div>
-              {isAdminOrOwner && (
+              <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                 <>
                   <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', fontFamily: 'monospace', marginTop: 2 }}>
                     {inr(kpi.val)}
@@ -1246,7 +1322,19 @@ export function OrderPipelinePage({
                         <div><span style={{ color: '#64748b' }}>PO:</span> {details.po_no || '—'}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5, color: '#334155' }}>
-                        {details.color || <span style={{ color: '#94a3b8' }}>—</span>}
+                        {(() => {
+                          const cp = resolveOrderColorParts(details)
+                          if (!cp.bodyColor && !cp.trolleyColor && !cp.driveColor) {
+                            return <span style={{ color: '#94a3b8' }}>—</span>
+                          }
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                              {cp.bodyColor && <div><span style={{ color: '#64748b' }}>Body:</span> {cp.bodyColor}</div>}
+                              {cp.trolleyColor && <div><span style={{ color: '#64748b' }}>Trolley:</span> {cp.trolleyColor}</div>}
+                              {cp.driveColor && <div><span style={{ color: '#64748b' }}>Drive:</span> {cp.driveColor}</div>}
+                            </div>
+                          )
+                        })()}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
                         <div style={{ color: '#334155' }}>{details.assigned_to || '—'}</div>
@@ -1264,7 +1352,17 @@ export function OrderPipelinePage({
                           <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
                             Edit
                           </button>
-                          {isAdminOrOwner && (
+                          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                             <button
                               type="button"
                               className="btn primary sm"
@@ -1345,7 +1443,7 @@ export function OrderPipelinePage({
                     </div>
                     <div>
                       <div className="op-mc-label">Color</div>
-                      <div className="op-mc-val">{details.color || '—'}</div>
+                      <div className="op-mc-val">{formatOrderColorSummary(details) || '—'}</div>
                     </div>
                     <div>
                       <div className="op-mc-label">Assigned</div>
@@ -1362,7 +1460,17 @@ export function OrderPipelinePage({
                     <button type="button" className="btn ghost sm" onClick={() => openEditModal(p)}>
                       Edit
                     </button>
-                    {isAdminOrOwner && (
+                    <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                       <button
                         type="button"
                         className="btn primary sm"
@@ -1393,13 +1501,20 @@ export function OrderPipelinePage({
                       { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
                       { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
                     ]
-                  : [
-                      { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
-                      { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
-                      { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
-                      { id: 'on_hold', label: `On Hold (${mfgStatusCounts.onHold})` },
-                      { id: 'cancelled', label: `Cancelled (${mfgStatusCounts.cancelled})` },
-                    ]
+                  : isFloorOperator
+                    ? [
+                        { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
+                        { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
+                        { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
+                        { id: 'on_hold', label: `On Hold (${mfgStatusCounts.onHold})` },
+                      ]
+                    : [
+                        { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
+                        { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
+                        { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
+                        { id: 'on_hold', label: `On Hold (${mfgStatusCounts.onHold})` },
+                        { id: 'cancelled', label: `Cancelled (${mfgStatusCounts.cancelled})` },
+                      ]
               ).map((f) => (
                 <button
                   key={f.id}
@@ -1436,7 +1551,7 @@ export function OrderPipelinePage({
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Colour</th>
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Tasks</th>
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Shearing Size</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Hold / Cancel</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Hold</th>
                 </tr>
               ) : (
                 <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
@@ -1505,12 +1620,15 @@ export function OrderPipelinePage({
                       : `0/${progress.total} Tasks`
 
                   if (isFloorOperator) {
+                    const rem = p.summary?.reminder
+                    const hasFloorReminder = Boolean(rem && !rem.dismissed && (rem.note || rem.date))
+                    const cp = resolveOrderColorParts(details)
                     return (
                       <tr
                         key={p.id}
                         style={{
                           borderBottom: '1px solid #f1f5f9',
-                          background: isCancelled ? '#fef2f2' : isOnHold ? '#fffaf5' : undefined,
+                          background: isOnHold ? '#fffaf5' : undefined,
                         }}
                       >
                         <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
@@ -1520,13 +1638,44 @@ export function OrderPipelinePage({
                           {isOnHold && (
                             <div style={{ marginTop: 3 }}>
                               <span className="status-pill status-on_hold" style={{ fontSize: 10, padding: '1px 6px' }}>⏸ On Hold</span>
-                              {details.hold_reason && <div className="tiny muted" style={{ maxWidth: 160, whiteSpace: 'normal', marginTop: 2 }}>{details.hold_reason}</div>}
+                              {details.hold_reason && <div className="tiny muted" style={{ maxWidth: 180, whiteSpace: 'normal', marginTop: 2 }}>{details.hold_reason}</div>}
                             </div>
                           )}
-                          {isCancelled && (
-                            <div style={{ marginTop: 3 }}>
-                              <span className="status-pill status-cancelled" style={{ fontSize: 10, padding: '1px 6px' }}>✕ Cancelled</span>
-                              {details.cancel_reason && <div className="tiny muted" style={{ maxWidth: 160, whiteSpace: 'normal', marginTop: 2 }}>{details.cancel_reason}</div>}
+                          {hasFloorReminder && (
+                            <div
+                              style={{
+                                marginTop: 4,
+                                padding: '3px 6px',
+                                borderRadius: 4,
+                                background: '#fffbeb',
+                                border: '1px solid #fde68a',
+                                color: '#92400e',
+                                fontSize: 11,
+                                maxWidth: 220,
+                                whiteSpace: 'normal',
+                                lineHeight: 1.35,
+                              }}
+                            >
+                              🔔 {rem.date ? `${new Date(rem.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}: ` : ''}
+                              {rem.note || 'Reminder scheduled'}
+                            </div>
+                          )}
+                          {details.special_notes && (
+                            <div
+                              style={{
+                                marginTop: 4,
+                                padding: '3px 6px',
+                                borderRadius: 4,
+                                background: '#f8fafc',
+                                border: '1px solid #cbd5e1',
+                                color: '#334155',
+                                fontSize: 11,
+                                maxWidth: 220,
+                                whiteSpace: 'normal',
+                                lineHeight: 1.35,
+                              }}
+                            >
+                              📝 {details.special_notes}
                             </div>
                           )}
                         </td>
@@ -1536,8 +1685,16 @@ export function OrderPipelinePage({
                         <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 12, fontWeight: 700, color: '#334155' }}>
                           {bodyTotal || '—'}
                         </td>
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 12, color: '#334155' }}>
-                          {details.color || '—'}
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5, color: '#334155', whiteSpace: 'nowrap' }}>
+                          {cp.bodyColor || cp.trolleyColor || cp.driveColor ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              {cp.bodyColor && <div><span style={{ color: '#64748b' }}>Body:</span> <strong>{cp.bodyColor}</strong></div>}
+                              {cp.trolleyColor && <div><span style={{ color: '#64748b' }}>Trolley:</span> <strong>{cp.trolleyColor}</strong></div>}
+                              {cp.driveColor && <div><span style={{ color: '#64748b' }}>Drive:</span> <strong>{cp.driveColor}</strong></div>}
+                            </div>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
                           <button
@@ -1579,52 +1736,18 @@ export function OrderPipelinePage({
                         </td>
                         <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                           <div style={{ display: 'inline-flex', gap: 5, justifyContent: 'flex-end' }}>
-                            {!isOnHold && !isCancelled && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="btn ghost sm"
-                                  style={{ padding: '4px 8px', fontSize: 11.5, color: '#9a3412', borderColor: '#fdba74' }}
-                                  disabled={savingId === p.id}
-                                  onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
-                                >
-                                  Hold
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn ghost sm"
-                                  style={{ padding: '4px 8px', fontSize: 11.5, color: '#b91c1c', borderColor: '#fca5a5' }}
-                                  disabled={savingId === p.id}
-                                  onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
-                                >
-                                  Cancel
-                                </button>
-                              </>
-                            )}
-                            {isOnHold && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="btn primary sm"
-                                  style={{ padding: '4px 9px', fontSize: 11.5 }}
-                                  disabled={savingId === p.id}
-                                  onClick={() => handleResumeFromHold(p)}
-                                >
-                                  Resume Mfg
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn ghost sm"
-                                  style={{ padding: '4px 8px', fontSize: 11.5, color: '#b91c1c', borderColor: '#fca5a5' }}
-                                  disabled={savingId === p.id}
-                                  onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
-                                >
-                                  Cancel
-                                </button>
-                              </>
-                            )}
-                            {isCancelled && (
-                              <span className="tiny muted">Cancelled</span>
+                            {!isOnHold ? (
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                style={{ padding: '4px 8px', fontSize: 11.5, color: '#9a3412', borderColor: '#fdba74' }}
+                                disabled={savingId === p.id}
+                                onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
+                              >
+                                Hold
+                              </button>
+                            ) : (
+                              <span className="tiny muted">On Hold</span>
                             )}
                           </div>
                         </td>
@@ -1665,7 +1788,17 @@ export function OrderPipelinePage({
                     >
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                          {isAdminOrOwner && (
+                          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                             <span className="op-drag-handle" title="Drag row to reorder">⋮⋮</span>
                           )}
                           <div>
@@ -1757,7 +1890,8 @@ export function OrderPipelinePage({
                         <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
                           <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
                           <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>
-                            Ht: {heightStr} · Body: {bodyTotal || '—'} {details.color ? `· ${details.color}` : ''}
+                            Ht: {heightStr} · Body: {bodyTotal || '—'}{' '}
+                            {formatOrderColorSummary(details) ? `· ${formatOrderColorSummary(details)}` : ''}
                           </div>
                           {details.special_notes && (
                             <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
@@ -1827,7 +1961,17 @@ export function OrderPipelinePage({
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                          {isAdminOrOwner && (
+                          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                             <button
                               type="button"
                               className="btn ghost sm"
@@ -1854,7 +1998,17 @@ export function OrderPipelinePage({
                               >
                                 Dispatch →
                               </button>
-                              {isAdminOrOwner && (
+                              <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                                 <>
                                   <span className="action-sep" aria-hidden />
                                   <button
@@ -1994,92 +2148,83 @@ export function OrderPipelinePage({
 
                     {isFloorOperator ? (
                       <>
-                        <div className="op-mc-grid">
-                          <div>
-                            <div className="op-mc-label">Height</div>
-                            <div className="op-mc-val">{heightStr || '—'}</div>
-                          </div>
-                          <div>
-                            <div className="op-mc-label">Body</div>
-                            <div className="op-mc-val">{bodyTotal || '—'}</div>
-                          </div>
-                          <div style={{ gridColumn: '1 / -1' }}>
-                            <div className="op-mc-label">Colour</div>
-                            <div className="op-mc-val">{details.color || '—'}</div>
-                          </div>
-                          {isOnHold && details.hold_reason && (
-                            <div style={{ gridColumn: '1 / -1' }}>
-                              <div className="op-mc-label">Hold Reason</div>
-                              <div className="op-mc-val">{details.hold_reason}</div>
-                            </div>
-                          )}
-                          {isCancelled && details.cancel_reason && (
-                            <div style={{ gridColumn: '1 / -1' }}>
-                              <div className="op-mc-label">Cancel Reason</div>
-                              <div className="op-mc-val">{details.cancel_reason}</div>
-                            </div>
-                          )}
-                        </div>
-                        <div className="op-mc-actions">
-                          <button
-                            type="button"
-                            className="btn primary sm"
-                            onClick={() => setTaskModalProjectId(p.id)}
-                          >
-                            Tasks ({progress.completed}/{progress.total})
-                          </button>
-                          <button
-                            type="button"
-                            className="btn ghost sm"
-                            disabled={downloadingShearingId === p.id}
-                            onClick={() => handleDownloadShearingSize(p)}
-                          >
-                            {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing Size'}
-                          </button>
-                          {!isOnHold && !isCancelled && (
+                        {(() => {
+                          const rem = p.summary?.reminder
+                          const hasFloorReminder = Boolean(rem && !rem.dismissed && (rem.note || rem.date))
+                          const cp = resolveOrderColorParts(details)
+                          return (
                             <>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                style={{ color: '#9a3412', borderColor: '#fdba74' }}
-                                disabled={savingId === p.id}
-                                onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
-                              >
-                                Hold
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                style={{ color: '#b91c1c', borderColor: '#fca5a5' }}
-                                disabled={savingId === p.id}
-                                onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
-                              >
-                                Cancel
-                              </button>
+                              <div className="op-mc-grid">
+                                <div>
+                                  <div className="op-mc-label">Height</div>
+                                  <div className="op-mc-val">{heightStr || '—'}</div>
+                                </div>
+                                <div>
+                                  <div className="op-mc-label">Body</div>
+                                  <div className="op-mc-val">{bodyTotal || '—'}</div>
+                                </div>
+                                <div style={{ gridColumn: '1 / -1' }}>
+                                  <div className="op-mc-label">Colour</div>
+                                  <div className="op-mc-val">
+                                    {cp.bodyColor || cp.trolleyColor || cp.driveColor ? (
+                                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                        {cp.bodyColor && <div>Body: <strong>{cp.bodyColor}</strong></div>}
+                                        {cp.trolleyColor && <div>Trolley: <strong>{cp.trolleyColor}</strong></div>}
+                                        {cp.driveColor && <div>Drive: <strong>{cp.driveColor}</strong></div>}
+                                      </div>
+                                    ) : '—'}
+                                  </div>
+                                </div>
+                                {hasFloorReminder && (
+                                  <div style={{ gridColumn: '1 / -1', padding: '5px 8px', borderRadius: 6, background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: 12 }}>
+                                    <strong>🔔 Reminder:</strong>{' '}
+                                    {rem.date ? `${new Date(rem.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} — ` : ''}
+                                    {rem.note || 'Reminder scheduled'}
+                                  </div>
+                                )}
+                                {details.special_notes && (
+                                  <div style={{ gridColumn: '1 / -1', padding: '5px 8px', borderRadius: 6, background: '#f8fafc', border: '1px solid #cbd5e1', color: '#334155', fontSize: 12 }}>
+                                    <strong>📝 Note:</strong> {details.special_notes}
+                                  </div>
+                                )}
+                                {isOnHold && details.hold_reason && (
+                                  <div style={{ gridColumn: '1 / -1' }}>
+                                    <div className="op-mc-label">Hold Reason</div>
+                                    <div className="op-mc-val">{details.hold_reason}</div>
+                                  </div>
+                                )}
+                              </div>
+                              <div className="op-mc-actions">
+                                <button
+                                  type="button"
+                                  className="btn primary sm"
+                                  onClick={() => setTaskModalProjectId(p.id)}
+                                >
+                                  Tasks ({progress.completed}/{progress.total})
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn ghost sm"
+                                  disabled={downloadingShearingId === p.id}
+                                  onClick={() => handleDownloadShearingSize(p)}
+                                >
+                                  {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing Size'}
+                                </button>
+                                {!isOnHold && (
+                                  <button
+                                    type="button"
+                                    className="btn ghost sm"
+                                    style={{ color: '#9a3412', borderColor: '#fdba74' }}
+                                    disabled={savingId === p.id}
+                                    onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
+                                  >
+                                    Hold
+                                  </button>
+                                )}
+                              </div>
                             </>
-                          )}
-                          {isOnHold && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn primary sm"
-                                disabled={savingId === p.id}
-                                onClick={() => handleResumeFromHold(p)}
-                              >
-                                Resume Mfg
-                              </button>
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                style={{ color: '#b91c1c', borderColor: '#fca5a5' }}
-                                disabled={savingId === p.id}
-                                onClick={() => setHoldCancelModal({ project: p, action: 'cancel', reason: details.cancel_reason || '' })}
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          )}
-                        </div>
+                          )
+                        })()}
                       </>
                     ) : (
                       <>
@@ -2154,7 +2299,17 @@ export function OrderPipelinePage({
                               ⤒ Top
                             </button>
                           )}
-                          {isAdminOrOwner && (
+                          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                             <button type="button" className="btn ghost sm" disabled={downloadingShearingId === p.id} onClick={() => handleDownloadShearingSize(p)}>
                               {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing'}
                             </button>
@@ -2249,7 +2404,8 @@ export function OrderPipelinePage({
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
                         <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
                         <div style={{ fontSize: 11, color: '#64748b' }}>
-                          Ht: {heightStr} · Body: {bodyTotal || '—'} {details.color ? `· ${details.color}` : ''}
+                          Ht: {heightStr} · Body: {bodyTotal || '—'}{' '}
+                          {formatOrderColorSummary(details) ? `· ${formatOrderColorSummary(details)}` : ''}
                         </div>
                         {details.special_notes && (
                           <div style={{ fontSize: 11, color: '#475569' }}>Note: {details.special_notes}</div>
@@ -2481,7 +2637,17 @@ export function OrderPipelinePage({
                   </label>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     {t.done && t.done_by && <span className="tiny muted">✓ {t.done_by}</span>}
-                    {isAdminOrOwner && (
+                    <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                       <button
                         type="button"
                         className="btn ghost xs"
@@ -2496,7 +2662,17 @@ export function OrderPipelinePage({
                   </div>
                 </div>
               ))}
-              {isAdminOrOwner && (
+              <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => loadAll(true)}
+            disabled={loading}
+            title="Refresh latest order queue"
+            style={{ fontSize: 12 }}
+          >
+            {loading ? 'Refreshing…' : '🔄 Refresh'}
+          </button>
+          {isAdminOrOwner && (
                 <div className="row gap" style={{ marginTop: 4 }}>
                   <input
                     type="text"
@@ -2630,20 +2806,47 @@ export function OrderPipelinePage({
                   </label>
                 </>
               )}
-              <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
-                Color
-                <input
-                  type="text"
-                  list="order-color-presets"
-                  className="input sm"
-                  value={editDraft.color || ''}
-                  onChange={(e) => setEditDraft((d) => ({ ...d, color: e.target.value }))}
-                  style={{ width: '100%', marginTop: 3 }}
-                />
+              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                <label className="tiny font-bold">
+                  Body Color
+                  <input
+                    type="text"
+                    list="order-color-presets"
+                    className="input sm"
+                    placeholder="e.g. RAL 7035 STR"
+                    value={editDraft.body_color || ''}
+                    onChange={(e) => setEditDraft((d) => ({ ...d, body_color: e.target.value }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+                <label className="tiny font-bold">
+                  Trolley Color
+                  <input
+                    type="text"
+                    list="order-color-presets"
+                    className="input sm"
+                    placeholder="e.g. DA Grey STR"
+                    value={editDraft.trolley_color || ''}
+                    onChange={(e) => setEditDraft((d) => ({ ...d, trolley_color: e.target.value }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+                <label className="tiny font-bold">
+                  Drive Color
+                  <input
+                    type="text"
+                    list="order-color-presets"
+                    className="input sm"
+                    placeholder="e.g. Blue & Grey"
+                    value={editDraft.drive_color || ''}
+                    onChange={(e) => setEditDraft((d) => ({ ...d, drive_color: e.target.value }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
                 <datalist id="order-color-presets">
                   {COLOR_PRESETS.map((c) => <option key={c} value={c} />)}
                 </datalist>
-              </label>
+              </div>
               {!isOffice && (
                 <>
                   <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>

@@ -6,6 +6,7 @@ import {
   addCustomFloorTask,
   addOrderPayment,
   computeOrderFinancials,
+  formatOrderColorSummary,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
@@ -136,6 +137,7 @@ export function ManufacturingStartModal({
       const matchedTrans = transporters.find((t) => t.id === draft.transporter_id)
       let finalDetails: OrderDetails = {
         ...draft,
+        color: formatOrderColorSummary(draft),
         fitter_name: matchedFitter?.name || draft.fitter_name || '',
         transporter_name: matchedTrans?.name || draft.transporter_name || '',
         without_bill: isNoGst,
@@ -270,21 +272,47 @@ export function ManufacturingStartModal({
                 />
               </label>
 
-              <label className="tiny font-bold">
-                Color
-                <input
-                  type="text"
-                  list="mfg-start-colors"
-                  className="input sm"
-                  placeholder="e.g. RAL 7032 STR"
-                  value={draft.color || ''}
-                  onChange={(e) => setDraft((d) => ({ ...d, color: e.target.value }))}
-                  style={{ width: '100%', marginTop: 3 }}
-                />
+              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8 }}>
+                <label className="tiny font-bold">
+                  Body Color
+                  <input
+                    type="text"
+                    list="mfg-start-colors"
+                    className="input sm"
+                    placeholder="e.g. RAL 7035 STR"
+                    value={draft.body_color || ''}
+                    onChange={(e) => setDraft((d) => ({ ...d, body_color: e.target.value, color: formatOrderColorSummary({ ...d, body_color: e.target.value }) }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+                <label className="tiny font-bold">
+                  Trolley Color
+                  <input
+                    type="text"
+                    list="mfg-start-colors"
+                    className="input sm"
+                    placeholder="e.g. RAL 7032 STR"
+                    value={draft.trolley_color || ''}
+                    onChange={(e) => setDraft((d) => ({ ...d, trolley_color: e.target.value, color: formatOrderColorSummary({ ...d, trolley_color: e.target.value }) }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+                <label className="tiny font-bold">
+                  Drive Color
+                  <input
+                    type="text"
+                    list="mfg-start-colors"
+                    className="input sm"
+                    placeholder="e.g. Blue & Grey"
+                    value={draft.drive_color || ''}
+                    onChange={(e) => setDraft((d) => ({ ...d, drive_color: e.target.value, color: formatOrderColorSummary({ ...d, drive_color: e.target.value }) }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
                 <datalist id="mfg-start-colors">
                   {COLOR_PRESETS.map((c) => <option key={c} value={c} />)}
                 </datalist>
-              </label>
+              </div>
 
               <label className="tiny font-bold">
                 Assigned Person

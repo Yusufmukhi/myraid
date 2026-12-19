@@ -859,6 +859,9 @@ export const api = {
   ): Promise<{
     order_no?: string
     color?: string
+    body_color?: string
+    trolley_color?: string
+    drive_color?: string
     systems: Array<{
       name: string
       setsQty: number

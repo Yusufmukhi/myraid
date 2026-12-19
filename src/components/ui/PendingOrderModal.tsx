@@ -4,6 +4,7 @@ import { Workbook } from '../../lib/engine'
 import { inr, resolveQuotationAmounts } from '../../lib/format'
 import {
   addOrderPayment,
+  formatOrderColorSummary,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
@@ -110,6 +111,7 @@ export function PendingOrderModal({
       const typedAdvance = Math.max(0, Math.round(Number(advanceInput) || 0))
       let updatedDraft: OrderDetails = {
         ...draft,
+        color: formatOrderColorSummary(draft),
         order_date: draft.order_date || nowIso.slice(0, 10),
         pending_at: draft.pending_at || nowIso,
         without_bill: isNoGst,
@@ -266,23 +268,49 @@ export function PendingOrderModal({
                 />
               </label>
 
-              <label className="tiny font-bold">
-                Color
-                <input
-                  type="text"
-                  list="pending-order-colors"
-                  className="input sm"
-                  placeholder="e.g. RAL 7032 STR (Pebble Grey)"
-                  value={draft.color || ''}
-                  onChange={(e) => setDraft((d) => ({ ...d, color: e.target.value }))}
-                  style={{ width: '100%', marginTop: 3 }}
-                />
+              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8 }}>
+                <label className="tiny font-bold">
+                  Body Color
+                  <input
+                    type="text"
+                    list="pending-order-colors"
+                    className="input sm"
+                    placeholder="e.g. RAL 7035 STR"
+                    value={draft.body_color || ''}
+                    onChange={(e) => setDraft((d) => ({ ...d, body_color: e.target.value, color: formatOrderColorSummary({ ...d, body_color: e.target.value }) }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+                <label className="tiny font-bold">
+                  Trolley Color
+                  <input
+                    type="text"
+                    list="pending-order-colors"
+                    className="input sm"
+                    placeholder="e.g. RAL 7032 STR"
+                    value={draft.trolley_color || ''}
+                    onChange={(e) => setDraft((d) => ({ ...d, trolley_color: e.target.value, color: formatOrderColorSummary({ ...d, trolley_color: e.target.value }) }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+                <label className="tiny font-bold">
+                  Drive Color
+                  <input
+                    type="text"
+                    list="pending-order-colors"
+                    className="input sm"
+                    placeholder="e.g. Blue & Grey"
+                    value={draft.drive_color || ''}
+                    onChange={(e) => setDraft((d) => ({ ...d, drive_color: e.target.value, color: formatOrderColorSummary({ ...d, drive_color: e.target.value }) }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
                 <datalist id="pending-order-colors">
                   {COLOR_PRESETS.map((c) => (
                     <option key={c} value={c} />
                   ))}
                 </datalist>
-              </label>
+              </div>
 
               <label className="tiny font-bold">
                 Paid / Minus Amount (₹, Optional)

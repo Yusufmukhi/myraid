@@ -7648,6 +7648,125 @@ async function runAllTests() {
     logResult(113, 'Negative/Note Payments, Left-to-Collect KPIs, Task Delete, Mfg Drag Sort & Mobile Floor Production Portal', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 114: Floor Operator Clean Queue, Persistent Drag Reorder, Floor Reminders/Notes,
+  //           3-Part Colors (Body/Trolley/Drive) in UI & Shearing Size (H4:H6, H1 Order No), Hidden 0-Stiffeners
+  // -------------------------------------------------------------------------
+  try {
+    const failures114: string[] = []
+    const {
+      normalizeOrderDetails,
+      resolveOrderColorParts,
+      formatOrderColorSummary,
+    } = await import('../src/lib/orderWorkflow')
+
+    // 1. 3-part color helpers (legacy fallback + multi-part summary)
+    const legacyOd = normalizeOrderDetails({ summary: { order_details: { color: 'RAL 7035 STR' } } } as any)
+    const legacyParts = resolveOrderColorParts(legacyOd)
+    if (legacyParts.bodyColor !== 'RAL 7035 STR' || legacyParts.trolleyColor !== '' || legacyParts.driveColor !== '') {
+      failures114.push(`Legacy color fallback failed: ${JSON.stringify(legacyParts)}`)
+    }
+    const triOd = normalizeOrderDetails({
+      summary: {
+        order_details: {
+          body_color: 'RAL 7032 STR',
+          trolley_color: 'DA Grey STR',
+          drive_color: 'Blue & Grey',
+        },
+      },
+    } as any)
+    const triSummary = formatOrderColorSummary(triOd)
+    if (!triSummary.includes('Body: RAL 7032 STR') || !triSummary.includes('Trolley: DA Grey STR') || !triSummary.includes('Drive: Blue & Grey')) {
+      failures114.push(`3-part color summary mismatch: ${triSummary}`)
+    }
+
+    // 2. Source checks across UI, Excel Export, Edge Calculate, and SQL
+    const opSrc114 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const pendSrc114 = fs.readFileSync(path.join(process.cwd(), 'src/components/ui/PendingOrderModal.tsx'), 'utf8')
+    const mfgSrc114 = fs.readFileSync(path.join(process.cwd(), 'src/components/ui/ManufacturingStartModal.tsx'), 'utf8')
+    const excelSrc114 = fs.readFileSync(path.join(process.cwd(), 'src/lib/excelExport.ts'), 'utf8')
+    const edgeSrc114 = fs.readFileSync(path.join(process.cwd(), 'supabase/functions/calculate/index.ts'), 'utf8')
+    const schemaSrc114 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc114 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_office_role.sql'), 'utf8')
+
+    // 2a. Synchronous drag-reorder persistence (must NOT push inside setProjects updater)
+    if (
+      !opSrc114.includes('const nextProjects = projects.map((item) => {') ||
+      !opSrc114.includes('if (updatesToSave.length === 0) return\n    setProjects(nextProjects)') ||
+      !opSrc114.includes('onProjectsChanged?.()\n      toast(\'Manufacturing order sequence updated\')')
+    ) {
+      failures114.push('handleReorderManufacturingList must compute updatesToSave synchronously before setProjects and call onProjectsChanged')
+    }
+
+    // 2b. Floor Operator hides Cancelled pill/orders, hides Resume Mfg & Cancel buttons, shows Reminder & Special Notes
+    const floorSectionStart = opSrc114.indexOf('if (isFloorOperator) {')
+    const floorSectionEnd = opSrc114.indexOf('return (\n                    <tr\n                      key={p.id}', floorSectionStart)
+    const floorTableBlock = opSrc114.slice(floorSectionStart, floorSectionEnd)
+    if (
+      !opSrc114.includes("if (isFloorOperator && st === 'cancelled') return false") ||
+      !opSrc114.includes('if (isFloorOperator) {\n      if (subTab !== \'manufacturing\') setSubTab(\'manufacturing\')\n      if (mfgFilter === \'cancelled\') setMfgFilter(\'all\')') ||
+      floorTableBlock.includes('Resume Mfg') ||
+      floorTableBlock.includes("action: 'cancel'") ||
+      !floorTableBlock.includes('hasFloorReminder') ||
+      !floorTableBlock.includes('details.special_notes')
+    ) {
+      failures114.push('Floor Operator desktop view failed visibility/action checks (hide cancelled/resume/cancel, show reminder/notes)')
+    }
+
+    // 2c. 3-color inputs in PendingOrderModal, ManufacturingStartModal, Edit Modal
+    for (const [label, src] of [
+      ['PendingOrderModal', pendSrc114],
+      ['ManufacturingStartModal', mfgSrc114],
+      ['OrderPipelinePage', opSrc114],
+    ] as const) {
+      if (!src.includes('Body Color') || !src.includes('Trolley Color') || !src.includes('Drive Color')) {
+        failures114.push(`${label} missing Body Color / Trolley Color / Drive Color inputs`)
+      }
+    }
+
+    // 2d. Shearing Size Order No (H1), 3 colors (H4:H6), and hidden 0-stiffener rows (r=31, 44, 53)
+    if (
+      !excelSrc114.includes('options?.orderNo?.trim()') ||
+      !excelSrc114.includes('options?.bodyColor !== undefined') ||
+      !excelSrc114.includes('hasShelfStiffener') ||
+      !excelSrc114.includes('hasBoxStiffener') ||
+      !excelSrc114.includes('hasDoorStiffener')
+    ) {
+      failures114.push('excelExport.ts missing Shearing Size H1/H4/H5/H6 metadata or 0-stiffener row clearing')
+    }
+    if (
+      !edgeSrc114.includes('shOrderNo') ||
+      !edgeSrc114.includes('shBodyColor') ||
+      !edgeSrc114.includes('shTrolleyColor') ||
+      !edgeSrc114.includes('shDriveColor') ||
+      !edgeSrc114.includes('hasShelfStiff') ||
+      !edgeSrc114.includes('hasBoxStiff') ||
+      !edgeSrc114.includes('hasDoorStiff')
+    ) {
+      failures114.push('Edge calculate/index.ts missing order_no, 3 colors, or 0-stiffener row hiding in get_shearing_sheet')
+    }
+
+    // 2e. DB Floor Operator sanitizer keeps reminder/notes/special_notes/3-colors & excludes cancelled/resume
+    if (
+      !schemaSrc114.includes("'body_color', v_od->'body_color'") ||
+      !schemaSrc114.includes("'special_notes', v_od->'special_notes'") ||
+      !schemaSrc114.includes("'reminder', p_summary->'reminder'") ||
+      !schemaSrc114.includes("Only Owners or Administrators can resume an On Hold order.") ||
+      !patchSrc114.includes("Only Owners or Administrators can resume an On Hold order.")
+    ) {
+      failures114.push('schema.sql / patch_office_role.sql missing floor reminder/notes/3-color sanitizer or DB cancelled/on_hold guard')
+    }
+
+    if (failures114.length === 0) {
+      logResult(114, 'Floor Operator Queue Sync, Hidden Cancel/Resume, Floor Reminders, 3-Part Colors & Shearing Stiffener Hiding', 'PASSED',
+        'Verified synchronous drag-reorder persistence, Floor Operator hiding of cancelled/Resume/Cancel, visible Floor Reminder & Special Notes, Body/Trolley/Drive color fields in forms/UI/Shearing H4:H6 + Order No in H1, and zero-stiffener row hiding.')
+    } else {
+      logResult(114, 'Floor Operator Queue Sync, Hidden Cancel/Resume, Floor Reminders, 3-Part Colors & Shearing Stiffener Hiding', 'FAILED', failures114.join(' | '))
+    }
+  } catch (e) {
+    logResult(114, 'Floor Operator Queue Sync, Hidden Cancel/Resume, Floor Reminders, 3-Part Colors & Shearing Stiffener Hiding', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
