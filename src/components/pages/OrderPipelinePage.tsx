@@ -41,6 +41,8 @@ import {
 } from '../../lib/clientDirectory'
 import { EmptyGuide, Spinner, useSavePulse, useUI } from '../ui'
 import { getViewState, setViewState } from '../../lib/viewState'
+import { mergeOrderColorOptions, saveOrgOrderColorIfNew } from '../../lib/orderColors'
+import { ColorComboField } from '../ui/ColorComboField'
 import { ManufacturingStartModal } from '../ui/ManufacturingStartModal'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
 
@@ -53,15 +55,6 @@ interface Props {
 }
 
 type OrderSubTab = 'pending' | 'manufacturing' | 'dispatched' | 'vendors'
-
-const COLOR_PRESETS = [
-  'RAL 7032 STR (Pebble Grey)',
-  'RAL 7035 STR (Light Grey)',
-  'DA Grey STR',
-  'Off White STR',
-  'Siemens Grey',
-  'Blue & Grey',
-]
 
 export function OrderPipelinePage({
   session,
@@ -207,6 +200,15 @@ export function OrderPipelinePage({
 
   const fitters = useMemo(() => vendors.filter((v) => v.kind === 'fitter'), [vendors])
   const transporters = useMemo(() => vendors.filter((v) => v.kind === 'transporter'), [vendors])
+  const savedColorItems = useMemo(() => vendors.filter((v) => v.kind === 'color'), [vendors])
+  const colorOptions = useMemo(() => mergeOrderColorOptions(vendors, org.id), [vendors, org.id])
+
+  const handleSaveOrderColor = async (colorName: string, showToast = true) => {
+    await saveOrgOrderColorIfNew(session.token, org.id, colorName, colorOptions, (created) => {
+      setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
+    })
+    if (showToast) toast(`Saved color: ${colorName.trim()}`)
+  }
 
   const savedClients = useMemo(() => {
     try {
@@ -771,6 +773,11 @@ export function OrderPipelinePage({
     const cleanBodyColor = (editDraft.body_color || '').trim()
     const cleanTrolleyColor = (editDraft.trolley_color || '').trim()
     const cleanDriveColor = (editDraft.drive_color || '').trim()
+    await Promise.all([
+      cleanBodyColor ? handleSaveOrderColor(cleanBodyColor, false) : Promise.resolve(),
+      cleanTrolleyColor ? handleSaveOrderColor(cleanTrolleyColor, false) : Promise.resolve(),
+      cleanDriveColor ? handleSaveOrderColor(cleanDriveColor, false) : Promise.resolve(),
+    ])
     const colorSummary = formatOrderColorSummary({
       body_color: cleanBodyColor,
       trolley_color: cleanTrolleyColor,
@@ -2691,6 +2698,7 @@ export function OrderPipelinePage({
                 >
                   <option value="fitter">Installation Fitter</option>
                   <option value="transporter">Transportation Partner</option>
+                  <option value="color">Saved Order Color</option>
                 </select>
               </label>
               <label className="tiny font-bold">
@@ -2698,26 +2706,28 @@ export function OrderPipelinePage({
                 <input
                   type="text"
                   className="input sm"
-                  placeholder="e.g. Ramesh Fitter / VRL Logistics"
+                  placeholder={vendorTabKind === 'color' ? 'e.g. Signal Red / RAL 3020' : 'e.g. Ramesh Fitter / VRL Logistics'}
                   value={vendorTabName}
                   onChange={(e) => setVendorTabName(e.target.value)}
                   required
                   style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
-              <label className="tiny font-bold">
-                Phone (Optional)
-                <input
-                  type="text"
-                  className="input sm"
-                  placeholder="Contact number"
-                  value={vendorTabPhone}
-                  onChange={(e) => setVendorTabPhone(e.target.value)}
-                  style={{ width: '100%', marginTop: 3 }}
-                />
-              </label>
+              {vendorTabKind !== 'color' && (
+                <label className="tiny font-bold">
+                  Phone (Optional)
+                  <input
+                    type="text"
+                    className="input sm"
+                    placeholder="Contact number"
+                    value={vendorTabPhone}
+                    onChange={(e) => setVendorTabPhone(e.target.value)}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+              )}
               <button type="submit" className="btn primary sm">
-                + Save {vendorTabKind === 'fitter' ? 'Fitter' : 'Transporter'}
+                + Save {vendorTabKind === 'fitter' ? 'Fitter' : vendorTabKind === 'transporter' ? 'Transporter' : 'Color'}
               </button>
             </form>
           </div>
@@ -2755,6 +2765,24 @@ export function OrderPipelinePage({
                       <strong>{v.name}</strong>
                       {v.phone && <div className="tiny muted">{v.phone}</div>}
                     </div>
+                    <button type="button" className="btn ghost sm" style={{ fontSize: 11 }} onClick={() => handleDeleteVendor(v.id)}>
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="card" style={{ padding: 14, border: '1px solid #e2e8f0' }}>
+            <h3 style={{ margin: '0 0 10px', fontSize: 14 }}>Saved Order Colors ({savedColorItems.length})</h3>
+            {savedColorItems.length === 0 ? (
+              <p className="tiny muted">No custom colors saved yet. Custom colors typed on orders are saved automatically.</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {savedColorItems.map((v) => (
+                  <div key={v.id} className="row between" style={{ padding: '6px 10px', border: '1px solid #f1f5f9', borderRadius: 6, fontSize: 12 }}>
+                    <strong>{v.name}</strong>
                     <button type="button" className="btn ghost sm" style={{ fontSize: 11 }} onClick={() => handleDeleteVendor(v.id)}>
                       Remove
                     </button>
@@ -3047,57 +3075,55 @@ export function OrderPipelinePage({
                   </label>
                 </>
               )}
-              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
-                <label className="tiny font-bold">
-                  Body Color
-                  <input
-                    type="text"
-                    list="order-color-presets"
-                    className="input sm"
-                    placeholder="e.g. RAL 7035 STR"
-                    value={editDraft.body_color || ''}
-                    onChange={(e) => setEditDraft((d) => ({ ...d, body_color: e.target.value }))}
-                    style={{ width: '100%', marginTop: 3 }}
-                  />
-                </label>
-                <label className="tiny font-bold">
-                  Trolley Color
-                  <input
-                    type="text"
-                    list="order-color-presets"
-                    className="input sm"
-                    placeholder="e.g. DA Grey STR"
-                    value={editDraft.trolley_color || ''}
-                    onChange={(e) => setEditDraft((d) => ({ ...d, trolley_color: e.target.value }))}
-                    style={{ width: '100%', marginTop: 3 }}
-                  />
-                </label>
-                <label className="tiny font-bold">
-                  Drive Color
-                  <input
-                    type="text"
-                    list="order-color-presets"
-                    className="input sm"
-                    placeholder="e.g. Blue & Grey"
-                    value={editDraft.drive_color || ''}
-                    onChange={(e) => setEditDraft((d) => ({ ...d, drive_color: e.target.value }))}
-                    style={{ width: '100%', marginTop: 3 }}
-                  />
-                </label>
-                <datalist id="order-color-presets">
-                  {COLOR_PRESETS.map((c) => <option key={c} value={c} />)}
-                </datalist>
+              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+                <ColorComboField
+                  label="Body Color"
+                  value={editDraft.body_color || ''}
+                  placeholder="e.g. RAL 7035 STR"
+                  colorOptions={colorOptions}
+                  onChange={(val) => setEditDraft((d) => ({ ...d, body_color: val }))}
+                  onSaveColor={(c) => handleSaveOrderColor(c, true)}
+                />
+                <ColorComboField
+                  label="Trolley Color"
+                  value={editDraft.trolley_color || ''}
+                  placeholder="e.g. DA Grey STR"
+                  colorOptions={colorOptions}
+                  onChange={(val) => setEditDraft((d) => ({ ...d, trolley_color: val }))}
+                  onSaveColor={(c) => handleSaveOrderColor(c, true)}
+                />
+                <ColorComboField
+                  label="Drive Color"
+                  value={editDraft.drive_color || ''}
+                  placeholder="e.g. Blue & Grey"
+                  colorOptions={colorOptions}
+                  onChange={(val) => setEditDraft((d) => ({ ...d, drive_color: val }))}
+                  onSaveColor={(c) => handleSaveOrderColor(c, true)}
+                />
               </div>
               {!isOffice && (
                 <>
-                  <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
-                    Height Summary
+                  <label className="tiny font-bold">
+                    Height Summary (From QTN)
                     <input
                       type="text"
                       className="input sm"
-                      value={editDraft.height_display || ''}
-                      onChange={(e) => setEditDraft((d) => ({ ...d, height_display: e.target.value }))}
-                      style={{ width: '100%', marginTop: 3 }}
+                      value={editDraft.height_display || '—'}
+                      readOnly
+                      disabled={!isAdminOrOwner}
+                      onChange={(e) => isAdminOrOwner && setEditDraft((d) => ({ ...d, height_display: e.target.value }))}
+                      style={{ width: '100%', marginTop: 3, background: !isAdminOrOwner ? '#f8fafc' : undefined }}
+                    />
+                  </label>
+                  <label className="tiny font-bold">
+                    Body Total (From QTN)
+                    <input
+                      type="text"
+                      className="input sm font-mono"
+                      value={String(editDraft.body_total ?? 0)}
+                      readOnly
+                      disabled
+                      style={{ width: '100%', marginTop: 3, background: '#f8fafc' }}
                     />
                   </label>
                   <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
@@ -3593,7 +3619,11 @@ export function OrderPipelinePage({
         token={session.token}
         actorUsername={session.username}
         wb={wb}
+        vendors={vendors}
         saving={savingId === pendingPopupProject?.id}
+        onVendorAdded={(created) =>
+          setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
+        }
         onCancel={() => setPendingPopupProject(null)}
         onConfirm={handleConfirmMoveToPendingOrder}
       />

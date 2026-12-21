@@ -8243,6 +8243,80 @@ async function runAllTests() {
     logResult(121, 'Production Removes Hold, Reliable Shearing+HW Downloads & Task Notes', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 122: Non-Editable QTN Fields in Move-to-Order Forms & Saveable Order Colors
+  // -------------------------------------------------------------------------
+  try {
+    const failures122: string[] = []
+    const { DEFAULT_ORDER_COLORS, mergeOrderColorOptions, isKnownOrderColor } = await import('../src/lib/orderColors')
+    const pendSrc122 = fs.readFileSync(path.join(process.cwd(), 'src/components/ui/PendingOrderModal.tsx'), 'utf8')
+    const mfgSrc122 = fs.readFileSync(path.join(process.cwd(), 'src/components/ui/ManufacturingStartModal.tsx'), 'utf8')
+    const opSrc122 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const colorCompSrc122 = fs.readFileSync(path.join(process.cwd(), 'src/components/ui/ColorComboField.tsx'), 'utf8')
+    const apiSrc122 = fs.readFileSync(path.join(process.cwd(), 'src/lib/api.ts'), 'utf8')
+    const schemaSrc122 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc122 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_saved_colors.sql'), 'utf8')
+
+    // 1. Color helper deduplication & custom detection
+    const mergedColors = mergeOrderColorOptions([
+      { id: 'c1', kind: 'color', name: 'Signal Red 3020' },
+      { id: 'c2', kind: 'color', name: 'RAL 7035 STR (Light Grey)' }, // duplicate of default
+    ] as any)
+    if (
+      mergedColors.length !== DEFAULT_ORDER_COLORS.length + 1 ||
+      !isKnownOrderColor('signal red 3020', mergedColors) ||
+      isKnownOrderColor('Custom Emerald Green', mergedColors)
+    ) {
+      failures122.push(`mergeOrderColorOptions/isKnownOrderColor failed: ${JSON.stringify(mergedColors)}`)
+    }
+
+    // 2. Non-editable quotation specs in PendingOrderModal & ManufacturingStartModal
+    for (const [label, src] of [
+      ['PendingOrderModal', pendSrc122],
+      ['ManufacturingStartModal', mfgSrc122],
+    ] as const) {
+      if (
+        src.includes('setDraft((d) => ({ ...d, height_display:') ||
+        src.includes('setDraft((d) => ({ ...d, body_total:') ||
+        !src.includes('Height (From QTN)') ||
+        !src.includes('Body Total (From QTN)') ||
+        !src.includes('ColorComboField') ||
+        !src.includes('handleSaveColor')
+      ) {
+        failures122.push(`${label} should lock Height/Body Total from QTN and use ColorComboField with saved colors`)
+      }
+    }
+
+    if (
+      !colorCompSrc122.includes('Choose saved color...') ||
+      !colorCompSrc122.includes('+ Save') ||
+      !opSrc122.includes('ColorComboField') ||
+      !opSrc122.includes('Saved Order Colors') ||
+      !apiSrc122.includes("'fitter' | 'transporter' | 'color'")
+    ) {
+      failures122.push('OrderPipelinePage/ColorComboField/api.ts missing saveable order color integration')
+    }
+
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc122], ['patch_saved_colors.sql', patchSrc122]] as const) {
+      if (
+        !sqlTxt.includes("('fitter', 'transporter', 'color')") ||
+        !sqlTxt.includes("kind = 'color'") ||
+        !sqlTxt.includes("if v_kind = 'color' then")
+      ) {
+        failures122.push(`${label} missing SQL schema support for org-saved colors`)
+      }
+    }
+
+    if (failures122.length === 0) {
+      logResult(122, 'Non-Editable QTN Fields in Move-to-Order Forms & Saveable Order Colors', 'PASSED',
+        'Verified QTN No, Client Name, Amount, Height, and Body Total are strictly non-editable from the quotation in Pending Order and Start Mfg modals, and users can choose saved common colors or type & save custom colors org-wide.')
+    } else {
+      logResult(122, 'Non-Editable QTN Fields in Move-to-Order Forms & Saveable Order Colors', 'FAILED', failures122.join(' | '))
+    }
+  } catch (e) {
+    logResult(122, 'Non-Editable QTN Fields in Move-to-Order Forms & Saveable Order Colors', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -65,7 +65,7 @@ export type ProjectStatus =
   | 'archived'
   | 'draft'
 
-export type OrderVendorKind = 'fitter' | 'transporter'
+export type OrderVendorKind = 'fitter' | 'transporter' | 'color'
 
 export interface OrderVendor {
   id: string
@@ -1002,14 +1002,15 @@ export const api = {
   orderAssignNextNumber: (token: string, org: string): Promise<string> =>
     rpc<string>('order_assign_next_number', { p_token: token, p_org: org }),
   orderVendorList: async (token: string, org: string): Promise<OrderVendor[]> => {
-    const res = await rpc<OrderVendor[] | { fitters?: OrderVendor[]; transporters?: OrderVendor[] }>(
+    const res = await rpc<OrderVendor[] | { fitters?: OrderVendor[]; transporters?: OrderVendor[]; colors?: OrderVendor[] }>(
       'order_vendor_list',
       { p_token: token, p_org: org },
     )
     if (Array.isArray(res)) return res
     const fitters = Array.isArray(res?.fitters) ? res.fitters : []
     const transporters = Array.isArray(res?.transporters) ? res.transporters : []
-    return [...fitters, ...transporters]
+    const colors = Array.isArray(res?.colors) ? res.colors : []
+    return [...fitters, ...transporters, ...colors]
   },
   orderVendorUpsert: (
     token: string,

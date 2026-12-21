@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { Member, OrderVendor, OrderVendorKind, Org, Project, api } from '../../lib/api'
 import { Workbook } from '../../lib/engine'
 import { inr, resolveQuotationAmounts } from '../../lib/format'
@@ -11,17 +11,10 @@ import {
   normalizeOrderDetails,
   OrderDetails,
 } from '../../lib/orderWorkflow'
+import { mergeOrderColorOptions, saveOrgOrderColorIfNew } from '../../lib/orderColors'
 import { getEffectiveProjectSharedWith, getSavedClients, resolveSharedStaffNames } from '../../lib/clientDirectory'
 import { Spinner, useUI } from '../ui'
-
-const COLOR_PRESETS = [
-  'RAL 7032 STR (Pebble Grey)',
-  'RAL 7035 STR (Light Grey)',
-  'DA Grey STR',
-  'Off White STR',
-  'Siemens Grey',
-  'Blue & Grey',
-]
+import { ColorComboField } from './ColorComboField'
 
 interface Props {
   open: boolean
@@ -75,7 +68,17 @@ export function ManufacturingStartModal({
     setInlineVendorPhone('')
   }, [open, project, wb])
 
+  const colorOptions = useMemo(
+    () => mergeOrderColorOptions(vendors, org?.id),
+    [vendors, org?.id],
+  )
+
   if (!open || !project) return null
+
+  const handleSaveColor = async (colorName: string, showToast = true) => {
+    await saveOrgOrderColorIfNew(token, org.id, colorName, colorOptions, onVendorAdded)
+    if (showToast) toast(`Saved color: ${colorName.trim()}`)
+  }
 
   const fitters = vendors.filter((v) => v.kind === 'fitter')
   const transporters = vendors.filter((v) => v.kind === 'transporter')
@@ -144,8 +147,19 @@ export function ManufacturingStartModal({
     try {
       const matchedFitter = fitters.find((f) => f.id === draft.fitter_id)
       const matchedTrans = transporters.find((t) => t.id === draft.transporter_id)
+      const cleanBodyColor = (draft.body_color || '').trim()
+      const cleanTrolleyColor = (draft.trolley_color || '').trim()
+      const cleanDriveColor = (draft.drive_color || '').trim()
+      await Promise.all([
+        cleanBodyColor ? handleSaveColor(cleanBodyColor, false) : Promise.resolve(),
+        cleanTrolleyColor ? handleSaveColor(cleanTrolleyColor, false) : Promise.resolve(),
+        cleanDriveColor ? handleSaveColor(cleanDriveColor, false) : Promise.resolve(),
+      ])
       let finalDetails: OrderDetails = {
         ...draft,
+        body_color: cleanBodyColor,
+        trolley_color: cleanTrolleyColor,
+        drive_color: cleanDriveColor,
         color: formatOrderColorSummary(draft),
         fitter_name: matchedFitter?.name || draft.fitter_name || '',
         transporter_name: matchedTrans?.name || draft.transporter_name || '',
@@ -186,11 +200,11 @@ export function ManufacturingStartModal({
 
         <form onSubmit={handleSubmit}>
           <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {/* Context Bar */}
+            {/* Read-Only Quotation & Order Context Bar */}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
                 gap: 8,
                 padding: '9px 12px',
                 borderRadius: 6,
@@ -212,6 +226,14 @@ export function ManufacturingStartModal({
               <div>
                 <div className="tiny muted">Client Name</div>
                 <strong style={{ color: '#0f172a', wordBreak: 'break-word' }}>{clientName}</strong>
+              </div>
+              <div>
+                <div className="tiny muted">Height (From QTN)</div>
+                <strong style={{ color: '#0f172a', wordBreak: 'break-word' }}>{draft.height_display || '—'}</strong>
+              </div>
+              <div>
+                <div className="tiny muted">Body Total (From QTN)</div>
+                <strong className="font-mono" style={{ color: '#0f172a' }}>{draft.body_total ?? 0}</strong>
               </div>
               <div style={{ textAlign: 'right' }}>
                 <div className="tiny muted">Amount</div>
@@ -258,69 +280,34 @@ export function ManufacturingStartModal({
                 />
               </label>
 
-              <label className="tiny font-bold">
-                Height
-                <input
-                  type="text"
-                  className="input sm"
-                  value={draft.height_display || ''}
-                  onChange={(e) => setDraft((d) => ({ ...d, height_display: e.target.value }))}
-                  style={{ width: '100%', marginTop: 3 }}
+              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+                <ColorComboField
+                  label="Body Color"
+                  value={draft.body_color || ''}
+                  placeholder="e.g. RAL 7035 STR"
+                  colorOptions={colorOptions}
+                  disabled={busy}
+                  onChange={(val) => setDraft((d) => ({ ...d, body_color: val, color: formatOrderColorSummary({ ...d, body_color: val }) }))}
+                  onSaveColor={(c) => handleSaveColor(c, true)}
                 />
-              </label>
-
-              <label className="tiny font-bold">
-                Body Total
-                <input
-                  type="number"
-                  min={0}
-                  className="input sm font-mono"
-                  value={draft.body_total ?? 0}
-                  onChange={(e) => setDraft((d) => ({ ...d, body_total: Math.max(0, Number(e.target.value) || 0) }))}
-                  style={{ width: '100%', marginTop: 3 }}
+                <ColorComboField
+                  label="Trolley Color"
+                  value={draft.trolley_color || ''}
+                  placeholder="e.g. RAL 7032 STR"
+                  colorOptions={colorOptions}
+                  disabled={busy}
+                  onChange={(val) => setDraft((d) => ({ ...d, trolley_color: val, color: formatOrderColorSummary({ ...d, trolley_color: val }) }))}
+                  onSaveColor={(c) => handleSaveColor(c, true)}
                 />
-              </label>
-
-              <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8 }}>
-                <label className="tiny font-bold">
-                  Body Color
-                  <input
-                    type="text"
-                    list="mfg-start-colors"
-                    className="input sm"
-                    placeholder="e.g. RAL 7035 STR"
-                    value={draft.body_color || ''}
-                    onChange={(e) => setDraft((d) => ({ ...d, body_color: e.target.value, color: formatOrderColorSummary({ ...d, body_color: e.target.value }) }))}
-                    style={{ width: '100%', marginTop: 3 }}
-                  />
-                </label>
-                <label className="tiny font-bold">
-                  Trolley Color
-                  <input
-                    type="text"
-                    list="mfg-start-colors"
-                    className="input sm"
-                    placeholder="e.g. RAL 7032 STR"
-                    value={draft.trolley_color || ''}
-                    onChange={(e) => setDraft((d) => ({ ...d, trolley_color: e.target.value, color: formatOrderColorSummary({ ...d, trolley_color: e.target.value }) }))}
-                    style={{ width: '100%', marginTop: 3 }}
-                  />
-                </label>
-                <label className="tiny font-bold">
-                  Drive Color
-                  <input
-                    type="text"
-                    list="mfg-start-colors"
-                    className="input sm"
-                    placeholder="e.g. Blue & Grey"
-                    value={draft.drive_color || ''}
-                    onChange={(e) => setDraft((d) => ({ ...d, drive_color: e.target.value, color: formatOrderColorSummary({ ...d, drive_color: e.target.value }) }))}
-                    style={{ width: '100%', marginTop: 3 }}
-                  />
-                </label>
-                <datalist id="mfg-start-colors">
-                  {COLOR_PRESETS.map((c) => <option key={c} value={c} />)}
-                </datalist>
+                <ColorComboField
+                  label="Drive Color"
+                  value={draft.drive_color || ''}
+                  placeholder="e.g. Blue & Grey"
+                  colorOptions={colorOptions}
+                  disabled={busy}
+                  onChange={(val) => setDraft((d) => ({ ...d, drive_color: val, color: formatOrderColorSummary({ ...d, drive_color: val }) }))}
+                  onSaveColor={(c) => handleSaveColor(c, true)}
+                />
               </div>
 
               <label className="tiny font-bold">
