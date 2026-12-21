@@ -1,6 +1,14 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js'
 import type { Overrides } from './engine'
 import type { SupaConfig } from './config'
+import {
+  emitOrgSync,
+  getActiveSyncOrgId,
+  getClientTabId,
+  OrgSyncCursor,
+  OrgSyncScope,
+  registerOrgSyncBridge,
+} from './orgSync'
 
 export interface User {
   user_id: string
@@ -90,6 +98,24 @@ export interface ProjectRevision {
   verification_signature?: string
 }
 
+export interface ProjectEditLock {
+  user_id: string
+  username: string
+  locked_at: string
+  expires_at: string
+  is_mine?: boolean
+}
+
+export interface ProjectLockResult {
+  acquired: boolean
+  project_id: string
+  locked_by_user_id?: string
+  locked_by_username?: string
+  locked_at?: string
+  expires_at?: string
+  is_mine?: boolean
+}
+
 export interface Project {
   id: string
   org_id?: string
@@ -109,6 +135,7 @@ export interface Project {
   total: number | null
   summary?: any
   verification_signature?: string
+  active_lock?: ProjectEditLock | null
   is_archived: boolean
   shared_with?: string[]
   created_by: string | null
@@ -208,6 +235,7 @@ const dashboardStatsMemCache = new Map<string, { ts: number; promise: Promise<Da
 const PROJECT_LIST_CACHE_TTL_MS = 60_000
 const SHORT_MEM_CACHE_TTL_MS = 20_000
 const slimListProjectIds = new Set<string>()
+const projectOrgMap = new Map<string, string>()
 
 export function clearApiSessionCaches() {
   worksheetsMemCache.clear()
@@ -217,6 +245,7 @@ export function clearApiSessionCaches() {
   templateListMemCache.clear()
   dashboardStatsMemCache.clear()
   slimListProjectIds.clear()
+  projectOrgMap.clear()
 }
 
 export function invalidateOrgMembersCache(orgId?: string) {
@@ -316,14 +345,38 @@ export const tokenStore = {
 }
 
 let client: SupabaseClient | null = null
+let supaConfigRef: SupaConfig | null = null
 export function initClient(cfg: SupaConfig) {
-  client = createClient(cfg.url.trim(), cfg.anonKey.trim(), {
+  supaConfigRef = { url: cfg.url.trim(), anonKey: cfg.anonKey.trim() }
+  client = createClient(supaConfigRef.url, supaConfigRef.anonKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 }
 export function getSupabaseClient(): SupabaseClient | null {
   return client
 }
+
+registerOrgSyncBridge({
+  getSupabaseClient,
+  invalidateCaches: (orgId: string, scopes: OrgSyncScope[]) => {
+    const s = new Set(scopes)
+    if (s.has('projects') || s.has('locks') || s.has('clients')) {
+      invalidateProjectListCache(orgId)
+    }
+    if (s.has('members') || s.has('org')) {
+      invalidateOrgMembersCache(orgId)
+      orgListMemCache.clear()
+    }
+    if (s.has('templates')) {
+      invalidateTemplateListCache(orgId)
+      worksheetsMemCache.clear()
+    }
+  },
+  fetchSyncState: async (token: string, orgId: string) => {
+    if (!client) return null
+    return rpc<OrgSyncCursor>('org_sync_state', { p_token: token, p_org: orgId })
+  },
+})
 
 async function rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {
   if (!client) throw new Error('Database is not configured.')
@@ -396,6 +449,7 @@ export const api = {
   orgUpdateRole: async (token: string, org: string, userId: string, role: string) => {
     const res = await rpc<void>('org_update_member_role', { p_token: token, p_org: org, p_user_id: userId, p_new_role: role })
     invalidateOrgMembersCache(org)
+    emitOrgSync(org, ['members', 'org', 'activity'])
     return res
   },
   verifyPassword: (token: string, password: string) =>
@@ -403,26 +457,31 @@ export const api = {
   orgRemoveMember: async (token: string, org: string, userId: string) => {
     const res = await rpc<void>('org_remove_member', { p_token: token, p_org: org, p_user_id: userId })
     invalidateOrgMembersCache(org)
+    emitOrgSync(org, ['members', 'org', 'activity'])
     return res
   },
-  orgAdminChangeMemberPassword: (
+  orgAdminChangeMemberPassword: async (
     token: string,
     org: string,
     userId: string,
     newPassword: string,
     adminPassword?: string,
-  ) =>
-    rpc<{ success: boolean; username: string; user_id: string }>('org_admin_change_member_password', {
+  ) => {
+    const res = await rpc<{ success: boolean; username: string; user_id: string }>('org_admin_change_member_password', {
       p_token: token,
       p_org: org,
       p_user_id: userId,
       p_new_password: newPassword,
       p_admin_password: adminPassword ?? null,
-    }),
+    })
+    emitOrgSync(org, ['members', 'activity'])
+    return res
+  },
   orgLeave: async (token: string, org: string) => {
     const res = await rpc<void>('org_leave', { p_token: token, p_org: org })
     orgListMemCache.clear()
     invalidateOrgMembersCache(org)
+    emitOrgSync(org, ['members', 'org'])
     return res
   },
   orgJoinRequests: (token: string, org: string) =>
@@ -435,19 +494,26 @@ export const api = {
       p_role: role,
     })
     invalidateOrgMembersCache(org)
+    emitOrgSync(org, ['members', 'org', 'activity'])
     return res
   },
-  orgRejectJoinRequest: (token: string, org: string, requestId: string) =>
-    rpc<{ success: boolean }>('org_join_request_reject', {
+  orgRejectJoinRequest: async (token: string, org: string, requestId: string) => {
+    const res = await rpc<{ success: boolean }>('org_join_request_reject', {
       p_token: token,
       p_org: org,
       p_request_id: requestId,
-    }),
-  orgRotateCode: (token: string, org: string) =>
-    rpc<{ code: string; code_rotated_at: string }>('org_rotate_code', {
+    })
+    emitOrgSync(org, ['members', 'activity'])
+    return res
+  },
+  orgRotateCode: async (token: string, org: string) => {
+    const res = await rpc<{ code: string; code_rotated_at: string }>('org_rotate_code', {
       p_token: token,
       p_org: org,
-    }),
+    })
+    emitOrgSync(org, ['org', 'activity'])
+    return res
+  },
 
   // ---- Templates
   templateList: (token: string, org: string, forceRefresh = false) => {
@@ -480,6 +546,7 @@ export const api = {
       p_draft_id: draftId ?? null,
     })
     invalidateTemplateListCache(org)
+    emitOrgSync(org, ['templates'])
     return res
   },
   templatePublish: async (
@@ -499,6 +566,7 @@ export const api = {
       p_draft_id: draftId ?? null,
     })
     invalidateTemplateListCache(org)
+    emitOrgSync(org, ['templates', 'org', 'activity'])
     return res
   },
   templateSetDefault: async (token: string, org: string, templateId: string) => {
@@ -508,6 +576,7 @@ export const api = {
       p_template_id: templateId,
     })
     invalidateTemplateListCache(org)
+    emitOrgSync(org, ['templates', 'org'])
     return res
   },
   templateDelete: async (token: string, org: string, templateId: string) => {
@@ -517,6 +586,7 @@ export const api = {
       p_template_id: templateId,
     })
     invalidateTemplateListCache(org)
+    emitOrgSync(org, ['templates'])
     return res
   },
   templateUpdate: async (
@@ -536,6 +606,7 @@ export const api = {
       p_definition: definition,
     })
     invalidateTemplateListCache(org)
+    emitOrgSync(org, ['templates'])
     return res
   },
 
@@ -554,8 +625,11 @@ export const api = {
       .then((rows) => {
         if (Array.isArray(rows)) {
           for (const row of rows) {
-            if (row?.id && !row.template_snapshot?.definition) {
-              slimListProjectIds.add(row.id)
+            if (row?.id) {
+              projectOrgMap.set(row.id, org)
+              if (!row.template_snapshot?.definition) {
+                slimListProjectIds.add(row.id)
+              }
             }
           }
         }
@@ -572,7 +646,10 @@ export const api = {
   },
   projectGet: async (token: string, id: string) => {
     const proj = await rpc<Project>('project_get', { p_token: token, p_id: id })
-    if (proj?.id) slimListProjectIds.delete(proj.id)
+    if (proj?.id) {
+      slimListProjectIds.delete(proj.id)
+      if (proj.org_id) projectOrgMap.set(proj.id, proj.org_id)
+    }
     if (proj && typeof proj === 'object') {
       try {
         Object.defineProperty(proj, '__hydratedFull', { value: true, enumerable: false, configurable: true })
@@ -580,6 +657,59 @@ export const api = {
     }
     return proj
   },
+  projectAcquireLock: async (token: string, projectId: string) => {
+    const res = await rpc<ProjectLockResult>('project_acquire_lock', {
+      p_token: token,
+      p_id: projectId,
+      p_tab_id: getClientTabId(),
+    })
+    const targetOrg = projectOrgMap.get(projectId) || getActiveSyncOrgId()
+    if (res?.acquired) {
+      emitOrgSync(targetOrg, ['locks', 'projects'])
+    }
+    return res
+  },
+  projectHeartbeatLock: (token: string, projectId: string) =>
+    rpc<ProjectLockResult>('project_acquire_lock', {
+      p_token: token,
+      p_id: projectId,
+      p_tab_id: getClientTabId(),
+    }),
+  projectReleaseLock: async (token: string, projectId?: string | null) => {
+    const res = await rpc<{ released: boolean }>('project_release_lock', {
+      p_token: token,
+      p_id: projectId ?? null,
+      p_tab_id: getClientTabId(),
+    }).catch(() => ({ released: false }))
+    const targetOrg = (projectId ? projectOrgMap.get(projectId) : null) || getActiveSyncOrgId()
+    if (res?.released) {
+      emitOrgSync(targetOrg, ['locks', 'projects'])
+    }
+    return res
+  },
+  projectReleaseLockKeepalive: (token: string, projectId?: string | null) => {
+    if (!supaConfigRef?.url || !supaConfigRef?.anonKey || !token) return
+    try {
+      void fetch(`${supaConfigRef.url}/rest/v1/rpc/project_release_lock`, {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          apikey: supaConfigRef.anonKey,
+          Authorization: `Bearer ${supaConfigRef.anonKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          p_token: token,
+          p_id: projectId ?? null,
+          p_tab_id: getClientTabId(),
+        }),
+      })
+    } catch {
+      /* ignore keepalive errors on unload */
+    }
+  },
+  orgSyncState: (token: string, org: string) =>
+    rpc<OrgSyncCursor>('org_sync_state', { p_token: token, p_org: org }),
   projectCreate: async (
     token: string,
     org: string,
@@ -601,6 +731,8 @@ export const api = {
       p_summary: summary,
     })
     invalidateProjectListCache(org)
+    if (res?.id) projectOrgMap.set(res.id, org)
+    emitOrgSync(org, ['projects', 'activity'])
     return res
   },
   projectUpdate: async (
@@ -654,6 +786,7 @@ export const api = {
       p_note: note ?? null,
     })
     invalidateProjectListCache()
+    emitOrgSync(projectOrgMap.get(id) || getActiveSyncOrgId(), ['projects', 'activity'])
     return res
   },
   projectDuplicate: async (token: string, id: string, newName: string, useLatestTemplate = false) => {
@@ -664,6 +797,9 @@ export const api = {
       p_use_latest_template: useLatestTemplate,
     })
     invalidateProjectListCache()
+    const targetOrg = projectOrgMap.get(id) || getActiveSyncOrgId()
+    if (res?.id && targetOrg) projectOrgMap.set(res.id, targetOrg)
+    emitOrgSync(targetOrg, ['projects', 'activity'])
     return res
   },
   projectRecalculateTemplate: async (
@@ -685,16 +821,19 @@ export const api = {
       p_summary: summary,
     })
     invalidateProjectListCache()
+    emitOrgSync(projectOrgMap.get(id) || getActiveSyncOrgId(), ['projects', 'activity'])
     return res
   },
   projectArchive: async (token: string, id: string, archive: boolean) => {
     const res = await rpc<void>('project_archive', { p_token: token, p_id: id, p_archive: archive })
     invalidateProjectListCache()
+    emitOrgSync(projectOrgMap.get(id) || getActiveSyncOrgId(), ['projects', 'locks', 'activity'])
     return res
   },
   projectDelete: async (token: string, id: string) => {
     const res = await rpc<void>('project_delete', { p_token: token, p_id: id })
     invalidateProjectListCache()
+    emitOrgSync(projectOrgMap.get(id) || getActiveSyncOrgId(), ['projects', 'locks', 'activity'])
     return res
   },
   projectVerifyQuotation: (projectId: string, revision?: number, claimedTotal?: number) =>
@@ -891,8 +1030,8 @@ export const api = {
   },
 
   // ---- Direct Email Staff Provisioning (Owner-Only)
-  orgInviteMember: (token: string, org: string, email: string, role = 'member') =>
-    rpc<{
+  orgInviteMember: async (token: string, org: string, email: string, role = 'member') => {
+    const res = await rpc<{
       user_id: string
       username: string
       email: string
@@ -905,7 +1044,11 @@ export const api = {
       p_org: org,
       p_email: email,
       p_role: role,
-    }),
+    })
+    invalidateOrgMembersCache(org)
+    emitOrgSync(org, ['members', 'org', 'activity'])
+    return res
+  },
   orgAcceptInvite: (token: string, inviteToken: string) =>
     rpc<{ org_id: string; name: string; role: string }>('org_accept_invite', {
       p_token: token,
@@ -968,7 +1111,12 @@ export const api = {
         ...(payload.source ? { source: payload.source } : {}),
         ...(payload.logKind ? { log_kind: payload.logKind } : {}),
       },
-    }).catch(() => ({ success: false }))
+    })
+      .then((res) => {
+        emitOrgSync(orgId, ['activity'])
+        return res
+      })
+      .catch(() => ({ success: false }))
   },
   activityList: (token: string, org: string, limit = 50) =>
     rpc<ActivityItem[]>('activity_list', { p_token: token, p_org: org, p_limit: limit }),
@@ -991,16 +1139,25 @@ export const api = {
   // ---- Client Directory (Strictly RPC - No direct client-side table access)
   clientList: (token: string, org: string): Promise<any[]> =>
     rpc<any[]>('client_list', { p_token: token, p_org: org }),
-  clientUpsert: (token: string, org: string, clientData: any): Promise<any> =>
-    rpc<any>('client_upsert', { p_token: token, p_org: org, p_client: clientData }),
-  clientDelete: (token: string, org: string, clientId: string): Promise<void> =>
-    rpc<void>('client_delete', { p_token: token, p_org: org, p_client_id: clientId }),
+  clientUpsert: async (token: string, org: string, clientData: any): Promise<any> => {
+    const res = await rpc<any>('client_upsert', { p_token: token, p_org: org, p_client: clientData })
+    emitOrgSync(org, ['clients', 'projects'])
+    return res
+  },
+  clientDelete: async (token: string, org: string, clientId: string): Promise<void> => {
+    const res = await rpc<void>('client_delete', { p_token: token, p_org: org, p_client_id: clientId })
+    emitOrgSync(org, ['clients', 'projects'])
+    return res
+  },
 
   // ---- Business Profile (Strictly RPC - No direct client-side table access)
   businessProfileGet: (token: string, org: string): Promise<any> =>
     rpc<any>('business_profile_get', { p_token: token, p_org: org }),
-  businessProfileSave: (token: string, org: string, profile: any): Promise<any> =>
-    rpc<any>('business_profile_save', { p_token: token, p_org: org, p_profile: profile }),
+  businessProfileSave: async (token: string, org: string, profile: any): Promise<any> => {
+    const res = await rpc<any>('business_profile_save', { p_token: token, p_org: org, p_profile: profile })
+    emitOrgSync(org, ['business'])
+    return res
+  },
 
   // ---- Order Management & Fitters/Transporters (Owner/Admin Only RPCs)
   orderAssignNextNumber: (token: string, org: string): Promise<string> =>
@@ -1016,20 +1173,26 @@ export const api = {
     const colors = Array.isArray(res?.colors) ? res.colors : []
     return [...fitters, ...transporters, ...colors]
   },
-  orderVendorUpsert: (
+  orderVendorUpsert: async (
     token: string,
     org: string,
     kind: OrderVendorKind,
     name: string,
     phone = '',
-  ): Promise<OrderVendor> =>
-    rpc<OrderVendor>('order_vendor_upsert', {
+  ): Promise<OrderVendor> => {
+    const res = await rpc<OrderVendor>('order_vendor_upsert', {
       p_token: token,
       p_org: org,
       p_kind: kind,
       p_name: name,
       p_phone: phone,
-    }),
-  orderVendorDelete: (token: string, org: string, id: string): Promise<void> =>
-    rpc<void>('order_vendor_delete', { p_token: token, p_org: org, p_id: id }),
+    })
+    emitOrgSync(org, ['vendors'])
+    return res
+  },
+  orderVendorDelete: async (token: string, org: string, id: string): Promise<void> => {
+    const res = await rpc<void>('order_vendor_delete', { p_token: token, p_org: org, p_id: id })
+    emitOrgSync(org, ['vendors'])
+    return res
+  },
 }

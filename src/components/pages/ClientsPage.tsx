@@ -18,6 +18,7 @@ import {
 } from '../../lib/clientDirectory'
 import { EmptyGuide, Icon, useCopy, useSavePulse, useUI } from '../ui'
 import { getViewState, setViewState } from '../../lib/viewState'
+import { useOrgSync } from '../../lib/orgSync'
 
 interface Props {
   session: Session
@@ -111,6 +112,30 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
         .catch(() => {})
     }
   }, [org.role, session.token, org.id, session.username])
+
+  useOrgSync(org.id, ['clients', 'projects', 'locks', 'members'], (changed) => {
+    if (changed.includes('clients')) {
+      fetchClientsFromSupabase(session.token, org.id)
+        .then((fresh) => setClients(fresh))
+        .catch(() => {})
+    }
+    if (changed.includes('projects') || changed.includes('locks') || changed.includes('clients')) {
+      api.projectList(session.token, org.id, true, true)
+        .then((rows) => { if (Array.isArray(rows)) setProjects(rows) })
+        .catch(() => {})
+    }
+    if (changed.includes('members') && org.role !== 'viewer') {
+      api.orgMembers(session.token, org.id, true)
+        .then((members) => {
+          if (Array.isArray(members)) {
+            setOrgStaffMembers(
+              members.filter((m) => m.username !== session.username && m.role !== 'viewer'),
+            )
+          }
+        })
+        .catch(() => {})
+    }
+  })
 
   const canManageClientShare =
     isOwnerOrAdmin ||

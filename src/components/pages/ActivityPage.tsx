@@ -4,6 +4,7 @@ import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { cleanDiffText } from '../../lib/revision'
 import { fetchClientIp, formatAuditDevice, formatAuditNetwork, getCachedClientIp } from '../../lib/clientInfo'
 import { matchesDateRange } from '../../lib/userRecent'
+import { useOrgSync } from '../../lib/orgSync'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -47,13 +48,14 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
   const [filtersOpen, setFiltersOpen] = useState(false)
   const PAGE_SIZE = 20
 
-  const loadActivity = async () => {
+  const loadActivity = async (silentArg: boolean | unknown = false) => {
+    const silent = silentArg === true
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const [data, projs, members] = await Promise.all([
         api.activityList(session.token, org.id, 1000),
-        api.projectList(session.token, org.id, true).catch(() => []),
-        api.orgMembers(session.token, org.id).catch(() => []),
+        api.projectList(session.token, org.id, true, silent).catch(() => []),
+        api.orgMembers(session.token, org.id, silent).catch(() => []),
       ])
       setLogs(Array.isArray(data) ? data : [])
       setOrgMembers(Array.isArray(members) ? members : [])
@@ -69,7 +71,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       ) as string[]
 
       const revMap = new Map<string, any[]>()
-      if (uniqueProjectIds.length > 0) {
+      if (uniqueProjectIds.length > 0 && !silent) {
         try {
           const fullProjs = await Promise.all(
             uniqueProjectIds.slice(0, 12).map((pid) => api.projectGet(session.token, pid).catch(() => null))
@@ -89,11 +91,11 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       }
 
       setProjectMap(pMap)
-      setProjectRevisionsMap(revMap)
+      if (!silent || revMap.size > 0) setProjectRevisionsMap(revMap)
     } catch (e) {
-      toast((e as Error).message, 'err')
+      if (!silent) toast((e as Error).message, 'err')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -101,6 +103,10 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
     loadActivity()
     fetchClientIp().then(setClientIp).catch(() => {})
   }, [org.id])
+
+  useOrgSync(org.id, ['activity', 'projects', 'members'], () => {
+    void loadActivity(true)
+  })
 
   const ownerUsername = (org.role === 'owner' || org.role === 'admin') ? session.username : undefined
 

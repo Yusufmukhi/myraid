@@ -38,6 +38,7 @@ import {
 } from '../lib/userRecent'
 import { Navigation, NavTab } from './Navigation'
 import { saveScrollPosition, restoreScrollPosition } from '../lib/viewState'
+import { setActiveSyncOrgId, startOrgSync, useOrgSync } from '../lib/orgSync'
 import { Dashboard } from './pages/Dashboard'
 const ActivityPage = lazy(() => import('./pages/ActivityPage').then((m) => ({ default: m.ActivityPage })))
 const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })))
@@ -118,6 +119,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       clearTimeout(timer)
     }
   }, [session.token, org.id, isAdminOrOwner])
+
+  const activeLockProjectIdRef = useRef<string | null>(null)
+  const [openLockBlockModal, setOpenLockBlockModal] = useState<{
+    projectName: string
+    lockedBy: string
+  } | null>(null)
 
   const [justCreatedProjectId, setJustCreatedProjectId] = useState<string | null>(() => {
     try {
@@ -351,10 +358,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }
 
   // Load all projects for current organisation
-  const loadProjects = useCallback(async (selectId?: string) => {
+  const loadProjects = useCallback(async (selectId?: string, opts?: { silent?: boolean }) => {
+    const isSilent = Boolean(opts?.silent)
     try {
-      setLoading(true)
-      const res = await api.projectList(session.token, org.id, true)
+      if (!isSilent) setLoading(true)
+      const res = await api.projectList(session.token, org.id, true, isSilent)
       const list = Array.isArray(res) ? res : []
       setProjects(list)
 
@@ -392,20 +400,164 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           : list
         if (userProjects.length > 0) {
           const orderedRecent = getRecentProjectsForUser(userProjects, org.id, session.username, session.user_id)
-          const active = orderedRecent.find((p) => !p.is_archived) || orderedRecent[0]
+          const active = orderedRecent.find((p) => !p.is_archived && (!p.active_lock || p.active_lock.is_mine)) || orderedRecent.find((p) => !p.is_archived) || orderedRecent[0]
           setCurrentProject(active)
+        }
+      } else if (isSilent && currentProject?.id) {
+        const latestRow = list.find((p) => p.id === currentProject.id)
+        if (
+          latestRow &&
+          latestRow.updated_at &&
+          currentProject.updated_at &&
+          latestRow.updated_at !== currentProject.updated_at &&
+          !calculatorDirty &&
+          !hasUnsavedChanges
+        ) {
+          api.projectGet(session.token, currentProject.id)
+            .then((fresh) => {
+              if (!fresh) return
+              try {
+                const cloned = JSON.parse(JSON.stringify(fresh))
+                lastSavedProjectSnapshotRef.current = cloned
+                setSavedProjectBaseline(cloned)
+              } catch {
+                lastSavedProjectSnapshotRef.current = fresh
+                setSavedProjectBaseline(fresh)
+              }
+              setCurrentProject(fresh)
+            })
+            .catch(() => {})
         }
       }
     } catch (e) {
-      toast((e as Error).message, 'err')
+      if (!isSilent) toast((e as Error).message, 'err')
     } finally {
-      setLoading(false)
+      if (!isSilent) setLoading(false)
     }
-  }, [session.token, session.user_id, session.username, org.id, currentProject, isAdminOrOwner, toast])
+  }, [session.token, session.user_id, session.username, org.id, currentProject, isAdminOrOwner, isRestrictedPortalRole, calculatorDirty, hasUnsavedChanges, toast])
 
   useEffect(() => {
+    setActiveSyncOrgId(org.id)
     loadProjects()
   }, [org.id])
+
+  // Real-time multi-user sync (Supabase Broadcast + cursor check + focus/visibility)
+  useEffect(() => {
+    if (!session?.token || !org?.id) return
+    return startOrgSync(session.token, org.id)
+  }, [session.token, org.id])
+
+  useOrgSync(
+    org.id,
+    ['projects', 'locks', 'clients', 'templates', 'members', 'org', 'business'],
+    (changed) => {
+      const s = new Set(changed)
+      if (s.has('projects') || s.has('locks') || s.has('clients')) {
+        void loadProjects(undefined, { silent: true })
+      }
+      if (s.has('clients')) {
+        void fetchClientsFromSupabase(session.token, org.id).catch(() => {})
+      }
+      if (s.has('templates') || s.has('org')) {
+        void api.templateList(session.token, org.id, true).then(setAvailableTemplates).catch(() => {})
+        onOrgsChanged()
+      }
+      if (s.has('members')) {
+        void api.orgMembers(session.token, org.id, true).then(setMembers).catch(() => {})
+      }
+    },
+  )
+
+  // Maintain exclusive quotation open lock while user is actively in Calculator or Calculation Details
+  useEffect(() => {
+    if (!session?.token || !org?.id || isRestrictedPortalRole) return
+    const isEditorTab = tab === 'calculator' || tab === 'details'
+    const targetId = currentProject?.id || null
+
+    if (!isEditorTab || !targetId) {
+      if (activeLockProjectIdRef.current && !calculatorDirty && !hasUnsavedChanges) {
+        const toRelease = activeLockProjectIdRef.current
+        activeLockProjectIdRef.current = null
+        void api.projectReleaseLock(session.token, toRelease)
+      }
+      return
+    }
+
+    let cancelled = false
+    const acquireOrVerify = async () => {
+      try {
+        if (activeLockProjectIdRef.current && activeLockProjectIdRef.current !== targetId) {
+          const prevId = activeLockProjectIdRef.current
+          activeLockProjectIdRef.current = null
+          void api.projectReleaseLock(session.token, prevId)
+        }
+        const res = await api.projectAcquireLock(session.token, targetId)
+        if (cancelled) return
+        if (!res.acquired) {
+          activeLockProjectIdRef.current = null
+          const blocker = res.locked_by_username || 'another user'
+          const qName = currentProject?.name || 'This quotation'
+          setOpenLockBlockModal({ projectName: qName, lockedBy: blocker })
+          setCurrentProject(null)
+          setTab('projects')
+          void loadProjects(undefined, { silent: true })
+          return
+        }
+        activeLockProjectIdRef.current = targetId
+      } catch {
+        /* ignore transient network errors on heartbeat */
+      }
+    }
+
+    void acquireOrVerify()
+    const heartbeatTimer = setInterval(() => {
+      if (cancelled || !activeLockProjectIdRef.current) return
+      api
+        .projectHeartbeatLock(session.token, activeLockProjectIdRef.current)
+        .then((res) => {
+          if (cancelled) return
+          if (!res.acquired) {
+            const blocker = res.locked_by_username || 'another user'
+            const qName = currentProject?.name || 'This quotation'
+            activeLockProjectIdRef.current = null
+            setOpenLockBlockModal({ projectName: qName, lockedBy: blocker })
+          }
+        })
+        .catch(() => {})
+    }, 25_000)
+
+    const onBeforeUnload = () => {
+      if (activeLockProjectIdRef.current) {
+        api.projectReleaseLockKeepalive(session.token, activeLockProjectIdRef.current)
+      }
+    }
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible' && activeLockProjectIdRef.current) {
+        void api.projectHeartbeatLock(session.token, activeLockProjectIdRef.current).catch(() => {})
+      }
+    }
+    window.addEventListener('pagehide', onBeforeUnload)
+    window.addEventListener('beforeunload', onBeforeUnload)
+    document.addEventListener('visibilitychange', onVisChange)
+
+    return () => {
+      cancelled = true
+      clearInterval(heartbeatTimer)
+      window.removeEventListener('pagehide', onBeforeUnload)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      document.removeEventListener('visibilitychange', onVisChange)
+    }
+  }, [tab, currentProject?.id, currentProject?.name, session.token, org.id, isRestrictedPortalRole, calculatorDirty, hasUnsavedChanges])
+
+  // Release any held quotation lock when Workspace unmounts (org switch / logout)
+  useEffect(() => {
+    return () => {
+      if (activeLockProjectIdRef.current && session?.token) {
+        api.projectReleaseLockKeepalive(session.token, activeLockProjectIdRef.current)
+        activeLockProjectIdRef.current = null
+      }
+    }
+  }, [session?.token])
 
   const hasFullProjectPayload = (p?: Project | null): boolean =>
     Boolean(
@@ -484,6 +636,22 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const handleOpenProject = async (projectId: string) => {
     if (isRestrictedPortalRole) return
     try {
+      const existingRow = projects.find((item) => item.id === projectId)
+      const lockRes = await api.projectAcquireLock(session.token, projectId)
+      if (!lockRes.acquired) {
+        const blocker = lockRes.locked_by_username || existingRow?.active_lock?.username || 'another user'
+        const qName = existingRow?.name || 'This quotation'
+        setOpenLockBlockModal({ projectName: qName, lockedBy: blocker })
+        toast(`"${qName}" is currently open by @${blocker}`, 'err')
+        void loadProjects(undefined, { silent: true })
+        return
+      }
+      if (activeLockProjectIdRef.current && activeLockProjectIdRef.current !== projectId) {
+        const prevLock = activeLockProjectIdRef.current
+        void api.projectReleaseLock(session.token, prevLock)
+      }
+      activeLockProjectIdRef.current = projectId
+
       let openAsEditableRevision = false
       try {
         openAsEditableRevision = sessionStorage.getItem('apollo_just_revised_proj_id') === projectId
@@ -740,6 +908,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setSelectedTemplateId('')
       setSelectedClientForNewProj('')
       setSelectedClientObjForNewProj(null)
+      await api.projectAcquireLock(session.token, res.id).catch(() => null)
+      activeLockProjectIdRef.current = res.id
       const fullProj = await api.projectGet(session.token, res.id)
       setHasUnsavedChanges(false)
       setCalculatorDirty(false)
@@ -751,6 +921,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         lastSavedProjectSnapshotRef.current = fullProj
         setSavedProjectBaseline(fullProj)
       }
+      await api.projectAcquireLock(session.token, res.id).catch(() => null)
+      activeLockProjectIdRef.current = res.id
       await loadProjects(res.id)
       setCurrentProject(fullProj)
       setTab('calculator')
@@ -948,6 +1120,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       } catch {}
       setHasUnsavedChanges(false)
       setCalculatorDirty(false)
+      await api.projectAcquireLock(session.token, res.id).catch(() => null)
+      activeLockProjectIdRef.current = res.id
       await loadProjects(res.id)
       const newProj = await api.projectGet(session.token, res.id)
       try {
@@ -1803,7 +1977,17 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                       <span className="tiny text-blue" style={{ fontSize: 11 }}>Edit Profile &amp; Password</span>
                     </div>
                   </button>
-                  <button className="menu-item danger" onClick={() => onLogout()}>
+                  <button
+                    className="menu-item danger"
+                    onClick={async () => {
+                      if (activeLockProjectIdRef.current) {
+                        const toRelease = activeLockProjectIdRef.current
+                        activeLockProjectIdRef.current = null
+                        await api.projectReleaseLock(session.token, toRelease)
+                      }
+                      onLogout()
+                    }}
+                  >
                     {Icon.logout} Sign out
                   </button>
                 </div>
@@ -3011,6 +3195,47 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 }}
               >
                 💾 Save & Leave
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------------------------------------------------- Active Quotation Lock Block Modal */}
+      {openLockBlockModal && (
+        <div className="overlay" style={{ zIndex: 10000 }} onMouseDown={() => setOpenLockBlockModal(null)}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 440, width: '92vw' }}>
+            <div className="dialog-header">
+              <span style={{ fontSize: 18 }}>🔒</span>
+              <h3 style={{ margin: 0 }}>Quotation Currently Open</h3>
+            </div>
+            <div style={{ fontSize: 13.5, color: '#334155', lineHeight: 1.55, marginTop: 10 }}>
+              <strong>{openLockBlockModal.projectName}</strong> is currently open by{' '}
+              <span
+                style={{
+                  display: 'inline-block',
+                  fontWeight: 700,
+                  color: '#991b1b',
+                  background: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  padding: '1px 7px',
+                  borderRadius: 4,
+                }}
+              >
+                @{openLockBlockModal.lockedBy}
+              </span>
+              .
+              <div style={{ marginTop: 8, color: '#475569', fontSize: 12.5 }}>
+                To prevent conflicting edits, another user cannot open the same quotation until they close it or leave the Calculator.
+              </div>
+            </div>
+            <div className="dialog-footer" style={{ marginTop: 16 }}>
+              <button
+                type="button"
+                className="btn primary sm"
+                onClick={() => setOpenLockBlockModal(null)}
+              >
+                Got it
               </button>
             </div>
           </div>

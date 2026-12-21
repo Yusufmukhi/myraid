@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api, DashboardStats, Member, Org, Project, Session } from '../../lib/api'
+import { useOrgSync } from '../../lib/orgSync'
 import { inr, resolveQuotationAmounts, timeAgo, formatOrgDisplayName } from '../../lib/format'
 import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import { getEffectiveProjectSharedWith, getSavedClients, resolveSharedStaffNames } from '../../lib/clientDirectory'
@@ -100,13 +101,17 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
 
   useEffect(() => {
     if (initialProjects && initialProjects.length > 0) {
-      setMyProjects((prev) => (prev.length === 0 ? filterProjectsForRole(initialProjects) : prev))
+      setMyProjects(filterProjectsForRole(initialProjects))
     }
   }, [initialProjects])
 
   useEffect(() => {
     loadStats()
   }, [org.id])
+
+  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'activity'], () => {
+    void loadStats(true)
+  })
 
   const { createdCount, activeCount, sharedCount } = useMemo(() => {
     let created = 0

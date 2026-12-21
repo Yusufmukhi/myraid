@@ -3,6 +3,7 @@ import { ActivityItem, api, Member, Org, Project, Session } from '../../lib/api'
 import { isQuotationSharedWithUser } from '../../lib/clientDirectory'
 import { inr, resolveQuotationAmounts } from '../../lib/format'
 import { getReminderCreator, toLocalDateKey } from '../../lib/userRecent'
+import { useOrgSync } from '../../lib/orgSync'
 import { Icon, Spinner } from '../ui'
 
 interface Props {
@@ -54,6 +55,17 @@ export function CalendarPage({ session, org, projects, onOpenProject, onRefreshP
       active = false
     }
   }, [org.id, session.token, isAdminOrOwner])
+
+  useOrgSync(org.id, ['activity', 'members'], () => {
+    if (!isAdminOrOwner) return
+    Promise.all([
+      api.activityList(session.token, org.id, 600).catch(() => []),
+      api.orgMembers(session.token, org.id, true).catch(() => []),
+    ]).then(([list, members]) => {
+      setActivityLogs(Array.isArray(list) ? list : [])
+      setOrgMembers(Array.isArray(members) ? members : [])
+    }).catch(() => {})
+  })
 
   const { activeStaffList, adminUsernames, memberByIdOrName } = useMemo(() => {
     const admins = new Set<string>()

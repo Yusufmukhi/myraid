@@ -28,6 +28,7 @@ function generateRandom10CharPassword(): string {
 import { useEffect, useState, useMemo } from 'react'
 import { api, Member, Org, Session } from '../../lib/api'
 import { timeAgo } from '../../lib/format'
+import { useOrgSync } from '../../lib/orgSync'
 import { Icon, Spinner, useCopy, useUI } from '../ui'
 
 interface Props {
@@ -75,21 +76,25 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
   const isOwner = org.role === 'owner'
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
 
-  const loadMembers = async () => {
+  const loadMembers = async (silent = false) => {
     try {
-      setLoading(true)
-      const data = await api.orgMembers(session.token, org.id)
+      if (!silent) setLoading(true)
+      const data = await api.orgMembers(session.token, org.id, silent)
       setMembers(data)
     } catch (e) {
-      toast((e as Error).message, 'err')
+      if (!silent) toast((e as Error).message, 'err')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   useEffect(() => {
     loadMembers()
   }, [org.id])
+
+  useOrgSync(org.id, ['members', 'org'], () => {
+    void loadMembers(true)
+  })
 
   const counts = useMemo(() => {
     const owner = members.filter((m) => m.role === 'owner').length

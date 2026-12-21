@@ -8,6 +8,7 @@ import {
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import { detectSystemBayCount } from '../../lib/calculatorCore'
+import { useOrgSync } from '../../lib/orgSync'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -144,27 +145,32 @@ export function ClientRelationsPage({
   const [currentPage, setCurrentPage] = useState(1)
   const PAGE_SIZE = 12
 
-  const loadData = async () => {
+  const loadData = async (silentArg: boolean | unknown = false) => {
+    const silent = silentArg === true
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const [projList, memberList] = await Promise.all([
-        api.projectList(session.token, org.id, true),
-        api.orgMembers(session.token, org.id).catch(() => []),
+        api.projectList(session.token, org.id, true, silent),
+        api.orgMembers(session.token, org.id, silent).catch(() => []),
         fetchClientsFromSupabase(session.token, org.id).catch(() => []),
       ])
       setProjects(Array.isArray(projList) ? projList : [])
       setMembers(Array.isArray(memberList) ? memberList : [])
       setSavedClients(getSavedClients(org.id))
     } catch (e) {
-      toast((e as Error).message, 'err')
+      if (!silent) toast((e as Error).message, 'err')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   useEffect(() => {
     loadData()
   }, [org.id])
+
+  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members'], () => {
+    void loadData(true)
+  })
 
   // Reset pagination on filter change
   useEffect(() => {

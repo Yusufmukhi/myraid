@@ -16,6 +16,7 @@ import {
   resolveSharedStaffNames,
 } from '../../lib/clientDirectory'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
+import { useOrgSync } from '../../lib/orgSync'
 import { getReminderCreator, matchesDateRange } from '../../lib/userRecent'
 import {
   buildOfficialQtnNo,
@@ -233,23 +234,25 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     }
   }
 
-  const loadProjects = async (forceRefresh = false) => {
+  const loadProjects = async (forceRefresh = false, silent = false) => {
     try {
-      if (projects.length === 0) setLoading(true)
-      if (forceRefresh) setRefreshing(true)
-      const data = await api.projectList(session.token, org.id, true, forceRefresh)
+      if (projects.length === 0 && !silent) setLoading(true)
+      if (forceRefresh && !silent) setRefreshing(true)
+      const data = await api.projectList(session.token, org.id, true, forceRefresh || silent)
       setProjects(Array.isArray(data) ? data : [])
     } catch (e) {
-      toast((e as Error).message, 'err')
+      if (!silent) toast((e as Error).message, 'err')
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (!silent) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
   }
 
   useEffect(() => {
     if (initialProjects && initialProjects.length > 0) {
-      setProjects((prev) => (prev.length === 0 ? initialProjects : prev))
+      setProjects(initialProjects)
       setLoading(false)
     }
   }, [initialProjects])
@@ -260,6 +263,17 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
       .then((list) => { if (Array.isArray(list)) setShareMembers(list) })
       .catch(() => {})
   }, [org.id])
+
+  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members'], (changed) => {
+    if (changed.includes('projects') || changed.includes('locks') || changed.includes('clients')) {
+      void loadProjects(true, true)
+    }
+    if (changed.includes('members')) {
+      api.orgMembers(session.token, org.id, true)
+        .then((list) => { if (Array.isArray(list)) setShareMembers(list) })
+        .catch(() => {})
+    }
+  })
 
   const savedClientMaps = useMemo(() => {
     const byId = new Map<string, (typeof savedClients)[number]>()
@@ -1078,6 +1092,21 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                 </span>
               ) : null}
               {isSelected && <span className="chip ok">Current</span>}
+              {p.active_lock && !p.active_lock.is_mine && (
+                <span
+                  className="chip sm"
+                  title={`Currently open by @${p.active_lock.username} — cannot be opened until they close it`}
+                  style={{
+                    background: '#fef2f2',
+                    color: '#991b1b',
+                    border: '1px solid #fecaca',
+                    fontWeight: 700,
+                    fontSize: 10.5,
+                  }}
+                >
+                  🔒 Open by @{p.active_lock.username}
+                </span>
+              )}
               {p.is_archived && <span className="chip muted-chip">Archived</span>}
               {p.summary?.reminder && !p.summary.reminder.dismissed && (() => {
                 const remCreator = getReminderCreator(p).username
@@ -1206,9 +1235,18 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
             <button
               className="btn primary sm"
               onClick={() => onOpenProject(p.id)}
-              title="Open Calculator"
+              title={
+                p.active_lock && !p.active_lock.is_mine
+                  ? `Locked: currently open by @${p.active_lock.username}`
+                  : 'Open Calculator'
+              }
+              style={
+                p.active_lock && !p.active_lock.is_mine
+                  ? { opacity: 0.72, background: '#fee2e2', color: '#991b1b', borderColor: '#fca5a5' }
+                  : undefined
+              }
             >
-              Open
+              {p.active_lock && !p.active_lock.is_mine ? '🔒 Locked' : 'Open'}
             </button>
             <button
               className="btn ghost sm"
@@ -1877,8 +1915,13 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                               {/* Card Header: QTN Name & Stage Selector */}
                               <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
                                 <div>
-                                  <strong style={{ fontSize: '13px', color: '#1e40af', display: 'flex', alignItems: 'center', gap: 5 }}>
+                                  <strong style={{ fontSize: '13px', color: '#1e40af', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                                     📄 {p.name}
+                                    {p.active_lock && !p.active_lock.is_mine && (
+                                      <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca' }}>
+                                        🔒 @{p.active_lock.username}
+                                      </span>
+                                    )}
                                   </strong>
                                   {rev && (
                                     <span className="version-pill" style={{ fontSize: 9.5, padding: '0 4px', marginTop: 2 }}>
@@ -2131,9 +2174,20 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                             <button
                               className="btn primary sm folder-open-btn"
                               onClick={() => onOpenProject(latest.id)}
-                              title={`Open latest revision (${folder.latestRevChar})`}
+                              title={
+                                latest.active_lock && !latest.active_lock.is_mine
+                                  ? `Locked: currently open by @${latest.active_lock.username}`
+                                  : `Open latest revision (${folder.latestRevChar})`
+                              }
+                              style={
+                                latest.active_lock && !latest.active_lock.is_mine
+                                  ? { opacity: 0.75, background: '#fee2e2', color: '#991b1b', borderColor: '#fca5a5' }
+                                  : undefined
+                              }
                             >
-                              Open Latest ({folder.latestRevChar})
+                              {latest.active_lock && !latest.active_lock.is_mine
+                                ? `🔒 Open by @${latest.active_lock.username}`
+                                : `Open Latest (${folder.latestRevChar})`}
                             </button>
                             <button
                               className="btn ghost sm"

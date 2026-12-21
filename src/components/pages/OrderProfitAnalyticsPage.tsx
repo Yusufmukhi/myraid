@@ -13,6 +13,7 @@ import {
   OrderMetricRow,
 } from '../../lib/orderAnalytics'
 import { getOrderStageColors } from '../../lib/orderWorkflow'
+import { useOrgSync } from '../../lib/orgSync'
 import { Spinner, useUI } from '../ui'
 
 interface Props {
@@ -55,12 +56,13 @@ export function OrderProfitAnalyticsPage({
   const [sortBy, setSortBy] = useState<SortMode>('newest')
   const [expandedOrderIds, setExpandedOrderIds] = useState<Set<string>>(new Set())
 
-  const loadData = async () => {
+  const loadData = async (silentArg: boolean | unknown = false) => {
+    const silent = silentArg === true
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const [projList, memberList] = await Promise.all([
-        api.projectList(session.token, org.id, true),
-        api.orgMembers(session.token, org.id).catch(() => []),
+        api.projectList(session.token, org.id, true, silent),
+        api.orgMembers(session.token, org.id, silent).catch(() => []),
         fetchClientsFromSupabase(session.token, org.id).catch(() => []),
       ])
       setProjects(Array.isArray(projList) ? projList : [])
@@ -71,9 +73,9 @@ export function OrderProfitAnalyticsPage({
       }
       setClientNameById(map)
     } catch (e) {
-      toast((e as Error).message, 'err')
+      if (!silent) toast((e as Error).message, 'err')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -84,6 +86,10 @@ export function OrderProfitAnalyticsPage({
       setLoading(false)
     }
   }, [org.id, isAdminOrOwner])
+
+  useOrgSync(org.id, ['projects', 'clients', 'members'], () => {
+    if (isAdminOrOwner) void loadData(true)
+  })
 
   const availableFys = useMemo(() => {
     const set = new Set<string>()

@@ -7,6 +7,7 @@ import { Overrides, SheetData, Workbook } from '../../lib/engine'
 import { inr, timeAgo } from '../../lib/format'
 import { INPUT_GROUPS } from '../../lib/inputs'
 import { extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, filterCutToCutOverrides, filterCutToCutTemplateDefaults, summarize, Summary } from '../../lib/model'
+import { useOrgSync } from '../../lib/orgSync'
 import { Icon, NumField, Spinner, useSavePulse, useUI } from '../ui'
 import { CalculationDetails } from './CalculationDetails'
 
@@ -219,21 +220,25 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     }
   }, [isAdminOrOwner, session.token, org.id, draftActualWb, draftC2CWb])
 
-  const loadTemplates = async () => {
+  const loadTemplates = async (silent = false) => {
     try {
-      setLoading(true)
-      const list = await api.templateList(session.token, org.id)
+      if (!silent) setLoading(true)
+      const list = await api.templateList(session.token, org.id, silent)
       setTemplates(Array.isArray(list) ? list : [])
     } catch (e) {
-      toast((e as Error).message, 'err')
+      if (!silent) toast((e as Error).message, 'err')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   useEffect(() => {
     loadTemplates()
   }, [org.id])
+
+  useOrgSync(org.id, ['templates', 'org'], () => {
+    void loadTemplates(true)
+  })
 
   const publishedTemplates = useMemo(
     () => templates.filter((t) => t.status === 'published'),

@@ -45,6 +45,7 @@ import { mergeOrderColorOptions, saveOrgOrderColorIfNew } from '../../lib/orderC
 import { ColorComboField } from '../ui/ColorComboField'
 import { ManufacturingStartModal } from '../ui/ManufacturingStartModal'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
+import { useOrgSync } from '../../lib/orgSync'
 
 interface Props {
   session: Session
@@ -195,34 +196,38 @@ export function OrderPipelinePage({
     reason: string
   } | null>(null)
 
-  const loadAll = useCallback(async (forceRefresh = true) => {
+  const loadAll = useCallback(async (forceRefresh = true, silent = false) => {
     if (!canAccessOrderPipeline) {
-      setLoading(false)
+      if (!silent) setLoading(false)
       return
     }
-    setLoading(true)
+    if (!silent) setLoading(true)
     try {
-      if (forceRefresh) {
+      if (forceRefresh || silent) {
         invalidateProjectListCache(org.id)
       }
       const [projList, memberList, vendorList] = await Promise.all([
         api.projectList(session.token, org.id, true),
-        isFloorOperator ? Promise.resolve([] as Member[]) : api.orgMembers(session.token, org.id).catch(() => [] as Member[]),
+        isFloorOperator ? Promise.resolve([] as Member[]) : api.orgMembers(session.token, org.id, silent).catch(() => [] as Member[]),
         isFloorOperator ? Promise.resolve([] as OrderVendor[]) : api.orderVendorList(session.token, org.id).catch(() => [] as OrderVendor[]),
       ])
       setProjects(Array.isArray(projList) ? projList : [])
       setMembers(Array.isArray(memberList) ? memberList : [])
       setVendors(Array.isArray(vendorList) ? vendorList : [])
     } catch (e: any) {
-      toast(e?.message || 'Failed to load orders', 'err')
+      if (!silent) toast(e?.message || 'Failed to load orders', 'err')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [canAccessOrderPipeline, isFloorOperator, session.token, org.id, toast])
 
   useEffect(() => {
     loadAll()
   }, [loadAll])
+
+  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'vendors'], () => {
+    void loadAll(true, true)
+  })
 
   const fitters = useMemo(() => vendors.filter((v) => v.kind === 'fitter'), [vendors])
   const transporters = useMemo(() => vendors.filter((v) => v.kind === 'transporter'), [vendors])
@@ -1747,6 +1752,11 @@ export function OrderPipelinePage({
                             style={{ fontWeight: 700, fontSize: 12.5, textAlign: 'left', color: '#0f172a', padding: 0 }}
                           >
                             {qtnNo}
+                            {p.active_lock && !p.active_lock.is_mine && (
+                              <span style={{ marginLeft: 5, fontSize: 10, fontWeight: 700, color: '#991b1b', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 4, padding: '1px 4px' }}>
+                                🔒 @{p.active_lock.username}
+                              </span>
+                            )}
                           </button>
                         )}
                         <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>{details.order_date || '—'}</div>

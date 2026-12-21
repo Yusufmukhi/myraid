@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { ActivityItem, api, Member, Org, Project, Session } from '../../lib/api'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
+import { useOrgSync } from '../../lib/orgSync'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -73,27 +74,31 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
     return list
   }, [])
 
-  const loadData = async () => {
+  const loadData = async (silent = false) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const [projList, memberList, actList] = await Promise.all([
-        api.projectList(session.token, org.id, true),
-        api.orgMembers(session.token, org.id),
+        api.projectList(session.token, org.id, true, silent),
+        api.orgMembers(session.token, org.id, silent),
         api.activityList(session.token, org.id, 200).catch(() => []),
       ])
       setProjects(projList || [])
       setMembers(memberList || [])
       setActivities(actList || [])
     } catch (e) {
-      toast((e as Error).message, 'err')
+      if (!silent) toast((e as Error).message, 'err')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
   useEffect(() => {
     loadData()
   }, [org.id])
+
+  useOrgSync(org.id, ['projects', 'members', 'activity'], () => {
+    void loadData(true)
+  })
 
   // Filter projects by the selected date range
   const filteredProjects = useMemo(() => {

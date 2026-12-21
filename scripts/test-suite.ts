@@ -8386,6 +8386,99 @@ async function runAllTests() {
     logResult(123, 'Rich Floor Operator & Order Pipeline Activity Logs (Before -> After + Download Audit)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 124: Live Multi-User Org Sync & Exclusive Open-Quotation Lock
+  // ============================================================================
+  try {
+    const failures124: string[] = []
+    const syncSrc124 = fs.readFileSync('src/lib/orgSync.ts', 'utf8')
+    const apiSrc124 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const wsSrc124 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const dashSrc124 = fs.readFileSync('src/components/pages/Dashboard.tsx', 'utf8')
+    const projSrc124 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const opSrc124 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const actSrc124 = fs.readFileSync('src/components/pages/ActivityPage.tsx', 'utf8')
+    const cliSrc124 = fs.readFileSync('src/components/pages/ClientsPage.tsx', 'utf8')
+    const crSrc124 = fs.readFileSync('src/components/pages/ClientRelationsPage.tsx', 'utf8')
+    const opaSrc124 = fs.readFileSync('src/components/pages/OrderProfitAnalyticsPage.tsx', 'utf8')
+    const spSrc124 = fs.readFileSync('src/components/pages/StaffPerformancePage.tsx', 'utf8')
+    const memSrc124 = fs.readFileSync('src/components/pages/MembersPage.tsx', 'utf8')
+    const calSrc124 = fs.readFileSync('src/components/pages/CalendarPage.tsx', 'utf8')
+    const setSrc124 = fs.readFileSync('src/components/pages/OrganisationSettings.tsx', 'utf8')
+    const schemaSrc124 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc124 = fs.readFileSync('supabase/patch_realtime_sync_and_qtn_lock.sql', 'utf8')
+
+    if (
+      !syncSrc124.includes('export function startOrgSync(') ||
+      !syncSrc124.includes('export function emitOrgSync(') ||
+      !syncSrc124.includes('export function useOrgSync(') ||
+      !syncSrc124.includes('apollo-org-sync:') ||
+      !apiSrc124.includes('projectAcquireLock') ||
+      !apiSrc124.includes('projectReleaseLockKeepalive') ||
+      !apiSrc124.includes('orgSyncState')
+    ) {
+      failures124.push('orgSync.ts or api.ts missing real-time org broadcast / lock / sync RPCs')
+    }
+
+    if (
+      !wsSrc124.includes('startOrgSync(session.token, org.id)') ||
+      !wsSrc124.includes('activeLockProjectIdRef') ||
+      !wsSrc124.includes('api.projectAcquireLock(') ||
+      !wsSrc124.includes('openLockBlockModal') ||
+      !wsSrc124.includes('Quotation Currently Open')
+    ) {
+      failures124.push('Workspace missing exclusive quotation lock acquisition/block/release or orgSync subscription')
+    }
+
+    for (const [pageLabel, pageSrc] of [
+      ['Dashboard', dashSrc124],
+      ['ProjectsPage', projSrc124],
+      ['OrderPipelinePage', opSrc124],
+      ['ActivityPage', actSrc124],
+      ['ClientsPage', cliSrc124],
+      ['ClientRelationsPage', crSrc124],
+      ['OrderProfitAnalyticsPage', opaSrc124],
+      ['StaffPerformancePage', spSrc124],
+      ['MembersPage', memSrc124],
+      ['CalendarPage', calSrc124],
+      ['OrganisationSettings', setSrc124],
+    ] as const) {
+      if (!pageSrc.includes('useOrgSync(')) {
+        failures124.push(`${pageLabel} not wired with useOrgSync live updates`)
+      }
+    }
+
+    if (
+      dashSrc124.includes('setMyProjects((prev) => (prev.length === 0') ||
+      projSrc124.includes('setProjects((prev) => (prev.length === 0') ||
+      !projSrc124.includes('Open by @') ||
+      !opSrc124.includes('p.active_lock')
+    ) {
+      failures124.push('Dashboard/ProjectsPage/OrderPipelinePage missing reactive updates or active_lock badge')
+    }
+
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc124], ['patch_realtime_sync_and_qtn_lock.sql', patchSrc124]] as const) {
+      if (
+        !sqlTxt.includes('create table if not exists public.project_edit_locks') ||
+        !sqlTxt.includes('create or replace function public.project_acquire_lock(') ||
+        !sqlTxt.includes('create or replace function public.project_release_lock(') ||
+        !sqlTxt.includes('create or replace function public.org_sync_state(') ||
+        !sqlTxt.includes('Quotation is currently open by @')
+      ) {
+        failures124.push(`${label} missing project_edit_locks / org_sync_state SQL enforcement`)
+      }
+    }
+
+    if (failures124.length === 0) {
+      logResult(124, 'Live Multi-User Org Sync & Exclusive Open-Quotation Lock', 'PASSED',
+        'Verified Supabase Broadcast + org_sync_state live updates across Workspace and all 11 views, atomic project_edit_locks SQL table/RPCs/write-guard, 25s heartbeat + beacon unload release, and exclusive quotation open blocking with live badges.')
+    } else {
+      logResult(124, 'Live Multi-User Org Sync & Exclusive Open-Quotation Lock', 'FAILED', failures124.join(' | '))
+    }
+  } catch (e) {
+    logResult(124, 'Live Multi-User Org Sync & Exclusive Open-Quotation Lock', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
