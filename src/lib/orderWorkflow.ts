@@ -753,15 +753,17 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
 export function getAllowedQuoteSelectStatuses(
   currentStatus?: string | null,
   isAdminOrOwner = false,
+  canMoveToPendingOrder = true,
 ): Array<{ value: string; label: string }> {
   const st = String(currentStatus || 'quoted').toLowerCase()
   if (!isAdminOrOwner) {
     if (isWonOrderStatus(st)) {
-      return [{ value: st === 'approved' ? 'approved' : 'won', label: getOrderStageLabel(st) }]
+      return [{ value: st, label: getOrderStageLabel(st) }]
     }
     return [
       { value: 'quoted', label: 'Quoted' },
       { value: 'negotiating', label: 'Negotiating' },
+      ...(canMoveToPendingOrder ? [{ value: 'pending_order', label: 'Pending Order' }] : []),
       { value: 'loss', label: 'Loss' },
     ]
   }

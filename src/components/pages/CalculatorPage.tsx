@@ -2841,13 +2841,13 @@ export function CalculatorPage({
       }
 
       let syncedOrderDetails = project.summary?.order_details
-      if (isAdminOrOwner && (isWonOrderStatus(effectiveStatus) || overrideState?.orderDetails)) {
+      if ((isAdminOrOwner || (effectiveStatus === 'pending_order' && overrideState?.orderDetails)) && (isWonOrderStatus(effectiveStatus) || overrideState?.orderDetails)) {
         if (overrideState?.orderDetails) {
           syncedOrderDetails = {
             ...overrideState.orderDetails,
-            without_bill: specialDiscount,
+            without_bill: isAdminOrOwner ? specialDiscount : Boolean(project.summary?.without_bill || project.summary?.no_gst || project.summary?.special_discount || project.summary?.order_details?.without_bill),
           }
-        } else {
+        } else if (isAdminOrOwner) {
           const draftOrderProj: Partial<Project> = {
             ...project,
             name: nm,
@@ -2901,12 +2901,13 @@ export function CalculatorPage({
 
         include_installation: includeInstallation,
 
+        ...(syncedOrderDetails ? { order_details: syncedOrderDetails } : {}),
+
         ...(isAdminOrOwner
           ? {
               special_discount: specialDiscount,
               no_gst: specialDiscount,
               without_bill: specialDiscount,
-              ...(syncedOrderDetails ? { order_details: syncedOrderDetails } : {}),
             }
           : {}),
 
@@ -5030,22 +5031,37 @@ export function CalculatorPage({
                       : status === 'lost' || status === 'archived'
                         ? 'loss'
                         : status === 'won' || status === 'approved'
-                          ? (isAdminOrOwner ? 'pending_order' : 'won')
+                          ? (isAdminOrOwner ? 'pending_order' : status)
                           : status
                   }
                   onChange={(e) => {
                     const next = e.target.value as ProjectStatus
-                    if (next === 'pending_order' && isAdminOrOwner && status !== 'pending_order') {
+                    if (next === 'pending_order' && !isApprovedLocked && status !== 'pending_order') {
                       setShowPendingOrderModal(true)
                       return
                     }
                     userEditedCalcRef.current = true
                     setStatus(next)
                   }}
-                  disabled={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked)}
-                  title={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked) ? 'Status is locked for staff once shared or won/approved' : `Status: ${getOrderStageLabel(status)}`}
+                  disabled={!isAdminOrOwner && isApprovedLocked}
+                  title={
+                    !isAdminOrOwner && isApprovedLocked
+                      ? 'Order status is locked once moved to Pending Order / Production'
+                      : !isAdminOrOwner && isStaffRateLocked
+                        ? 'Quotation is locked after sharing; you can still move it to Pending Order'
+                        : `Status: ${getOrderStageLabel(status)}`
+                  }
                 >
-                  {getAllowedQuoteSelectStatuses(status, isAdminOrOwner).map((opt) => (
+                  {(!isAdminOrOwner && isStaffRateLocked && !isApprovedLocked
+                    ? [
+                        {
+                          value: status === 'draft' ? 'quoted' : status === 'lost' || status === 'archived' ? 'loss' : status,
+                          label: getOrderStageLabel(status),
+                        },
+                        { value: 'pending_order', label: 'Pending Order' },
+                      ]
+                    : getAllowedQuoteSelectStatuses(status, isAdminOrOwner)
+                  ).map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
@@ -8710,6 +8726,62 @@ export function CalculatorPage({
                 created_by_id: session.user_id,
               }
             : reminder
+          if (!isAdminOrOwner && (isStaffRateLocked || (!effectiveDirty && !userEditedCalcRef.current))) {
+            setSaving(true)
+            try {
+              const nextSummaryLocal = {
+                ...(project.summary || {}),
+                order_details: orderDetails,
+                ...(remPayload !== undefined ? { reminder: remPayload } : {}),
+              }
+              await api.projectUpdate(
+                session.token,
+                project.id,
+                project.name,
+                'pending_order',
+                project.inputs,
+                project.formula_overrides,
+                project.total,
+                {
+                  ...nextSummaryLocal,
+                  _order_transition_only: true,
+                },
+                'Moved quotation to Pending Order',
+              )
+              setStatus('pending_order')
+              if (remPayload) setReminder(remPayload)
+              setShowPendingOrderModal(false)
+              userEditedCalcRef.current = false
+              setBaseline(
+                computeProjectSnapshot(
+                  name.trim() || project.name,
+                  'pending_order',
+                  quotationMode,
+                  systems,
+                  activeSystemIdx,
+                  cleanOverrides(wb, overrides),
+                  formulaOverrides,
+                  extraAmount,
+                  includeInstallation,
+                  wb,
+                ),
+              )
+              onDirtyChange?.(false)
+              triggerSaveCalcPulse()
+              onProjectUpdated({
+                ...project,
+                status: 'pending_order',
+                summary: nextSummaryLocal,
+                updated_at: new Date().toISOString(),
+              })
+              toast(`${project.name} moved to Pending Order`)
+            } catch (err) {
+              toast((err as Error).message, 'err')
+            } finally {
+              setSaving(false)
+            }
+            return
+          }
           setStatus('pending_order')
           if (remPayload) setReminder(remPayload)
           setShowPendingOrderModal(false)

@@ -337,14 +337,14 @@ export function OrderPipelinePage({
 
   const openQuotedDeals = useMemo(() => {
     const q = quoteSearch.trim().toLowerCase()
-    return projects.filter((p) => {
+    return scopedProjects.filter((p) => {
       if (p.is_archived) return false
       const st = String(p.status || '').toLowerCase()
-      if (st !== 'quoted' && st !== 'negotiating' && st !== 'draft') return false
+      if (st !== 'quoted' && st !== 'negotiating' && st !== 'draft' && st !== 'shared') return false
       if (!q) return true
       return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)}`.toLowerCase().includes(q)
     })
-  }, [projects, quoteSearch])
+  }, [scopedProjects, quoteSearch])
 
   const kpiStats = useMemo(() => {
     const sumVal = (arr: ReturnType<typeof getEnrichedOrder>[]) =>
@@ -352,7 +352,7 @@ export function OrderPipelinePage({
     const sumBal = (arr: ReturnType<typeof getEnrichedOrder>[]) =>
       arr.reduce((acc, item) => acc + (item.financials.balanceAmount || 0), 0)
     const allMfgReady = sortOrdersNewestFirst(
-      projects
+      scopedProjects
         .filter((p) => !p.is_archived && (p.status === 'manufacturing' || p.status === 'ready'))
         .map(getEnrichedOrder),
       'manufacturing',
@@ -398,26 +398,28 @@ export function OrderPipelinePage({
   ) => {
     setSavingId(proj.id)
     try {
-      const stampedDetails = recordOrderChange(nextDetails, session.username, note)
-      const nextSummary = {
-        ...(proj.summary || {}),
-        ...(extraSummaryPatch || {}),
-        order_details: {
-          ...stampedDetails,
-          without_bill: isSpecialDiscountProject(proj),
-        },
-      }
-      await api.projectUpdate(
-        session.token,
-        proj.id,
-        proj.name,
-        nextStatus,
-        proj.inputs || {},
-        proj.formula_overrides || {},
-        proj.total,
-        nextSummary,
-        note,
-      )
+    const stampedDetails = recordOrderChange(nextDetails, session.username, note)
+    const { _order_transition_only: _omitFlag, ...restExtraPatch } = extraSummaryPatch || {}
+    const nextSummary = {
+      ...(proj.summary || {}),
+      ...restExtraPatch,
+      order_details: {
+        ...stampedDetails,
+        without_bill: isSpecialDiscountProject(proj),
+      },
+    }
+    const payloadSummary = _omitFlag ? { ...nextSummary, _order_transition_only: true } : nextSummary
+    await api.projectUpdate(
+      session.token,
+      proj.id,
+      proj.name,
+      nextStatus,
+      proj.inputs || {},
+      proj.formula_overrides || {},
+      proj.total,
+      payloadSummary,
+      note,
+    )
       setProjects((prev) =>
         prev.map((item) =>
           item.id === proj.id
@@ -450,7 +452,10 @@ export function OrderPipelinePage({
       'pending_order',
       details,
       'Moved quotation to Pending Order',
-      nextRem !== undefined ? { reminder: nextRem } : undefined,
+      {
+        _order_transition_only: true,
+        ...(nextRem !== undefined ? { reminder: nextRem } : {}),
+      },
     )
     toast(`${pendingPopupProject.name} moved to Pending Orders`)
     setPendingPopupProject(null)
@@ -1198,7 +1203,7 @@ export function OrderPipelinePage({
           >
             {loading ? 'Refreshing…' : '🔄 Refresh'}
           </button>
-          {isAdminOrOwner && (
+          {(isAdminOrOwner || isStaffMember) && (
             <button
               type="button"
               className="btn primary sm"
@@ -1370,8 +1375,8 @@ export function OrderPipelinePage({
                         search
                           ? 'Clear your search query or check the Manufacturing & Ready tab.'
                           : isOffice
-                            ? 'Pending orders appear here once an Owner or Administrator moves a quotation into Order Pipeline.'
-                            : 'Switch any approved quotation to "Pending Order" in the Calculator, or click "+ Move Quote to Pending Order" above to enter PI/PO and client details.'
+                            ? 'Pending orders appear here once an Owner, Administrator, or Staff moves a quotation into Order Pipeline.'
+                            : 'Switch any own or shared quotation to "Pending Order" in the Calculator, or click "+ Move Quote to Pending Order" above to enter PI/PO and client details.'
                       }
                       actionLabel={search ? 'Clear Search' : isOffice ? undefined : '+ Move Quote to Pending Order'}
                       onAction={search ? () => setSearch('') : isOffice ? undefined : () => setShowMoveQuoteModal(true)}
@@ -1479,8 +1484,8 @@ export function OrderPipelinePage({
                   search
                     ? 'Clear your search query or check the Manufacturing & Ready tab.'
                     : isOffice
-                      ? 'Pending orders appear here once an Owner or Administrator moves a quotation into Order Pipeline.'
-                      : 'Switch any approved quotation to "Pending Order" or click "+ Move Quote to Pending Order".'
+                      ? 'Pending orders appear here once an Owner, Administrator, or Staff moves a quotation into Order Pipeline.'
+                      : 'Switch any own or shared quotation to "Pending Order" or click "+ Move Quote to Pending Order".'
                 }
                 actionLabel={search ? 'Clear Search' : isOffice ? undefined : '+ Move Quote to Pending Order'}
                 onAction={search ? () => setSearch('') : isOffice ? undefined : () => setShowMoveQuoteModal(true)}

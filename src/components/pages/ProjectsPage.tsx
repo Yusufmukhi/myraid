@@ -613,8 +613,8 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     { id: 'quoted', title: 'Quotation Sent', color: '#1d4ed8', icon: '📤', bg: '#eff6ff', border: '#93c5fd' },
     { id: 'negotiating', title: 'Negotiating / Review', color: '#b45309', icon: '🤝', bg: '#fffbeb', border: '#fcd34d' },
     {
-      id: isAdminOrOwner ? 'pending_order' : 'won',
-      title: isAdminOrOwner ? 'Pending Order / Orders' : 'Won / Orders',
+      id: 'pending_order',
+      title: 'Pending Order / Orders',
       color: '#15803d',
       icon: '📦',
       bg: '#f0fdf4',
@@ -624,7 +624,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   ]
 
   const pipelineData = useMemo(() => {
-    const orderColId = isAdminOrOwner ? 'pending_order' : 'won'
+    const orderColId = 'pending_order'
     const groups: Record<string, Project[]> = {
       draft: [],
       quoted: [],
@@ -668,12 +668,16 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     const target = projects.find((p) => p.id === projectId)
     if (!target) return
     if (target.status === newStatus) return
-    if (isWonOrderStatus(newStatus) && !isAdminOrOwner) {
-      toast('Only Owner or Admin can move a quotation into Orders.', 'err')
+    if (!isAdminOrOwner && isWonOrderStatus(target.status)) {
+      toast('Active order quotations are locked here. Manage them in Order Pipeline.', 'err')
       return
     }
-    if (newStatus === 'pending_order' && isAdminOrOwner) {
+    if (newStatus === 'pending_order') {
       setPendingOrderTarget(target)
+      return
+    }
+    if (isWonOrderStatus(newStatus) && !isAdminOrOwner) {
+      toast('Only Owner or Admin can move a quotation into Won/Production stages.', 'err')
       return
     }
     try {
@@ -705,6 +709,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     try {
       const nextSummary = {
         ...(pendingOrderTarget.summary || {}),
+        _order_transition_only: true,
         order_details: orderDetails,
         ...(nextReminder !== undefined ? { reminder: nextReminder } : {}),
       }
@@ -719,7 +724,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
         nextSummary,
         'Moved quotation to Pending Order',
       )
-      toast(`${pendingOrderTarget.name} moved to Pending Order`)
+      toast(`${pendingOrderTarget.name} moved to Pending Order — view in Order Pipeline`)
       setPendingOrderTarget(null)
       loadProjects()
       onProjectsChanged?.()
@@ -1771,7 +1776,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                     Won Deals Total
                   </span>
                   <div style={{ fontSize: '18px', fontWeight: 800, color: '#15803d' }}>
-                    {inr(Math.round(pipelineData.totals.won))}
+                    {inr(Math.round(pipelineData.totals.pending_order || 0))}
                   </div>
                 </div>
                 <div style={{ width: '1px', height: '28px', background: '#e2e8f0' }} />
@@ -1882,7 +1887,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                                   )}
                                 </div>
                                 <select
-                                  value={isWonOrderStatus(p.status) ? (isAdminOrOwner ? (p.status === 'won' || p.status === 'approved' ? 'pending_order' : p.status) : 'won') : col.id}
+                                  value={isWonOrderStatus(p.status) ? (p.status === 'won' || p.status === 'approved' ? (isAdminOrOwner ? 'pending_order' : p.status) : p.status) : col.id}
                                   onChange={(e) => handleUpdateProjectStatus(p.id, e.target.value as ProjectStatus)}
                                   onClick={(e) => e.stopPropagation()}
                                   className="pipeline-status-select"

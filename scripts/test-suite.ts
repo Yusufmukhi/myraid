@@ -4251,7 +4251,7 @@ async function runAllTests() {
     if (!pdfSrc.includes('{userIsAdmin && (') || !pdfSrc.includes('...(userIsAdmin ? { extra_amount: extraAmount, __profit_pct: profitPct } : {})')) {
       secFailures.push('OfficialQuotationDocument.tsx missing userIsAdmin guards on extra_amount/__profit_pct')
     }
-    if (!calcSrc.includes('disabled={isApprovedLocked || isStaffRateLocked}') || !calcSrc.includes('disabled={!isAdminOrOwner && (isApprovedLocked || isStaffRateLocked)}')) {
+    if (!calcSrc.includes('disabled={isApprovedLocked || isStaffRateLocked}') || !calcSrc.includes('disabled={!isAdminOrOwner && isApprovedLocked}')) {
       secFailures.push('CalculatorPage.tsx missing shared/approved locks on discount/status')
     }
     if (calcSrc.includes('Quotation locked after official quotation opened')) {
@@ -6259,12 +6259,15 @@ async function runAllTests() {
     // 1. Won/Order status rollup, step-by-step dropdowns & height formatting
     const quotedOptsAdmin = getAllowedQuoteSelectStatuses('quoted', true).map((o) => o.value)
     const quotedOptsStaff = getAllowedQuoteSelectStatuses('quoted', false).map((o) => o.value)
+    const quotedOptsRestricted = getAllowedQuoteSelectStatuses('quoted', false, false).map((o) => o.value)
     if (
       quotedOptsAdmin.includes('manufacturing') ||
       quotedOptsAdmin.includes('ready') ||
       quotedOptsAdmin.includes('dispatched') ||
       !quotedOptsAdmin.includes('pending_order') ||
-      quotedOptsStaff.includes('pending_order')
+      !quotedOptsStaff.includes('pending_order') ||
+      quotedOptsStaff.includes('manufacturing') ||
+      quotedOptsRestricted.includes('pending_order')
     ) {
       failures95.push(`Step-by-step quote options invalid: admin=${JSON.stringify(quotedOptsAdmin)}, staff=${JSON.stringify(quotedOptsStaff)}`)
     }
@@ -8019,6 +8022,93 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(118, 'Simultaneous Shearing Size PDF + Hardware List Excel Export (Admin/Staff/Floor Operator)', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 119: Staff Move to Pending Orders (Own or Shared Quotations Only)
+  // -------------------------------------------------------------------------
+  try {
+    const failures119: string[] = []
+    const { getAllowedQuoteSelectStatuses, canStaffSeeOrder } = await import('../src/lib/orderWorkflow')
+    const calcSrc119 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CalculatorPage.tsx'), 'utf8')
+    const projSrc119 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/ProjectsPage.tsx'), 'utf8')
+    const opSrc119 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const schemaSrc119 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc119 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_staff_pending_orders.sql'), 'utf8')
+
+    // 1. Staff dropdown allows moving open quotes to pending_order (not direct mfg/won/dispatched) & keeps order statuses locked
+    for (const openSt of ['quoted', 'negotiating', 'draft', 'loss']) {
+      const opts = getAllowedQuoteSelectStatuses(openSt, false).map((o) => o.value)
+      if (!opts.includes('pending_order') || opts.includes('manufacturing') || opts.includes('won') || opts.includes('approved')) {
+        failures119.push(`Staff quote status options wrong for ${openSt}: ${JSON.stringify(opts)}`)
+      }
+    }
+    const pendingLocked = getAllowedQuoteSelectStatuses('pending_order', false).map((o) => o.value)
+    if (pendingLocked.length !== 1 || pendingLocked[0] !== 'pending_order') {
+      failures119.push(`Staff pending_order dropdown should stay locked on pending_order: ${JSON.stringify(pendingLocked)}`)
+    }
+
+    // 2. Ownership + Sharing scoping helper (own or shared only; rejects other staff/admin unshared quotes)
+    const ownQ = { id: 'q1', created_by: 'ravi', summary: {} }
+    const directSharedQ = { id: 'q2', created_by: 'admin', summary: { shared_with: ['ravi'] } }
+    const clientSharedQ = { id: 'q3', created_by: 'aman', summary: { client_id: 'c-shared' } }
+    const unsharedOtherQ = { id: 'q4', created_by: 'aman', summary: { client_id: 'c-private' } }
+    const savedClients119 = [
+      { id: 'c-shared', name: 'Acme', shared_with: ['ravi'] },
+      { id: 'c-private', name: 'Beta', shared_with: [] },
+    ]
+    if (
+      !canStaffSeeOrder(ownQ, savedClients119, 'ravi', 'u-ravi') ||
+      !canStaffSeeOrder(directSharedQ, savedClients119, 'ravi', 'u-ravi') ||
+      !canStaffSeeOrder(clientSharedQ, savedClients119, 'ravi', 'u-ravi') ||
+      canStaffSeeOrder(unsharedOtherQ, savedClients119, 'ravi', 'u-ravi')
+    ) {
+      failures119.push('canStaffSeeOrder scoping failed for own/shared/unshared quotes')
+    }
+
+    // 3. UI wiring across OrderPipelinePage, ProjectsPage, and CalculatorPage
+    if (
+      !opSrc119.includes('{(isAdminOrOwner || isStaffMember) && (') ||
+      !opSrc119.includes('scopedProjects.filter((p) => {') ||
+      !opSrc119.includes('_order_transition_only: true')
+    ) {
+      failures119.push('OrderPipelinePage missing staff Move Quote to Pending Order scoping or _order_transition_only')
+    }
+    if (
+      !projSrc119.includes("if (newStatus === 'pending_order') {\n      setPendingOrderTarget(target)") ||
+      !projSrc119.includes('_order_transition_only: true')
+    ) {
+      failures119.push('ProjectsPage missing staff pending_order modal trigger or _order_transition_only')
+    }
+    if (
+      !calcSrc119.includes("if (next === 'pending_order' && !isApprovedLocked && status !== 'pending_order')") ||
+      !calcSrc119.includes('disabled={!isAdminOrOwner && isApprovedLocked}') ||
+      !calcSrc119.includes('_order_transition_only: true')
+    ) {
+      failures119.push('CalculatorPage missing staff pending_order transition on own/shared quotes')
+    }
+
+    // 4. Backend SQL enforcement in schema.sql & patch_staff_pending_orders.sql
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc119], ['patch_staff_pending_orders.sql', patchSrc119]] as const) {
+      if (
+        !sqlTxt.includes("v_is_moving_pending boolean := (v_tgt_open_status = 'pending_order')") ||
+        !sqlTxt.includes("v_is_transition_only boolean") ||
+        !sqlTxt.includes("v_pending_od_keys text[]") ||
+        !sqlTxt.includes("v_clean_od := jsonb_set(v_clean_od, '{without_bill}', to_jsonb(v_is_no_bill))") ||
+        !sqlTxt.includes("if v_tgt_open_status in ('approved', 'won', 'manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched') then")
+      ) {
+        failures119.push(`${label} missing secure staff pending_order transition or commercial lock preservation`)
+      }
+    }
+
+    if (failures119.length === 0) {
+      logResult(119, 'Staff Move to Pending Orders (Own or Shared Quotations Only)', 'PASSED',
+        'Verified staff members can move only their own or shared quotations to Pending Order from Order Pipeline, Projects Pipeline, and Calculator (including shared-locked quotes) while preserving DB pricing/without_bill locks and blocking other unshared quotes or direct mfg/won transitions.')
+    } else {
+      logResult(119, 'Staff Move to Pending Orders (Own or Shared Quotations Only)', 'FAILED', failures119.join(' | '))
+    }
+  } catch (e) {
+    logResult(119, 'Staff Move to Pending Orders (Own or Shared Quotations Only)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')
