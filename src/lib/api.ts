@@ -657,11 +657,12 @@ export const api = {
     }
     return proj
   },
-  projectAcquireLock: async (token: string, projectId: string) => {
+  projectAcquireLock: async (token: string, projectId: string, force = false) => {
     const res = await rpc<ProjectLockResult>('project_acquire_lock', {
       p_token: token,
       p_id: projectId,
       p_tab_id: getClientTabId(),
+      p_force: force,
     })
     const targetOrg = projectOrgMap.get(projectId) || getActiveSyncOrgId()
     if (res?.acquired) {
@@ -674,6 +675,7 @@ export const api = {
       p_token: token,
       p_id: projectId,
       p_tab_id: getClientTabId(),
+      p_force: false,
     }),
   projectReleaseLock: async (token: string, projectId?: string | null) => {
     const res = await rpc<{ released: boolean }>('project_release_lock', {
