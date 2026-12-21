@@ -1038,10 +1038,11 @@ function saveStyledWorkbook(book: any, filename: string) {
     const link = document.createElement('a')
     link.href = url
     link.download = cleanFileName
+    link.rel = 'noopener'
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    setTimeout(() => URL.revokeObjectURL(url), 15000)
   } catch {
     XLSX.writeFile(book, cleanFileName)
   }
@@ -1725,6 +1726,9 @@ export function exportShearingSizeOnlyXLSX(
     if (ws) XLSX.utils.book_append_sheet(book, ws, tabName)
   })
 
+  if (book.SheetNames.length === 0) {
+    throw new Error('Hardware List worksheet data could not be built.')
+  }
   saveStyledWorkbook(book, filename)
 }
 
@@ -1845,6 +1849,9 @@ export function exportHardwareListOnlyXLSX(
     if (ws) XLSX.utils.book_append_sheet(book, ws, tabName)
   })
 
+  if (book.SheetNames.length === 0) {
+    throw new Error('Hardware List worksheet data could not be built.')
+  }
   saveStyledWorkbook(book, filename)
 }
 

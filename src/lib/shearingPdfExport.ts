@@ -59,8 +59,8 @@ function renderExactShearingGridPage(
   const sheetMeta = getSheetMeta(sheetName)
   const rawCells: any = entry.sheet?.cells || []
   const sheetStyles: Record<string, any> = {
-    ...(sheetMeta?.styles || {}),
     ...((entry.sheet as any)?.styles || {}),
+    ...(sheetMeta?.styles || {}),
   }
 
   const getRaw = (r: number, c: number): unknown => {
@@ -262,6 +262,20 @@ function renderExactShearingGridPage(
 }
 
 /**
+ * Generates an A4 PDF Blob for the evaluated Shearing Size sheet(s).
+ */
+export function buildShearingSizePDFBlob(
+  systemsPayload: EvaluatedShearingSystemInput[],
+  meta?: ShearingPdfMeta,
+): Blob {
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
+  systemsPayload.forEach((entry, idx) => {
+    renderExactShearingGridPage(pdf, entry, meta, idx)
+  })
+  return pdf.output('blob')
+}
+
+/**
  * Exports evaluated Shearing Size sheet(s) as an A4 PDF matching the exact Excel sheet grid (A1:H80).
  */
 export function exportShearingSizePDF(
@@ -269,6 +283,20 @@ export function exportShearingSizePDF(
   filename: string,
   meta?: ShearingPdfMeta,
 ) {
+  if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+    const cleanName = filename.toLowerCase().endsWith('.pdf') ? filename : `${filename}.pdf`
+    const blob = buildShearingSizePDFBlob(systemsPayload, meta)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = cleanName
+    link.rel = 'noopener'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    setTimeout(() => URL.revokeObjectURL(url), 15000)
+    return
+  }
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
   systemsPayload.forEach((entry, idx) => {
     renderExactShearingGridPage(pdf, entry, meta, idx)
@@ -277,14 +305,12 @@ export function exportShearingSizePDF(
 }
 
 /**
- * Fallback: evaluates a loaded full Workbook (Admin/Owner) and downloads exact-format Shearing Size PDF.
+ * Builds evaluated Shearing Size inputs from a loaded full Workbook (Admin/Owner).
  */
-export function exportShearingSizePDFFromWorkbook(
+export function prepareShearingSizeInputsFromWorkbook(
   wb: Workbook,
   systemsData: Array<{ name?: string; quantity?: number; overrides?: Record<string, any>; formulaOverrides?: Record<string, string> }>,
-  filename: string,
-  meta?: ShearingPdfMeta,
-) {
+): EvaluatedShearingSystemInput[] {
   const wbKeys = Array.from(wb.sheets.keys())
   const shKey = wbKeys.find((k) => /^shearing\b/i.test(k) && /\bsize$/i.test(k))
   if (!shKey) {
@@ -358,5 +384,18 @@ export function exportShearingSizePDFFromWorkbook(
     wb.setFormulaOverrides(origFo)
   }
 
+  return evaluatedInputs
+}
+
+/**
+ * Fallback: evaluates a loaded full Workbook (Admin/Owner) and downloads exact-format Shearing Size PDF.
+ */
+export function exportShearingSizePDFFromWorkbook(
+  wb: Workbook,
+  systemsData: Array<{ name?: string; quantity?: number; overrides?: Record<string, any>; formulaOverrides?: Record<string, string> }>,
+  filename: string,
+  meta?: ShearingPdfMeta,
+) {
+  const evaluatedInputs = prepareShearingSizeInputsFromWorkbook(wb, systemsData)
   exportShearingSizePDF(evaluatedInputs, filename, meta)
 }

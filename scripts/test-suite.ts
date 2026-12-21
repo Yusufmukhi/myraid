@@ -7701,19 +7701,23 @@ async function runAllTests() {
       failures114.push('handleReorderManufacturingList must compute updatesToSave synchronously before setProjects and call onProjectsChanged')
     }
 
-    // 2b. Floor Operator hides Cancelled pill/orders, hides Resume Mfg & Cancel buttons, shows Reminder & Special Notes
-    const floorSectionStart = opSrc114.indexOf('if (isFloorOperator) {')
-    const floorSectionEnd = opSrc114.indexOf('return (\n                    <tr\n                      key={p.id}', floorSectionStart)
-    const floorTableBlock = opSrc114.slice(floorSectionStart, floorSectionEnd)
+    // 2b. Floor Operator hides Cancelled & On Hold pills/orders, hides Resume Mfg, Hold & Cancel buttons, shows Reminder & Special Notes
+    const opNorm114 = opSrc114.replace(/\r\n/g, '\n')
+    const floorSectionStart = opNorm114.indexOf('if (isFloorOperator) {\n                    const rem')
+    const floorRowEnd = opNorm114.indexOf('                  }\n\n                  return (', floorSectionStart)
+    const floorTableBlock = opNorm114.slice(floorSectionStart, floorRowEnd)
     if (
-      !opSrc114.includes("if (isFloorOperator && st === 'cancelled') return false") ||
-      !opSrc114.includes('if (isFloorOperator) {\n      if (subTab !== \'manufacturing\') setSubTab(\'manufacturing\')\n      if (mfgFilter === \'cancelled\') setMfgFilter(\'all\')') ||
+      floorSectionStart < 0 ||
+      floorRowEnd < 0 ||
+      !opNorm114.includes("if (isFloorOperator && (st === 'cancelled' || st === 'on_hold')) return false") ||
+      !opNorm114.includes("if (mfgFilter === 'cancelled' || mfgFilter === 'on_hold') setMfgFilter('all')") ||
       floorTableBlock.includes('Resume Mfg') ||
       floorTableBlock.includes("action: 'cancel'") ||
+      floorTableBlock.includes("action: 'hold'") ||
       !floorTableBlock.includes('hasFloorReminder') ||
       !floorTableBlock.includes('details.special_notes')
     ) {
-      failures114.push('Floor Operator desktop view failed visibility/action checks (hide cancelled/resume/cancel, show reminder/notes)')
+      failures114.push('Floor Operator desktop view failed visibility/action checks (hide cancelled/hold/resume/cancel, show reminder/notes)')
     }
 
     // 2c. 3-color inputs in PendingOrderModal, ManufacturingStartModal, Edit Modal
@@ -7749,12 +7753,12 @@ async function runAllTests() {
       failures114.push('Edge calculate/index.ts missing order_no, 3 colors, or 0-stiffener row hiding in get_shearing_sheet')
     }
 
-    // 2e. DB Floor Operator sanitizer keeps reminder/notes/special_notes/3-colors & excludes cancelled/resume
+    // 2e. DB Floor Operator sanitizer keeps reminder/notes/special_notes/3-colors & excludes cancelled/on_hold
     if (
       !schemaSrc114.includes("'body_color', v_od->'body_color'") ||
       !schemaSrc114.includes("'special_notes', v_od->'special_notes'") ||
       !schemaSrc114.includes("'reminder', p_summary->'reminder'") ||
-      !schemaSrc114.includes("Only Owners or Administrators can resume an On Hold order.") ||
+      !schemaSrc114.includes("Production staff can only update active Manufacturing or Ready orders.") ||
       !patchSrc114.includes("Only Owners or Administrators can resume an On Hold order.")
     ) {
       failures114.push('schema.sql / patch_office_role.sql missing floor reminder/notes/3-color sanitizer or DB cancelled/on_hold guard')
@@ -8130,7 +8134,10 @@ async function runAllTests() {
     ) {
       failures120.push('OrderPipelinePage did not completely remove KPI cards or Pending Orders tab/empty-state actions for Office users')
     }
-    if (!wsSrc120.includes('isFloorOperator || isOffice')) {
+    if (
+      !wsSrc120.includes('(p.status === \'manufacturing\' || p.status === \'ready\' || p.status === \'on_hold\')') ||
+      !wsSrc120.includes('isOffice\n                  ? projects.filter(') && !wsSrc120.includes('isOffice\r\n                  ? projects.filter(')
+    ) {
       failures120.push('Workspace activeOrdersCount badge still counts Pending Orders for Office users')
     }
     for (const [label, sqlTxt] of [['schema.sql', schemaSrc120], ['patch_office_remove_kpi_pending.sql', patchSrc120]] as const) {
@@ -8152,6 +8159,88 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(120, 'Office Role Removes KPI Cards & Pending Orders Tab/Access (UI + DB)', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 121: Production Removes Hold UI/DB, Reliable Shearing+HW Downloads & Task Notes
+  // -------------------------------------------------------------------------
+  try {
+    const failures121: string[] = []
+    const {
+      buildDefaultFloorTasks,
+      updateFloorTaskNote,
+      applyFloorTaskToggle,
+      addCustomFloorTask,
+      normalizeFloorTasksList,
+    } = await import('../src/lib/orderWorkflow')
+
+    // 1. Task Notes preserved through update, toggle, normalize, and custom add
+    let det121: any = { tasks: buildDefaultFloorTasks() }
+    det121 = updateFloorTaskNote(det121, 'trolley_fab', 'Use 3mm sheet')
+    det121 = applyFloorTaskToggle(det121, 'trolley_fab', 'floor1', true).order_details
+    det121 = addCustomFloorTask(det121, 'QUALITY CHECK', 'Check weld points')
+    const normTasks121 = normalizeFloorTasksList(det121.tasks)
+    const fabTask121 = normTasks121.find((t) => t.id === 'trolley_fab')
+    const customTask121 = normTasks121.find((t) => t.title === 'QUALITY CHECK')
+    if (!fabTask121 || !fabTask121.done || fabTask121.note !== 'Use 3mm sheet' || customTask121?.note !== 'Check weld points') {
+      failures121.push(`Floor task note preservation failed: ${JSON.stringify(normTasks121)}`)
+    }
+
+    // 2. UI, PDF/Excel export, Edge & SQL guards
+    const opSrc121 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const wsSrc121 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    const pdfSrc121 = fs.readFileSync(path.join(process.cwd(), 'src/lib/shearingPdfExport.ts'), 'utf8')
+    const excelSrc121 = fs.readFileSync(path.join(process.cwd(), 'src/lib/excelExport.ts'), 'utf8')
+    const edgeSrc121 = fs.readFileSync(path.join(process.cwd(), 'supabase/functions/calculate/index.ts'), 'utf8')
+    const schemaSrc121 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc121 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_floor_remove_hold.sql'), 'utf8')
+
+    // Floor UI has no Hold column or filter pill, has Task Notes & Download retry bar
+    const floorTheadStart = opSrc121.indexOf('{isFloorOperator ? (')
+    const floorTheadEnd = opSrc121.indexOf(') : (', floorTheadStart)
+    const floorThead = opSrc121.slice(floorTheadStart, floorTheadEnd)
+    if (floorThead.includes('>Hold<')) {
+      failures121.push('OrderPipelinePage Floor Operator table header still includes Hold column')
+    }
+    if (
+      !opSrc121.includes('handleSaveTaskNote') ||
+      !opSrc121.includes('readyDownloadBar') ||
+      !opSrc121.includes('runBothDownloads')
+    ) {
+      failures121.push('OrderPipelinePage missing Task Note editor or reliable Shearing+HW download bar')
+    }
+    if (!wsSrc121.includes("(p.status === 'manufacturing' || p.status === 'ready')")) {
+      failures121.push('Workspace activeOrdersCount badge still counts on_hold for Floor Operator')
+    }
+    // shearingPdfExport ensures sheetMeta.styles overrides mini workbook styles
+    const metaStyleIdx = pdfSrc121.indexOf('...(sheetMeta?.styles || {})')
+    const entryStyleIdx = pdfSrc121.indexOf('...((entry.sheet as any)?.styles || {})')
+    if (entryStyleIdx < 0 || metaStyleIdx < 0 || entryStyleIdx > metaStyleIdx) {
+      failures121.push('shearingPdfExport.ts must place entry.sheet.styles before sheetMeta.styles')
+    }
+    if (!excelSrc121.includes('15000')) {
+      failures121.push('excelExport.ts saveStyledWorkbook should retain blob URL longer (15000ms)')
+    }
+    if (!edgeSrc121.includes("!['manufacturing', 'ready'].includes(shStatus)")) {
+      failures121.push('Edge calculate/index.ts still permits on_hold for floor_operator/viewer')
+    }
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc121], ['patch_floor_remove_hold.sql', patchSrc121]] as const) {
+      if (
+        !sqlTxt.includes("return lower(coalesce(p.status, '')) in ('manufacturing', 'ready');") ||
+        !sqlTxt.includes("if v_cur_status not in ('manufacturing', 'ready') then")
+      ) {
+        failures121.push(`${label} missing SQL removal of on_hold for Production (viewer/floor_operator)`)
+      }
+    }
+
+    if (failures121.length === 0) {
+      logResult(121, 'Production Removes Hold, Reliable Shearing+HW Downloads & Task Notes', 'PASSED',
+        'Verified Floor Operator removes all Hold columns/buttons/filters/SQL access; fixed shearingPdfExport style priority + multi-download reliability & fallback bar; and added per-task notes with counters across Production & Manufacturing checklists.')
+    } else {
+      logResult(121, 'Production Removes Hold, Reliable Shearing+HW Downloads & Task Notes', 'FAILED', failures121.join(' | '))
+    }
+  } catch (e) {
+    logResult(121, 'Production Removes Hold, Reliable Shearing+HW Downloads & Task Notes', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

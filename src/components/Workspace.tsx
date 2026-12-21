@@ -1826,13 +1826,19 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             sharedCount={mySharedProjects.length}
             clientCount={savedClients.length}
             activeOrdersCount={
-              isFloorOperator || isOffice
+              isFloorOperator
                 ? projects.filter(
                     (p) =>
                       !p.is_archived &&
-                      (p.status === 'manufacturing' || p.status === 'ready' || p.status === 'on_hold'),
+                      (p.status === 'manufacturing' || p.status === 'ready'),
                   ).length
-                : canAccessOrderPipeline
+                : isOffice
+                  ? projects.filter(
+                      (p) =>
+                        !p.is_archived &&
+                        (p.status === 'manufacturing' || p.status === 'ready' || p.status === 'on_hold'),
+                    ).length
+                  : canAccessOrderPipeline
                   ? projects.filter(
                       (p) =>
                         !p.is_archived &&

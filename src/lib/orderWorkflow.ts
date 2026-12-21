@@ -28,6 +28,7 @@ export interface OrderFloorTask {
   done: boolean
   done_by?: string | null
   done_at?: string | null
+  note?: string | null
 }
 
 export interface OrderPaymentEntry {
@@ -296,12 +297,13 @@ export function buildDefaultFloorTasks(): OrderFloorTask[] {
     done: false,
     done_by: null,
     done_at: null,
+    note: '',
   }))
 }
 
 /**
  * Upgrades legacy 5-step floor checklists (`shearing`, `powder_coating`, etc.)
- * to the 6 production stages while preserving completed steps and custom tasks.
+ * to the 6 production stages while preserving completed steps, notes, and custom tasks.
  */
 export function normalizeFloorTasksList(rawTasks?: OrderFloorTask[] | null): OrderFloorTask[] {
   if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
@@ -313,6 +315,7 @@ export function normalizeFloorTasksList(rawTasks?: OrderFloorTask[] | null): Ord
     done: Boolean(t.done),
     done_by: t.done_by || null,
     done_at: t.done_at || null,
+    note: t.note ? String(t.note) : '',
   }))
   const hasOnlyLegacyOrCustom = clean.some((t) =>
     t.id === 'shearing' || t.id === 'powder_coating' || t.id === 'assembly' || t.id === 'qc_packing',
@@ -339,6 +342,7 @@ export function normalizeFloorTasksList(rawTasks?: OrderFloorTask[] | null): Ord
       done: Boolean(prev?.done),
       done_by: prev?.done ? prev.done_by || null : null,
       done_at: prev?.done ? prev.done_at || null : null,
+      note: prev?.note ? String(prev.note) : '',
     }
   })
   return [...upgraded, ...customTasks]
@@ -562,7 +566,24 @@ export function applyFloorTaskToggle(
   }
 }
 
-export function addCustomFloorTask(details: OrderDetails, title: string): OrderDetails {
+export function updateFloorTaskNote(
+  details: OrderDetails,
+  taskId: string,
+  note: string,
+): OrderDetails {
+  const baseTasks = Array.isArray(details.tasks) && details.tasks.length > 0
+    ? details.tasks
+    : buildDefaultFloorTasks()
+  const nextTasks = baseTasks.map((t) =>
+    t.id === taskId ? { ...t, note: note.trim() } : t,
+  )
+  return {
+    ...details,
+    tasks: nextTasks,
+  }
+}
+
+export function addCustomFloorTask(details: OrderDetails, title: string, note = ''): OrderDetails {
   const clean = title.trim()
   if (!clean) return details
   const baseTasks = Array.isArray(details.tasks) && details.tasks.length > 0
@@ -574,6 +595,7 @@ export function addCustomFloorTask(details: OrderDetails, title: string): OrderD
     done: false,
     done_by: null,
     done_at: null,
+    note: note.trim(),
   }
   return {
     ...details,

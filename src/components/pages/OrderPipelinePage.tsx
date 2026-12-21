@@ -30,6 +30,7 @@ import {
   removeOrderPayment,
   resolveOrderColorParts,
   sortOrdersNewestFirst,
+  updateFloorTaskNote,
   validateDispatchOrder,
 } from '../../lib/orderWorkflow'
 import { isFloorOperatorRole } from '../../lib/permissions'
@@ -98,7 +99,7 @@ export function OrderPipelinePage({
   useEffect(() => {
     if (isFloorOperator) {
       if (subTab !== 'manufacturing') setSubTab('manufacturing')
-      if (mfgFilter === 'cancelled') setMfgFilter('all')
+      if (mfgFilter === 'cancelled' || mfgFilter === 'on_hold') setMfgFilter('all')
       return
     }
     if (isOffice && (subTab === 'vendors' || subTab === 'pending')) {
@@ -127,6 +128,16 @@ export function OrderPipelinePage({
   // Modals
   const [taskModalProjectId, setTaskModalProjectId] = useState<string | null>(null)
   const [customTaskInput, setCustomTaskInput] = useState('')
+  const [customTaskNoteInput, setCustomTaskNoteInput] = useState('')
+  const [editingTaskNoteId, setEditingTaskNoteId] = useState<string | null>(null)
+  const [taskNoteDraft, setTaskNoteDraft] = useState('')
+  const [readyDownloadBar, setReadyDownloadBar] = useState<{
+    orderTag: string
+    pdfName: string
+    hwName: string
+    triggerPdf: () => void
+    triggerHw: (() => void) | null
+  } | null>(null)
   const [editProjectId, setEditProjectId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState<OrderDetails>({})
   const [editReminderDate, setEditReminderDate] = useState('')
@@ -283,7 +294,7 @@ export function OrderPipelinePage({
       .filter((p) => {
         if (p.is_archived) return false
         const st = String(p.status || '').toLowerCase()
-        if (isFloorOperator && st === 'cancelled') return false
+        if (isFloorOperator && (st === 'cancelled' || st === 'on_hold')) return false
         if (mfgFilter === 'all') {
           if (st !== 'manufacturing' && st !== 'ready' && st !== 'on_hold') {
             return false
@@ -316,8 +327,14 @@ export function OrderPipelinePage({
       else if (st === 'on_hold') onHold++
       else if (st === 'cancelled') cancelled++
     }
-    return { mfg, ready, onHold, cancelled, activeTotal: mfg + ready + onHold }
-  }, [scopedProjects])
+    return {
+      mfg,
+      ready,
+      onHold: isFloorOperator ? 0 : onHold,
+      cancelled: isFloorOperator ? 0 : cancelled,
+      activeTotal: isFloorOperator ? mfg + ready : mfg + ready + onHold,
+    }
+  }, [scopedProjects, isFloorOperator])
 
   const allManufacturingCount = mfgStatusCounts.activeTotal
 
@@ -522,7 +539,7 @@ export function OrderPipelinePage({
     const title = customTaskInput.trim()
     if (!title) return
     const currentDetails = normalizeOrderDetails(proj, wb)
-    const updated = addCustomFloorTask(currentDetails, title)
+    const updated = addCustomFloorTask(currentDetails, title, customTaskNoteInput)
     await persistOrderProject(
       proj,
       'manufacturing',
@@ -530,7 +547,25 @@ export function OrderPipelinePage({
       `Added custom manufacturing task: ${title}`,
     )
     setCustomTaskInput('')
+    setCustomTaskNoteInput('')
     toast(`Task "${title}" added`)
+  }
+
+  const handleSaveTaskNote = async (proj: Project, taskId: string, note: string) => {
+    const currentDetails = normalizeOrderDetails(proj, wb)
+    const targetTask = (currentDetails.tasks || []).find((t) => t.id === taskId)
+    const updated = updateFloorTaskNote(currentDetails, taskId, note)
+    await persistOrderProject(
+      proj,
+      proj.status,
+      updated,
+      note.trim()
+        ? `Updated note on ${targetTask?.title || 'task'}: ${note.trim()}`
+        : `Cleared note on ${targetTask?.title || 'task'}`,
+    )
+    setEditingTaskNoteId(null)
+    setTaskNoteDraft('')
+    toast(note.trim() ? 'Task note saved' : 'Task note cleared')
   }
 
   const handleDeleteFloorTask = async (proj: Project, taskId: string, taskTitle?: string) => {
@@ -563,6 +598,44 @@ export function OrderPipelinePage({
       const orderTag = (od.order_no || resolveQtnNo(proj) || 'Order').replace(/[^a-zA-Z0-9_-]+/g, '_')
       const pdfName = `${orderTag}_SHEARING_SIZE.pdf`
       const hwName = `${orderTag}_HARDWARE_LIST.xlsx`
+      const fallbackSystems =
+        Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
+          ? proj.summary.systems
+          : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
+
+      const runBothDownloads = (
+        triggerPdf: () => void,
+        triggerHw: (() => void) | null,
+      ) => {
+        let pdfOk = false
+        let hwOk = false
+        let firstErr: string | null = null
+        try {
+          triggerPdf()
+          pdfOk = true
+        } catch (pdfErr: any) {
+          firstErr = pdfErr?.message || 'Shearing PDF generation failed'
+        }
+        if (triggerHw) {
+          try {
+            triggerHw()
+            hwOk = true
+          } catch (hwErr: any) {
+            firstErr = firstErr || hwErr?.message || 'Hardware Excel generation failed'
+          }
+        }
+        setReadyDownloadBar({ orderTag: od.order_no || proj.name, pdfName, hwName, triggerPdf, triggerHw })
+        if (pdfOk && hwOk) {
+          toast(`Downloaded Shearing Size PDF & Hardware List Excel (${od.order_no || proj.name})`)
+        } else if (pdfOk && !triggerHw) {
+          toast(`Downloaded Shearing Size PDF (${od.order_no || proj.name})`)
+        } else if (pdfOk || hwOk) {
+          toast(`${pdfOk ? 'Shearing PDF' : 'Hardware Excel'} downloaded (${firstErr || 're-download the other from bar above'})`, 'err')
+        } else {
+          throw new Error(firstErr || 'Download failed')
+        }
+      }
+
       try {
         const res = await api.getShearingSheet(session.token, org.id, proj.id)
         const resolvedMeta = {
@@ -571,27 +644,20 @@ export function OrderPipelinePage({
           trolleyColor: res.trolley_color || exportOpts.trolleyColor,
           driveColor: res.drive_color || exportOpts.driveColor,
         }
-        exportShearingSizePDF(res.systems, pdfName, resolvedMeta)
-        await new Promise((r) => setTimeout(r, 180))
-        if (res.systems.some((s) => Boolean(s.hardwareSheet))) {
-          exportHardwareListOnlyXLSX(res.systems, hwName, { orderNo: resolvedMeta.orderNo })
-        } else if (isAdminOrOwner && wb && wb.sheets.size > 1) {
-          const fallbackSys = Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
-            ? proj.summary.systems
-            : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
-          exportHardwareListFromWorkbook(wb, fallbackSys, hwName, { orderNo: resolvedMeta.orderNo })
-        }
-        toast(`Downloaded Shearing Size PDF & Hardware List Excel (${od.order_no || proj.name})`)
+        const hasEdgeHw = res.systems.some((s) => Boolean(s.hardwareSheet))
+        const triggerPdf = () => exportShearingSizePDF(res.systems, pdfName, resolvedMeta)
+        const triggerHw = hasEdgeHw
+          ? () => exportHardwareListOnlyXLSX(res.systems, hwName, { orderNo: resolvedMeta.orderNo })
+          : (isAdminOrOwner && wb && wb.sheets.size > 1
+              ? () => exportHardwareListFromWorkbook(wb, fallbackSystems, hwName, { orderNo: resolvedMeta.orderNo })
+              : null)
+        runBothDownloads(triggerPdf, triggerHw)
         return
       } catch (edgeErr: any) {
         if (isAdminOrOwner && wb && wb.sheets.size > 1) {
-          const fallbackSystems = Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
-            ? proj.summary.systems
-            : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
-          exportShearingSizePDFFromWorkbook(wb, fallbackSystems, pdfName, exportOpts)
-          await new Promise((r) => setTimeout(r, 180))
-          exportHardwareListFromWorkbook(wb, fallbackSystems, hwName, { orderNo: exportOpts.orderNo })
-          toast(`Downloaded Shearing Size PDF & Hardware List Excel (${od.order_no || proj.name})`)
+          const triggerPdf = () => exportShearingSizePDFFromWorkbook(wb, fallbackSystems, pdfName, exportOpts)
+          const triggerHw = () => exportHardwareListFromWorkbook(wb, fallbackSystems, hwName, { orderNo: exportOpts.orderNo })
+          runBothDownloads(triggerPdf, triggerHw)
           return
         }
         throw edgeErr
@@ -1593,7 +1659,6 @@ export function OrderPipelinePage({
                       { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
                       { id: 'manufacturing', label: `In Manufacturing (${mfgStatusCounts.mfg})` },
                       { id: 'ready', label: `Ready (${mfgStatusCounts.ready})` },
-                      { id: 'on_hold', label: `On Hold (${mfgStatusCounts.onHold})` },
                     ]
                   : [
                       { id: 'all', label: `All Active (${mfgStatusCounts.activeTotal})` },
@@ -1627,6 +1692,54 @@ export function OrderPipelinePage({
             </span>
           </div>
 
+          {readyDownloadBar && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+                padding: '7px 12px',
+                marginBottom: 8,
+                borderRadius: 6,
+                background: '#f0fdf4',
+                border: '1px solid #86efac',
+                fontSize: 12,
+              }}
+            >
+              <span style={{ color: '#166534', fontWeight: 600 }}>
+                ✓ Export ready for <strong>{readyDownloadBar.orderTag}</strong> (click individually if browser blocked 2nd file):
+              </span>
+              <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  onClick={() => readyDownloadBar.triggerPdf()}
+                >
+                  ⬇ {readyDownloadBar.pdfName}
+                </button>
+                {readyDownloadBar.triggerHw && (
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    onClick={() => readyDownloadBar.triggerHw?.()}
+                  >
+                    ⬇ {readyDownloadBar.hwName}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  onClick={() => setReadyDownloadBar(null)}
+                  aria-label="Dismiss download bar"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="card op-desktop-table" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
           <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
             <thead>
@@ -1637,8 +1750,7 @@ export function OrderPipelinePage({
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Body</th>
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Colour</th>
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Tasks</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Shearing PDF / HW</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Hold</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Shearing PDF / HW</th>
                 </tr>
               ) : (
                 <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
@@ -1659,7 +1771,7 @@ export function OrderPipelinePage({
             <tbody>
               {manufacturingOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={isFloorOperator ? 7 : isOffice ? 5 : 7}>
+                  <td colSpan={isFloorOperator ? 6 : isOffice ? 5 : 7}>
                     <EmptyGuide
                       title={
                         mfgFilter === 'on_hold'
@@ -1710,24 +1822,18 @@ export function OrderPipelinePage({
                     const rem = p.summary?.reminder
                     const hasFloorReminder = Boolean(rem && !rem.dismissed && (rem.note || rem.date))
                     const cp = resolveOrderColorParts(details)
+                    const taskNoteCount = (details.tasks || []).filter((t) => Boolean(t.note && t.note.trim())).length
                     return (
                       <tr
                         key={p.id}
                         style={{
                           borderBottom: '1px solid #f1f5f9',
-                          background: isOnHold ? '#fffaf5' : undefined,
                         }}
                       >
                         <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
                           <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a', fontSize: 13 }}>
                             {details.order_no || 'ORD-PENDING'}
                           </div>
-                          {isOnHold && (
-                            <div style={{ marginTop: 3 }}>
-                              <span className="status-pill status-on_hold" style={{ fontSize: 10, padding: '1px 6px' }}>⏸ On Hold</span>
-                              {details.hold_reason && <div className="tiny muted" style={{ maxWidth: 180, whiteSpace: 'normal', marginTop: 2 }}>{details.hold_reason}</div>}
-                            </div>
-                          )}
                           {hasFloorReminder && (
                             <div
                               style={{
@@ -1804,13 +1910,13 @@ export function OrderPipelinePage({
                               textAlign: 'left',
                             }}
                           >
-                            <span>{statusLabel}</span>
+                            <span>{statusLabel}{taskNoteCount > 0 ? ` · 📝 ${taskNoteCount}` : ''}</span>
                             <span style={{ display: 'block', width: '100%', height: 3, borderRadius: 99, background: '#e2e8f0', overflow: 'hidden' }}>
                               <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: isReady ? '#16a34a' : '#2563eb' }} />
                             </span>
                           </button>
                         </td>
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                           <button
                             type="button"
                             className="btn ghost sm"
@@ -1821,23 +1927,6 @@ export function OrderPipelinePage({
                           >
                             {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
                           </button>
-                        </td>
-                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                          <div style={{ display: 'inline-flex', gap: 5, justifyContent: 'flex-end' }}>
-                            {!isOnHold ? (
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                style={{ padding: '4px 8px', fontSize: 11.5, color: '#9a3412', borderColor: '#fdba74' }}
-                                disabled={savingId === p.id}
-                                onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
-                              >
-                                Hold
-                              </button>
-                            ) : (
-                              <span className="tiny muted">On Hold</span>
-                            )}
-                          </div>
                         </td>
                       </tr>
                     )
@@ -1947,7 +2036,12 @@ export function OrderPipelinePage({
                               textAlign: 'left',
                             }}
                           >
-                            <span>{statusLabel}</span>
+                            <span>
+                              {statusLabel}
+                              {(details.tasks || []).some((t) => Boolean(t.note && t.note.trim()))
+                                ? ` · 📝 ${(details.tasks || []).filter((t) => Boolean(t.note && t.note.trim())).length}`
+                                : ''}
+                            </span>
                             <span style={{ display: 'block', width: '100%', height: 3, borderRadius: 99, background: '#e2e8f0', overflow: 'hidden' }}>
                               <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: isReady ? '#16a34a' : '#2563eb' }} />
                             </span>
@@ -2225,13 +2319,9 @@ export function OrderPipelinePage({
                       </div>
                       {isFloorOperator ? (
                         <div>
-                          {isOnHold && <span className="status-pill status-on_hold" style={{ fontSize: 11 }}>⏸ On Hold</span>}
-                          {isCancelled && <span className="status-pill status-cancelled" style={{ fontSize: 11 }}>✕ Cancelled</span>}
-                          {!isOnHold && !isCancelled && (
-                            <span className="chip sm" style={{ background: isReady ? '#dcfce7' : '#eff6ff', color: isReady ? '#166534' : '#1e40af', fontWeight: 700 }}>
-                              {statusLabel}
-                            </span>
-                          )}
+                          <span className="chip sm" style={{ background: isReady ? '#dcfce7' : '#eff6ff', color: isReady ? '#166534' : '#1e40af', fontWeight: 700 }}>
+                            {statusLabel}
+                          </span>
                         </div>
                       ) : (
                         renderAmountCell(row, !isOffice)
@@ -2279,12 +2369,6 @@ export function OrderPipelinePage({
                                     <strong>📝 Note:</strong> {details.special_notes}
                                   </div>
                                 )}
-                                {isOnHold && details.hold_reason && (
-                                  <div style={{ gridColumn: '1 / -1' }}>
-                                    <div className="op-mc-label">Hold Reason</div>
-                                    <div className="op-mc-val">{details.hold_reason}</div>
-                                  </div>
-                                )}
                               </div>
                               <div className="op-mc-actions">
                                 <button
@@ -2293,6 +2377,9 @@ export function OrderPipelinePage({
                                   onClick={() => setTaskModalProjectId(p.id)}
                                 >
                                   Tasks ({progress.completed}/{progress.total})
+                                  {(details.tasks || []).some((t) => Boolean(t.note && t.note.trim()))
+                                    ? ` · 📝 ${(details.tasks || []).filter((t) => Boolean(t.note && t.note.trim())).length}`
+                                    : ''}
                                 </button>
                                 <button
                                   type="button"
@@ -2303,17 +2390,6 @@ export function OrderPipelinePage({
                                 >
                                   {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
                                 </button>
-                                {!isOnHold && (
-                                  <button
-                                    type="button"
-                                    className="btn ghost sm"
-                                    style={{ color: '#9a3412', borderColor: '#fdba74' }}
-                                    disabled={savingId === p.id}
-                                    onClick={() => setHoldCancelModal({ project: p, action: 'hold', reason: details.hold_reason || '' })}
-                                  >
-                                    Hold
-                                  </button>
-                                )}
                               </div>
                             </>
                           )
@@ -2709,63 +2785,138 @@ export function OrderPipelinePage({
               <div className="tiny muted">
                 When all tasks are ticked, the order automatically moves to <strong>Ready</strong>.
               </div>
-              {(activeTaskEnriched.details.tasks || []).map((t) => (
-                <div
-                  key={t.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '6px 10px',
-                    borderRadius: 6,
-                    border: `1px solid ${t.done ? '#86efac' : '#e2e8f0'}`,
-                    background: t.done ? '#f0fdf4' : '#ffffff',
-                    fontSize: 12.5,
-                  }}
-                >
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={t.done}
-                      disabled={savingId === activeTaskEnriched.project.id}
-                      onChange={() => handleToggleFloorTask(activeTaskEnriched.project, t.id)}
-                      style={{ width: 16, height: 16 }}
-                    />
-                    <span style={{ fontWeight: 600, color: t.done ? '#166534' : '#0f172a', textDecoration: t.done ? 'line-through' : 'none' }}>
-                      {t.title}
-                    </span>
-                  </label>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {t.done && t.done_by && <span className="tiny muted">✓ {t.done_by}</span>}
-                    {isAdminOrOwner && (
-                      <button
-                        type="button"
-                        className="btn ghost xs"
-                        disabled={savingId === activeTaskEnriched.project.id}
-                        title={`Delete task "${t.title}"`}
-                        onClick={() => handleDeleteFloorTask(activeTaskEnriched.project, t.id, t.title)}
-                        style={{ color: '#b91c1c', padding: '2px 6px' }}
+              {(activeTaskEnriched.details.tasks || []).map((t) => {
+                const isEditingThisNote = editingTaskNoteId === t.id
+                const savedNote = String(t.note || '').trim()
+                return (
+                  <div
+                    key={t.id}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      border: `1px solid ${t.done ? '#86efac' : '#e2e8f0'}`,
+                      background: t.done ? '#f0fdf4' : '#ffffff',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={t.done}
+                          disabled={savingId === activeTaskEnriched.project.id}
+                          onChange={() => handleToggleFloorTask(activeTaskEnriched.project, t.id)}
+                          style={{ width: 16, height: 16 }}
+                        />
+                        <span style={{ fontWeight: 600, color: t.done ? '#166534' : '#0f172a', textDecoration: t.done ? 'line-through' : 'none' }}>
+                          {t.title}
+                        </span>
+                      </label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {t.done && t.done_by && <span className="tiny muted">✓ {t.done_by}</span>}
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          disabled={savingId === activeTaskEnriched.project.id}
+                          onClick={() => {
+                            if (isEditingThisNote) {
+                              setEditingTaskNoteId(null)
+                              setTaskNoteDraft('')
+                            } else {
+                              setEditingTaskNoteId(t.id)
+                              setTaskNoteDraft(savedNote)
+                            }
+                          }}
+                          style={{ padding: '2px 7px', fontSize: 11 }}
+                        >
+                          {isEditingThisNote ? 'Cancel' : savedNote ? 'Edit Note' : '+ Note'}
+                        </button>
+                        {isAdminOrOwner && (
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            disabled={savingId === activeTaskEnriched.project.id}
+                            title={`Delete task "${t.title}"`}
+                            onClick={() => handleDeleteFloorTask(activeTaskEnriched.project, t.id, t.title)}
+                            style={{ color: '#b91c1c', padding: '2px 6px' }}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {savedNote && !isEditingThisNote && (
+                      <div
+                        style={{
+                          marginLeft: 24,
+                          padding: '4px 8px',
+                          borderRadius: 5,
+                          background: '#f8fafc',
+                          border: '1px solid #e2e8f0',
+                          color: '#334155',
+                          fontSize: 11.5,
+                          whiteSpace: 'pre-wrap',
+                        }}
                       >
-                        ✕
-                      </button>
+                        📝 {savedNote}
+                      </div>
+                    )}
+                    {isEditingThisNote && (
+                      <div style={{ marginLeft: 24, display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          className="input sm"
+                          placeholder={`Add note for ${t.title}...`}
+                          value={taskNoteDraft}
+                          onChange={(e) => setTaskNoteDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              handleSaveTaskNote(activeTaskEnriched.project, t.id, taskNoteDraft)
+                            }
+                          }}
+                          style={{ flex: 1, fontSize: 12 }}
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          className="btn primary xs"
+                          disabled={savingId === activeTaskEnriched.project.id}
+                          onClick={() => handleSaveTaskNote(activeTaskEnriched.project, t.id, taskNoteDraft)}
+                        >
+                          Save
+                        </button>
+                      </div>
                     )}
                   </div>
-                </div>
-              ))}
+                )
+              })}
               {isAdminOrOwner && (
-                <div className="row gap" style={{ marginTop: 4 }}>
-                  <input
-                    type="text"
-                    className="input sm"
-                    placeholder="Add custom task..."
-                    value={customTaskInput}
-                    onChange={(e) => setCustomTaskInput(e.target.value)}
-                    style={{ flex: 1 }}
-                  />
-                  <button type="button" className="btn ghost sm" onClick={() => handleAddCustomTask(activeTaskEnriched.project)}>
-                    + Add
-                  </button>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                  <div className="row gap">
+                    <input
+                      type="text"
+                      className="input sm"
+                      placeholder="Add custom task..."
+                      value={customTaskInput}
+                      onChange={(e) => setCustomTaskInput(e.target.value)}
+                      style={{ flex: 1 }}
+                    />
+                    <input
+                      type="text"
+                      className="input sm"
+                      placeholder="Task note (optional)..."
+                      value={customTaskNoteInput}
+                      onChange={(e) => setCustomTaskNoteInput(e.target.value)}
+                      style={{ flex: 1 }}
+                    />
+                    <button type="button" className="btn ghost sm" onClick={() => handleAddCustomTask(activeTaskEnriched.project)}>
+                      + Add
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
