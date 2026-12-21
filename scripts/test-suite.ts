@@ -8111,6 +8111,49 @@ async function runAllTests() {
     logResult(119, 'Staff Move to Pending Orders (Own or Shared Quotations Only)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 120: Office Role Hides KPI Cards & Excludes Pending Orders (UI + SQL)
+  // -------------------------------------------------------------------------
+  try {
+    const failures120: string[] = []
+    const opSrc120 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/OrderPipelinePage.tsx'), 'utf8')
+    const wsSrc120 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    const schemaSrc120 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc120 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_office_remove_kpi_pending.sql'), 'utf8')
+
+    if (
+      !opSrc120.includes('{!isFloorOperator && !isOffice && (') ||
+      !opSrc120.includes("isFloorOperatorRole(org.role) || org.role === 'office'") ||
+      !opSrc120.includes("if (isOffice && (subTab === 'vendors' || subTab === 'pending'))") ||
+      !opSrc120.includes("...(!isOffice ? [{ id: 'pending' as OrderSubTab, label: 'Pending Orders', count: pendingOrders.length }] : [])") ||
+      !opSrc120.includes('{!isFloorOperator && !isOffice && subTab === \'pending\' && (')
+    ) {
+      failures120.push('OrderPipelinePage did not completely remove KPI cards or Pending Orders tab/empty-state actions for Office users')
+    }
+    if (!wsSrc120.includes('isFloorOperator || isOffice')) {
+      failures120.push('Workspace activeOrdersCount badge still counts Pending Orders for Office users')
+    }
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc120], ['patch_office_remove_kpi_pending.sql', patchSrc120]] as const) {
+      if (
+        !sqlTxt.includes("return lower(coalesce(p.status, '')) in ('manufacturing', 'ready', 'on_hold', 'dispatched');") ||
+        !sqlTxt.includes("if v_cur_status not in ('manufacturing', 'ready', 'on_hold', 'dispatched') then") ||
+        !sqlTxt.includes("u_role = 'office'\n          and lower(coalesce(p.status, '')) in ('manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched')") &&
+        !sqlTxt.includes("u_role = 'office'\r\n          and lower(coalesce(p.status, '')) in ('manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched')")
+      ) {
+        failures120.push(`${label} missing SQL removal of Pending Orders access for Office users`)
+      }
+    }
+
+    if (failures120.length === 0) {
+      logResult(120, 'Office Role Removes KPI Cards & Pending Orders Tab/Access (UI + DB)', 'PASSED',
+        'Verified Office users land directly on Manufacturing & Ready, see zero KPI cards, have Pending Orders removed from tabs/empty actions/badge counts, and are restricted in SQL project_list/_can_touch_project/project_update to Manufacturing/Ready/Hold/Cancelled/Dispatched orders.')
+    } else {
+      logResult(120, 'Office Role Removes KPI Cards & Pending Orders Tab/Access (UI + DB)', 'FAILED', failures120.join(' | '))
+    }
+  } catch (e) {
+    logResult(120, 'Office Role Removes KPI Cards & Pending Orders Tab/Access (UI + DB)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

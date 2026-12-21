@@ -1826,7 +1826,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             sharedCount={mySharedProjects.length}
             clientCount={savedClients.length}
             activeOrdersCount={
-              isFloorOperator
+              isFloorOperator || isOffice
                 ? projects.filter(
                     (p) =>
                       !p.is_archived &&

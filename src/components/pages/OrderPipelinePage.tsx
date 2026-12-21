@@ -78,7 +78,9 @@ export function OrderPipelinePage({
   const [justSavedEdit, triggerSaveEditPulse] = useSavePulse()
 
   const [subTab, setSubTab] = useState<OrderSubTab>(() =>
-    isFloorOperatorRole(org.role) ? 'manufacturing' : getViewState<OrderSubTab>('order_pipeline:subTab', 'pending'),
+    isFloorOperatorRole(org.role) || org.role === 'office'
+      ? 'manufacturing'
+      : getViewState<OrderSubTab>('order_pipeline:subTab', 'pending'),
   )
   const [mfgFilter, setMfgFilter] = useState<'all' | 'manufacturing' | 'ready' | 'on_hold' | 'cancelled'>(() =>
     getViewState<'all' | 'manufacturing' | 'ready' | 'on_hold' | 'cancelled'>('order_pipeline:mfgFilter', 'all'),
@@ -99,8 +101,8 @@ export function OrderPipelinePage({
       if (mfgFilter === 'cancelled') setMfgFilter('all')
       return
     }
-    if (isOffice && subTab === 'vendors') {
-      setSubTab('pending')
+    if (isOffice && (subTab === 'vendors' || subTab === 'pending')) {
+      setSubTab('manufacturing')
     }
   }, [isOffice, isFloorOperator, subTab, mfgFilter])
 
@@ -257,6 +259,7 @@ export function OrderPipelinePage({
   }, [projects, isStaffMember, savedClients, session.username, session.user_id])
 
   const pendingOrders = useMemo(() => {
+    if (isOffice || isFloorOperator) return []
     const q = search.trim().toLowerCase()
     const rows = scopedProjects
       .filter((p) => {
@@ -272,7 +275,7 @@ export function OrderPipelinePage({
       })
       .map(getEnrichedOrder)
     return sortOrdersNewestFirst(rows, 'pending')
-  }, [scopedProjects, search, savedClients, members, getEnrichedOrder])
+  }, [isOffice, isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder])
 
   const manufacturingOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -333,7 +336,7 @@ export function OrderPipelinePage({
       })
       .map(getEnrichedOrder)
     return sortOrdersNewestFirst(rows, 'dispatched')
-  }, [scopedProjects, search, savedClients, members, getEnrichedOrder])
+  }, [isOffice, isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder])
 
   const openQuotedDeals = useMemo(() => {
     const q = quoteSearch.trim().toLowerCase()
@@ -1178,7 +1181,9 @@ export function OrderPipelinePage({
           <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
             {isFloorOperator
               ? 'Trolley Fab · Trolley Fitting · Laser · Bending · Spot · PC'
-              : 'Pending Order → Manufacturing → Ready → Dispatched'}
+              : isOffice
+                ? 'Manufacturing → Ready → Dispatched'
+                : 'Pending Order → Manufacturing → Ready → Dispatched'}
           </div>
         </div>
         <div className="op-search-wrap" style={{ display: 'flex', alignItems: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
@@ -1217,7 +1222,7 @@ export function OrderPipelinePage({
       </div>
 
       {/* Compact Minimal Summary Row */}
-      {!isFloorOperator && (
+      {!isFloorOperator && !isOffice && (
       <div className="op-kpi-grid">
         {[
           { tab: 'pending' as OrderSubTab, label: 'Pending Orders', count: kpiStats.pendingCount, val: kpiStats.pendingVal, bal: kpiStats.pendingBal },
@@ -1302,7 +1307,7 @@ export function OrderPipelinePage({
       <div className="op-tabs-scroll">
             {(
               [
-                { id: 'pending', label: 'Pending Orders', count: pendingOrders.length },
+                ...(!isOffice ? [{ id: 'pending' as OrderSubTab, label: 'Pending Orders', count: pendingOrders.length }] : []),
                 { id: 'manufacturing', label: 'Manufacturing & Ready', count: allManufacturingCount },
                 { id: 'dispatched', label: 'Dispatched', count: dispatchedOrders.length },
                 ...(isAdminOrOwner ? [{ id: 'vendors', label: 'Fitters & Transporters', count: vendors.length }] : []),
@@ -1348,7 +1353,7 @@ export function OrderPipelinePage({
       )}
 
       {/* 1. PENDING ORDERS — DESKTOP TABLE + MOBILE CARDS */}
-      {!isFloorOperator && subTab === 'pending' && (
+      {!isFloorOperator && !isOffice && subTab === 'pending' && (
         <>
         <div className="card op-desktop-table" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
           <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
@@ -1675,12 +1680,12 @@ export function OrderPipelinePage({
                             : 'Switch filter back to "All Active".'
                       }
                       actionLabel={
-                        isFloorOperator
+                        isFloorOperator || isOffice
                           ? (mfgFilter === 'all' ? undefined : 'Show All Active')
                           : (mfgFilter === 'all' ? 'Go to Pending Orders' : 'Show All Active')
                       }
                       onAction={
-                        isFloorOperator
+                        isFloorOperator || isOffice
                           ? (mfgFilter === 'all' ? undefined : () => setMfgFilter('all'))
                           : (mfgFilter === 'all' ? () => setSubTab('pending') : () => setMfgFilter('all'))
                       }
@@ -2174,10 +2179,12 @@ export function OrderPipelinePage({
                   nextStep={
                     isFloorOperator
                       ? 'Manufacturing orders appear here once scheduled by Admin.'
-                      : 'Switch filter back to "All Active" or check Pending Orders.'
+                      : isOffice
+                        ? 'Orders moved into Manufacturing by Admin appear here.'
+                        : 'Switch filter back to "All Active" or check Pending Orders.'
                   }
-                  actionLabel={mfgFilter === 'all' ? (isFloorOperator ? undefined : 'Go to Pending Orders') : 'Show All Active'}
-                  onAction={mfgFilter === 'all' ? (isFloorOperator ? undefined : () => setSubTab('pending')) : () => setMfgFilter('all')}
+                  actionLabel={mfgFilter === 'all' ? (isFloorOperator || isOffice ? undefined : 'Go to Pending Orders') : 'Show All Active'}
+                  onAction={mfgFilter === 'all' ? (isFloorOperator || isOffice ? undefined : () => setSubTab('pending')) : () => setMfgFilter('all')}
                 />
               </div>
             ) : (

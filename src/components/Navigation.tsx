@@ -91,7 +91,7 @@ export function Navigation({
           <button
             className={`nav-item ${currentTab === 'order_pipeline' ? 'active' : ''}`}
             onClick={() => onSelectTab('order_pipeline')}
-            title="Manage Order Pipeline: Pending Orders, Manufacturing Dispatch, PI/PO, Bill No & Payment Balance"
+            title="Manage Order Pipeline: Manufacturing & Ready, Dispatched, PI/PO, Bill No & Payment Balance"
           >
             <span className="nav-icon">{Icon.folder}</span>
             <span className="nav-text">Order Pipeline</span>
