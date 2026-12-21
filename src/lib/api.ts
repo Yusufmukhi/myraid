@@ -932,12 +932,14 @@ export const api = {
       projectName?: string
       buyerName?: string
       qtnNo?: string
+      orderNo?: string
       total?: number
       mode?: string
       method?: string
       excelType?: 'actual' | 'c2c'
       systemName?: string
       source?: string
+      logKind?: string
     },
   ) => {
     if (!token || !orgId) return Promise.resolve({ success: false })
@@ -957,12 +959,14 @@ export const api = {
         format: payload.kind === 'excel' ? 'Excel' : 'PDF',
         ...(payload.buyerName ? { buyer_name: payload.buyerName } : {}),
         ...(payload.qtnNo ? { qtn_no: payload.qtnNo } : {}),
+        ...(payload.orderNo ? { order_no: payload.orderNo } : {}),
         ...(payload.total !== undefined && payload.total > 0 ? { total: payload.total } : {}),
         ...(payload.mode ? { mode: payload.mode } : {}),
         ...(payload.method ? { method: payload.method } : {}),
         ...(payload.excelType ? { excel_type: payload.excelType } : {}),
         ...(payload.systemName ? { system_name: payload.systemName } : {}),
         ...(payload.source ? { source: payload.source } : {}),
+        ...(payload.logKind ? { log_kind: payload.logKind } : {}),
       },
     }).catch(() => ({ success: false }))
   },

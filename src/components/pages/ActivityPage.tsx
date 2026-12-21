@@ -104,6 +104,21 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
 
   const ownerUsername = (org.role === 'owner' || org.role === 'admin') ? session.username : undefined
 
+  // Map username -> canonical role so Floor Operator / Office / Staff / Admin / Owner labels stay accurate
+  const memberRoleMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const m of orgMembers) {
+      if (m.username) {
+        map.set(m.username.toLowerCase().trim(), String(m.role || 'member').toLowerCase())
+      }
+    }
+    if (session.username) {
+      const meKey = session.username.toLowerCase().trim()
+      if (!map.has(meKey) || org.role) map.set(meKey, String(org.role || 'member').toLowerCase())
+    }
+    return map
+  }, [orgMembers, org.role, session.username])
+
   // Identify Admin & Owner usernames to strictly exclude them from Staff activity & performance monitoring
   const adminAndOwnerUsernames = useMemo(() => {
     const set = new Set<string>()
@@ -260,6 +275,8 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
 
       if (filterAction === 'security_alerts') {
         if (!checkSecurityIncident(item, ownerUsername, adminAndOwnerUsernames).isIncident) return false
+      } else if (filterAction === '__order_floor__') {
+        if (!isOrderPipelineActivity(item, memberRoleMap)) return false
       } else if (filterAction === '__downloads__') {
         if (item.action !== 'pdf_downloaded' && item.action !== 'excel_downloaded') return false
       } else if (filterAction !== 'all' && item.action !== filterAction) {
@@ -287,11 +304,18 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
         const buyerMatch = (item.details?.buyer_name || item.details?.client_name || '').toLowerCase().includes(q)
         const qtnMatch = item.details?.qtn_no?.toLowerCase().includes(q)
         const sysMatch = item.details?.system_name?.toLowerCase().includes(q)
-        return Boolean(userMatch || nameMatch || actionMatch || whatMatch || fileMatch || buyerMatch || qtnMatch || sysMatch)
+        const orderMatch = item.details?.order_no?.toLowerCase().includes(q)
+        const noteMatch = item.details?.note?.toLowerCase().includes(q)
+        const changesMatch = Array.isArray(item.details?.changes)
+          ? item.details.changes.some((c: any) => String(typeof c === 'string' ? c : JSON.stringify(c)).toLowerCase().includes(q))
+          : false
+        return Boolean(
+          userMatch || nameMatch || actionMatch || whatMatch || fileMatch || buyerMatch || qtnMatch || sysMatch || orderMatch || noteMatch || changesMatch,
+        )
       }
       return true
     })
-  }, [dedupedLogs, dateRange, dateFrom, dateTo, filterAction, selectedStaff, search, ownerUsername, adminAndOwnerUsernames])
+  }, [dedupedLogs, dateRange, dateFrom, dateTo, filterAction, selectedStaff, search, ownerUsername, adminAndOwnerUsernames, memberRoleMap])
 
   // Reset to page 1 whenever filters, date range, or search change
   useEffect(() => {
@@ -554,9 +578,19 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
               <select className="select-input compact" value={selectedStaff} onChange={(e) => setSelectedStaff(e.target.value)}>
                 <option value="all">All Users ({dedupedLogs.length})</option>
                 {staffMembers.length > 0 && <option value="__staff_only__">Staff Only</option>}
-                {staffMembers.map((staff) => (
-                  <option key={staff} value={staff}>@{staff}</option>
-                ))}
+                {staffMembers.map((staff) => {
+                  const r = memberRoleMap.get(staff.toLowerCase())
+                  const rLabel = r === 'viewer' || r === 'floor_operator'
+                    ? 'Floor Operator'
+                    : r === 'office'
+                      ? 'Office'
+                      : ''
+                  return (
+                    <option key={staff} value={staff}>
+                      @{staff}{rLabel ? ` (${rLabel})` : ''}
+                    </option>
+                  )
+                })}
                 <option value="__leadership__">Admins &amp; Owners</option>
               </select>
             </div>
@@ -568,6 +602,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                 {securityAlertsCount > 0 && <option value="security_alerts">Security Incidents ({securityAlertsCount})</option>}
                 <option value="project_created">Created</option>
                 <option value="project_updated">Saved / Updated</option>
+                <option value="__order_floor__">Production &amp; Order Pipeline</option>
                 <option value="__downloads__">All Downloads (PDF &amp; Excel)</option>
                 <option value="pdf_downloaded">PDF Downloaded</option>
                 <option value="excel_downloaded">Excel Downloaded</option>
@@ -625,8 +660,14 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                 </div>
 
                 {group.items.map(({ item, flatIdx }) => {
-                  const { badgeClass, label } = getActionMeta(item.action)
-                  const shortTag = getActionShortTag(item.action)
+                  const actorKey = (item.user_name || (item as any).username || item.details?.username || item.details?.user_name || '').toLowerCase().trim()
+                  const resolvedActorRole =
+                    item.details?.actor_role ||
+                    memberRoleMap.get(actorKey) ||
+                    (adminAndOwnerUsernames.has(actorKey) ? 'admin' : 'member')
+                  const actorRoleLabel = formatActorRoleLabel(resolvedActorRole)
+                  const { badgeClass, label } = getActionMeta(item.action, item.details, resolvedActorRole)
+                  const shortTag = getActionShortTag(item.action, item.details, resolvedActorRole)
                   const proj = item.project_id
                     ? projectMap.get(item.project_id)
                     : item.details?.name
@@ -691,7 +732,42 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
                         <div className="clean-main-col">
                           <div className="clean-headline">
                             <strong className="clean-actor">{item.user_name}</strong>
+                            {(actorRoleLabel === 'Floor Operator' || actorRoleLabel === 'Office') && (
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: 4,
+                                  background: actorRoleLabel === 'Floor Operator' ? '#fef3c7' : '#e0f2fe',
+                                  color: actorRoleLabel === 'Floor Operator' ? '#92400e' : '#075985',
+                                  border: `1px solid ${actorRoleLabel === 'Floor Operator' ? '#fcd34d' : '#bae6fd'}`,
+                                  lineHeight: 1.3,
+                                }}
+                              >
+                                {actorRoleLabel}
+                              </span>
+                            )}
                             <span className="clean-verb">{label}</span>
+                            {item.details?.order_no && (
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  padding: '1px 7px',
+                                  borderRadius: 4,
+                                  background: '#f1f5f9',
+                                  color: '#0f172a',
+                                  border: '1px solid #cbd5e1',
+                                }}
+                              >
+                                {item.details.order_no}
+                              </span>
+                            )}
                             {item.details?.client_name && (
                               <strong className="clean-target-client">“{item.details.client_name}”</strong>
                             )}
@@ -826,7 +902,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
 
                           <div className="clean-meta-strip">
                             <div className="clean-meta-items">
-                              <span><strong>Actor:</strong> {item.user_name} ({adminAndOwnerUsernames.has((item.user_name || '').toLowerCase().trim()) ? (item.user_name.toLowerCase() === session.username.toLowerCase() ? org.role : 'Admin') : 'Staff'})</span>
+                              <span><strong>Actor:</strong> {item.user_name} ({actorRoleLabel})</span>
                               <span><strong>Time:</strong> {new Date(item.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</span>
                               <span><strong>Device:</strong> {devInfo.icon} {devInfo.label}</span>
                               <span>
@@ -1037,13 +1113,61 @@ function getActionIcon(action: string) {
   }
 }
 
-function getActionShortTag(action: string): string {
+function formatActorRoleLabel(role?: string | null): string {
+  const r = String(role || '').toLowerCase().trim()
+  if (r === 'owner') return 'Owner'
+  if (r === 'admin') return 'Admin'
+  if (r === 'office') return 'Office'
+  if (r === 'viewer' || r === 'floor_operator') return 'Floor Operator'
+  return 'Staff'
+}
+
+function isOrderPipelineActivity(item: ActivityItem, memberRoleMap: Map<string, string>): boolean {
+  if (item.details?.log_kind === 'order_pipeline' || item.details?.order_no) return true
+  if (item.details?.source === 'order_pipeline') return true
+  const actorKey = (item.user_name || (item as any).username || item.details?.username || item.details?.user_name || '')
+    .trim()
+    .toLowerCase()
+  const role = String(item.details?.actor_role || memberRoleMap.get(actorKey) || '').toLowerCase().trim()
+  if (role === 'viewer' || role === 'floor_operator' || role === 'office') return true
+  const changes = item.details?.changes
+  if (
+    Array.isArray(changes) &&
+    changes.some((c: any) =>
+      /^\[(Task|Checklist|Task Note|Order Stage|Order Details|Order Queue|Order|Payment)\]/i.test(String(c)),
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
+function isFloorProductionUpdate(details?: any, actorRole?: string): boolean {
+  const r = String(details?.actor_role || actorRole || '').toLowerCase().trim()
+  const changes = Array.isArray(details?.changes) ? details.changes : []
+  const hasFloorTaskChange = changes.some((c: any) => /^\[(Task|Checklist|Task Note)\]/i.test(String(c)))
+  if (hasFloorTaskChange) return true
+  if (r === 'viewer' || r === 'floor_operator') return true
+  return false
+}
+
+function getActionShortTag(action: string, details?: any, actorRole?: string): string {
   switch (action) {
     case 'project_created': return 'Created'
     case 'pdf_downloaded': return 'PDF Download'
     case 'excel_downloaded': return 'Excel Download'
     case 'pdf_saved': return 'Edit PDF'
-    case 'project_updated': return 'Saved'
+    case 'project_updated': {
+      if (isFloorProductionUpdate(details, actorRole)) return 'Production'
+      if (
+        details?.log_kind === 'order_pipeline' ||
+        details?.order_no ||
+        String(details?.actor_role || actorRole || '').toLowerCase() === 'office'
+      ) {
+        return 'Order Update'
+      }
+      return 'Saved'
+    }
     case 'project_duplicated': return 'Revised'
     case 'project_recalculated': return 'Recalc'
     case 'template_published': return 'Template'
@@ -1066,7 +1190,7 @@ function getActionShortTag(action: string): string {
   }
 }
 
-function getActionMeta(action: string): { badgeClass: string; label: string } {
+function getActionMeta(action: string, details?: any, actorRole?: string): { badgeClass: string; label: string } {
   switch (action) {
     case 'project_created':
       return { badgeClass: 'badge-green', label: 'created project' }
@@ -1076,8 +1200,19 @@ function getActionMeta(action: string): { badgeClass: string; label: string } {
       return { badgeClass: 'badge-indigo', label: 'downloaded' }
     case 'pdf_saved':
       return { badgeClass: 'badge-blue', label: 'saved quotation details' }
-    case 'project_updated':
+    case 'project_updated': {
+      if (isFloorProductionUpdate(details, actorRole)) {
+        return { badgeClass: 'badge-amber', label: 'updated production task' }
+      }
+      if (
+        details?.log_kind === 'order_pipeline' ||
+        details?.order_no ||
+        String(details?.actor_role || actorRole || '').toLowerCase() === 'office'
+      ) {
+        return { badgeClass: 'badge-blue', label: 'updated order' }
+      }
       return { badgeClass: 'badge-blue', label: 'updated project calculations' }
+    }
     case 'project_duplicated':
       return { badgeClass: 'badge-purple', label: 'duplicated snapshot of' }
     case 'project_recalculated':
@@ -1192,7 +1327,7 @@ function extractLogChanges(
   // 1. Direct changes array in item.details
   if (Array.isArray(item.details?.changes) && item.details.changes.length > 0) {
     return {
-      sectionTitle: 'Modified Values',
+      sectionTitle: item.details?.log_kind === 'order_pipeline' ? 'Order & Production Changes' : 'Modified Values',
       changes: item.details.changes,
     }
   }
@@ -1203,7 +1338,13 @@ function extractLogChanges(
     const parts = note.split(/[;\n]/).map((s: string) => s.trim()).filter(Boolean)
     if (parts.length > 0 && parts.some((p: string) => p.includes('→') || p.includes('->') || p.includes(':'))) {
       return {
-        sectionTitle: 'Modified Values',
+        sectionTitle: item.details?.log_kind === 'order_pipeline' ? 'Order & Production Changes' : 'Modified Values',
+        changes: parts,
+      }
+    }
+    if (item.details?.log_kind === 'order_pipeline' && parts.length > 0) {
+      return {
+        sectionTitle: 'Order & Production Changes',
         changes: parts,
       }
     }
@@ -1411,14 +1552,17 @@ function extractLogChanges(
       const withExt = fn.toLowerCase().endsWith(ext) ? fn : `${fn}${ext}`
       list.push(`${item.action === 'excel_downloaded' ? 'Excel' : 'PDF'} File: “${withExt}”`)
     }
+    if (item.details?.order_no) list.push(`Order No: ${item.details.order_no}`)
     if (item.details?.system_name) list.push(`System Scope: ${item.details.system_name}`)
     if (item.details?.source) {
       const srcLabel =
-        item.details.source === 'calculation_details'
-          ? 'Calculation Details Sheet'
-          : item.details.source === 'calculator'
-            ? 'Calculator Header'
-            : 'Official Quotation PDF'
+        item.details.source === 'order_pipeline'
+          ? 'Order Pipeline / Production'
+          : item.details.source === 'calculation_details'
+            ? 'Calculation Details Sheet'
+            : item.details.source === 'calculator'
+              ? 'Calculator Header'
+              : 'Official Quotation PDF'
       list.push(`Downloaded From: ${srcLabel}`)
     }
     if (item.details?.buyer_name) list.push(`Client / Buyer: ${item.details.buyer_name}`)

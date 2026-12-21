@@ -56,6 +56,32 @@ interface Props {
 
 type OrderSubTab = 'pending' | 'manufacturing' | 'dispatched' | 'vendors'
 
+function formatPipelineStageLabel(status?: string | null): string {
+  const s = String(status || '').toLowerCase()
+  if (s === 'quoted' || s === 'draft') return 'Quoted'
+  if (s === 'negotiating') return 'Negotiating'
+  if (s === 'pending_order' || s === 'won' || s === 'approved') return 'Pending Order'
+  if (s === 'manufacturing') return 'Manufacturing'
+  if (s === 'ready') return 'Ready'
+  if (s === 'on_hold') return 'On Hold'
+  if (s === 'cancelled') return 'Cancelled'
+  if (s === 'dispatched') return 'Dispatched'
+  return status ? String(status) : 'Unknown'
+}
+
+function pushOrderFieldDiff(
+  diffs: string[],
+  section: string,
+  label: string,
+  beforeVal: unknown,
+  afterVal: unknown,
+) {
+  const b = String(beforeVal ?? '').trim()
+  const a = String(afterVal ?? '').trim()
+  if (b === a) return
+  diffs.push(`[${section}] ${label}: ${b || '(none)'} → ${a || '(none)'}`)
+}
+
 export function OrderPipelinePage({
   session,
   org,
@@ -417,11 +443,23 @@ export function OrderPipelinePage({
     nextDetails: OrderDetails,
     note: string,
     extraSummaryPatch?: Record<string, any>,
+    orderChanges?: string[],
   ) => {
     setSavingId(proj.id)
     try {
     const stampedDetails = recordOrderChange(nextDetails, session.username, note)
     const { _order_transition_only: _omitFlag, ...restExtraPatch } = extraSummaryPatch || {}
+    const cleanChanges: string[] = Array.isArray(orderChanges) ? [...orderChanges] : []
+    const prevStLower = String(proj.status || '').toLowerCase()
+    const nextStLower = String(nextStatus || '').toLowerCase()
+    if (prevStLower !== nextStLower && !cleanChanges.some((c) => c.startsWith('[Order Stage]'))) {
+      cleanChanges.push(
+        `[Order Stage] Status: ${formatPipelineStageLabel(proj.status)} → ${formatPipelineStageLabel(nextStatus)}`,
+      )
+    }
+    if (cleanChanges.length === 0 && note.trim()) {
+      cleanChanges.push(note.trim())
+    }
     const nextSummary = {
       ...(proj.summary || {}),
       ...restExtraPatch,
@@ -430,7 +468,12 @@ export function OrderPipelinePage({
         without_bill: isSpecialDiscountProject(proj),
       },
     }
-    const payloadSummary = _omitFlag ? { ...nextSummary, _order_transition_only: true } : nextSummary
+    const payloadSummary = {
+      ...nextSummary,
+      ...(_omitFlag ? { _order_transition_only: true } : {}),
+      log_kind: 'order_pipeline',
+      order_changes: cleanChanges,
+    }
     await api.projectUpdate(
       session.token,
       proj.id,
@@ -469,6 +512,25 @@ export function OrderPipelinePage({
     nextRem?: { date: string; note: string; dismissed?: boolean } | null,
   ) => {
     if (!pendingPopupProject) return
+    const prevOd = normalizeOrderDetails(pendingPopupProject, wb)
+    const diffs: string[] = [
+      `[Order Stage] Status: ${formatPipelineStageLabel(pendingPopupProject.status)} → Pending Order`,
+    ]
+    pushOrderFieldDiff(diffs, 'Order Details', 'Order Date', prevOd.order_date, details.order_date)
+    pushOrderFieldDiff(diffs, 'Order Details', 'PI No', prevOd.pi_no, details.pi_no)
+    pushOrderFieldDiff(diffs, 'Order Details', 'PO No', prevOd.po_no, details.po_no)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Color', formatOrderColorSummary(prevOd), formatOrderColorSummary(details))
+    pushOrderFieldDiff(diffs, 'Order Details', 'Assigned To', prevOd.assigned_to, details.assigned_to)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Special Notes', prevOd.special_notes, details.special_notes)
+    if (nextRem && nextRem.date) {
+      pushOrderFieldDiff(
+        diffs,
+        'Order Details',
+        'Reminder',
+        pendingPopupProject.summary?.reminder?.date ? `${String(pendingPopupProject.summary.reminder.date).slice(0, 10)}` : '',
+        `${nextRem.date.slice(0, 10)}${nextRem.note ? ` (${nextRem.note})` : ''}`,
+      )
+    }
     await persistOrderProject(
       pendingPopupProject,
       'pending_order',
@@ -478,6 +540,7 @@ export function OrderPipelinePage({
         _order_transition_only: true,
         ...(nextRem !== undefined ? { reminder: nextRem } : {}),
       },
+      diffs,
     )
     toast(`${pendingPopupProject.name} moved to Pending Orders`)
     setPendingPopupProject(null)
@@ -488,6 +551,7 @@ export function OrderPipelinePage({
     if (!proj) return
     setSavingId(proj.id)
     try {
+      const prevOd = normalizeOrderDetails(proj, wb)
       const details: OrderDetails = { ...draftDetails }
       if (!details.order_no) {
         details.order_no = await api.orderAssignNextNumber(session.token, org.id)
@@ -502,11 +566,24 @@ export function OrderPipelinePage({
       if (details.sort_order === undefined) {
         details.sort_order = existingMfgSorts.length > 0 ? Math.min(...existingMfgSorts) - 10 : 0
       }
+      const diffs: string[] = [
+        `[Order Stage] Status: ${formatPipelineStageLabel(proj.status)} → Manufacturing`,
+      ]
+      pushOrderFieldDiff(diffs, 'Order Details', 'Order No', prevOd.order_no, details.order_no)
+      pushOrderFieldDiff(diffs, 'Order Details', 'PI No', prevOd.pi_no, details.pi_no)
+      pushOrderFieldDiff(diffs, 'Order Details', 'PO No', prevOd.po_no, details.po_no)
+      pushOrderFieldDiff(diffs, 'Order Details', 'Color', formatOrderColorSummary(prevOd), formatOrderColorSummary(details))
+      pushOrderFieldDiff(diffs, 'Order Details', 'Assigned To', prevOd.assigned_to, details.assigned_to)
+      pushOrderFieldDiff(diffs, 'Order Details', 'Installation Fitter', prevOd.fitter_name, details.fitter_name)
+      pushOrderFieldDiff(diffs, 'Order Details', 'Transporter', prevOd.transporter_name, details.transporter_name)
+      pushOrderFieldDiff(diffs, 'Order Details', 'Special Notes', prevOd.special_notes, details.special_notes)
       await persistOrderProject(
         proj,
         'manufacturing',
         details,
         `Manufacturing started (${details.order_no})`,
+        undefined,
+        diffs,
       )
       setMfgStartPopupProject(null)
       toast(`Started Manufacturing: ${details.order_no}`)
@@ -519,18 +596,40 @@ export function OrderPipelinePage({
 
   const handleToggleFloorTask = async (proj: Project, taskId: string) => {
     const currentDetails = normalizeOrderDetails(proj, wb)
-    const { order_details, nextStatus, allDone } = applyFloorTaskToggle(
+    const prevTasks = Array.isArray(currentDetails.tasks) ? currentDetails.tasks : []
+    const prevTask = prevTasks.find((t) => t.id === taskId)
+    const prevDone = Boolean(prevTask?.done)
+    const prevDoneCount = prevTasks.filter((t) => t.done).length
+    const prevTotal = prevTasks.length
+    const taskTitle = prevTask?.title || taskId
+    const { order_details, nextStatus, allDone, completedCount, totalCount } = applyFloorTaskToggle(
       currentDetails,
       taskId,
       session.username,
     )
+    const nextDone = !prevDone
+    const orderTag = order_details.order_no || proj.name
+    const diffs: string[] = [
+      `[Task] ${taskTitle}: ${prevDone ? 'Done' : 'Pending'} → ${nextDone ? 'Done' : 'Pending'}`,
+      `[Checklist] Progress: ${prevDoneCount}/${prevTotal} → ${completedCount}/${totalCount}`,
+    ]
+    if (String(proj.status || '').toLowerCase() !== nextStatus) {
+      diffs.push(
+        `[Order Stage] Status: ${formatPipelineStageLabel(proj.status)} → ${formatPipelineStageLabel(nextStatus)}`,
+      )
+    }
+    const noteText = allDone
+      ? `${taskTitle} marked Done (${completedCount}/${totalCount}) — ${orderTag} marked Ready`
+      : nextDone
+        ? `Marked task "${taskTitle}" Done (${completedCount}/${totalCount}) on ${orderTag}`
+        : `Reopened task "${taskTitle}" (Done → Pending, ${completedCount}/${totalCount}) on ${orderTag}`
     await persistOrderProject(
       proj,
       nextStatus,
       order_details,
-      allDone
-        ? `All floor tasks completed — ${order_details.order_no || proj.name} marked READY`
-        : `Updated floor task checklist (${order_details.order_no || proj.name})`,
+      noteText,
+      undefined,
+      diffs,
     )
     if (allDone) {
       toast(`All floor tasks completed — Order marked READY!`)
@@ -541,12 +640,21 @@ export function OrderPipelinePage({
     const title = customTaskInput.trim()
     if (!title) return
     const currentDetails = normalizeOrderDetails(proj, wb)
+    const prevTasks = Array.isArray(currentDetails.tasks) ? currentDetails.tasks : []
     const updated = addCustomFloorTask(currentDetails, title, customTaskNoteInput)
+    const nextTotal = (updated.tasks || []).length
+    const noteSuffix = customTaskNoteInput.trim() ? ` (Note: ${customTaskNoteInput.trim()})` : ''
+    const diffs: string[] = [
+      `[Task] Added Custom Task: (none) → ${title}${noteSuffix}`,
+      `[Checklist] Total Tasks: ${prevTasks.length} → ${nextTotal}`,
+    ]
     await persistOrderProject(
       proj,
       'manufacturing',
       updated,
-      `Added custom manufacturing task: ${title}`,
+      `Added custom task "${title}" (${updated.order_no || proj.name})`,
+      undefined,
+      diffs,
     )
     setCustomTaskInput('')
     setCustomTaskNoteInput('')
@@ -556,28 +664,52 @@ export function OrderPipelinePage({
   const handleSaveTaskNote = async (proj: Project, taskId: string, note: string) => {
     const currentDetails = normalizeOrderDetails(proj, wb)
     const targetTask = (currentDetails.tasks || []).find((t) => t.id === taskId)
+    const taskTitle = targetTask?.title || 'Task'
+    const prevNote = String(targetTask?.note || '').trim()
+    const cleanNext = note.trim()
+    if (prevNote === cleanNext) {
+      setEditingTaskNoteId(null)
+      setTaskNoteDraft('')
+      return
+    }
     const updated = updateFloorTaskNote(currentDetails, taskId, note)
+    const orderTag = updated.order_no || proj.name
+    const diffs: string[] = [
+      `[Task Note] ${taskTitle}: ${prevNote || '(empty)'} → ${cleanNext || '(cleared)'}`,
+    ]
     await persistOrderProject(
       proj,
       proj.status,
       updated,
-      note.trim()
-        ? `Updated note on ${targetTask?.title || 'task'}: ${note.trim()}`
-        : `Cleared note on ${targetTask?.title || 'task'}`,
+      cleanNext
+        ? `Updated note on task "${taskTitle}" (${orderTag}): ${cleanNext}`
+        : `Cleared note on task "${taskTitle}" (${orderTag})`,
+      undefined,
+      diffs,
     )
     setEditingTaskNoteId(null)
     setTaskNoteDraft('')
-    toast(note.trim() ? 'Task note saved' : 'Task note cleared')
+    toast(cleanNext ? 'Task note saved' : 'Task note cleared')
   }
 
   const handleDeleteFloorTask = async (proj: Project, taskId: string, taskTitle?: string) => {
     const currentDetails = normalizeOrderDetails(proj, wb)
-    const { order_details, nextStatus, allDone } = removeFloorTask(currentDetails, taskId)
+    const prevTasks = Array.isArray(currentDetails.tasks) ? currentDetails.tasks : []
+    const removedTask = prevTasks.find((t) => t.id === taskId)
+    const resolvedTitle = taskTitle || removedTask?.title || taskId
+    const { order_details, nextStatus, allDone, completedCount, totalCount } = removeFloorTask(currentDetails, taskId)
+    const orderTag = order_details.order_no || proj.name
+    const diffs: string[] = [
+      `[Task] Removed Task: ${resolvedTitle} → (removed)`,
+      `[Checklist] Total Tasks: ${prevTasks.length} → ${totalCount} (${completedCount}/${totalCount} done)`,
+    ]
     await persistOrderProject(
       proj,
       nextStatus,
       order_details,
-      `Removed floor task${taskTitle ? `: ${taskTitle}` : ''} (${order_details.order_no || proj.name})`,
+      `Removed floor task "${resolvedTitle}" (${orderTag})`,
+      undefined,
+      diffs,
     )
     toast(allDone ? 'Task removed — remaining tasks complete, order marked READY' : 'Task removed')
   }
@@ -627,6 +759,37 @@ export function OrderPipelinePage({
           }
         }
         setReadyDownloadBar({ orderTag: od.order_no || proj.name, pdfName, hwName, triggerPdf, triggerHw })
+        const buyerName = String(proj.summary?.client_info?.buyer_name || '').trim()
+        const orderLabel = od.order_no || proj.name
+        const qtnLabel = resolveQtnNo(proj) || ''
+        if (pdfOk) {
+          void api.logDownloadActivity(session.token, org.id, {
+            kind: 'pdf',
+            what: `Shearing Size PDF (${orderLabel})`,
+            fileName: pdfName,
+            projectId: proj.id,
+            projectName: proj.name,
+            buyerName: buyerName || undefined,
+            qtnNo: qtnLabel || undefined,
+            orderNo: od.order_no || undefined,
+            source: 'order_pipeline',
+            logKind: 'order_pipeline',
+          })
+        }
+        if (hwOk) {
+          void api.logDownloadActivity(session.token, org.id, {
+            kind: 'excel',
+            what: `Hardware List Excel (${orderLabel})`,
+            fileName: hwName,
+            projectId: proj.id,
+            projectName: proj.name,
+            buyerName: buyerName || undefined,
+            qtnNo: qtnLabel || undefined,
+            orderNo: od.order_no || undefined,
+            source: 'order_pipeline',
+            logKind: 'order_pipeline',
+          })
+        }
         if (pdfOk && hwOk) {
           toast(`Downloaded Shearing Size PDF & Hardware List Excel (${od.order_no || proj.name})`)
         } else if (pdfOk && !triggerHw) {
@@ -719,9 +882,17 @@ export function OrderPipelinePage({
     setProjects(nextProjects)
 
     try {
+      const movedTag = moved.details.order_no || moved.project.name
       await Promise.all(
-        updatesToSave.map(({ proj, nextSummary }) =>
-          api.projectUpdate(
+        updatesToSave.map(({ proj, nextSummary }) => {
+          const ordNo = nextSummary.order_details?.order_no || proj.name
+          const oldSort = proj.summary?.order_details?.sort_order
+          const newSort = nextSummary.order_details?.sort_order
+          const isPrimaryMoved = proj.id === sourceId
+          const seqDiff = isPrimaryMoved
+            ? `[Order Queue] Priority Position: Row #${fromIdx + 1} → Row #${targetIndex + 1}`
+            : `[Order Queue] Priority Position: ${oldSort ?? 'Default'} → #${Math.round((Number(newSort) || 10) / 10)}`
+          return api.projectUpdate(
             session.token,
             proj.id,
             proj.name,
@@ -729,10 +900,16 @@ export function OrderPipelinePage({
             proj.inputs || {},
             proj.formula_overrides || {},
             proj.total,
-            nextSummary,
-            `Reordered manufacturing queue (${nextSummary.order_details?.order_no || proj.name})`,
-          ),
-        ),
+            {
+              ...nextSummary,
+              log_kind: 'order_pipeline',
+              order_changes: [seqDiff],
+            },
+            isPrimaryMoved
+              ? `Moved ${movedTag} to row #${targetIndex + 1} in Manufacturing queue`
+              : `Shifted manufacturing queue slot (${ordNo})`,
+          )
+        }),
       )
       onProjectsChanged?.()
       toast('Manufacturing order sequence updated')
@@ -837,12 +1014,34 @@ export function OrderPipelinePage({
       : editReminderDate
         ? { date: editReminderDate, note: editReminderNote.trim(), dismissed: false }
         : proj.summary?.reminder
+    const diffs: string[] = []
+    pushOrderFieldDiff(diffs, 'Order Details', 'Order No', existingOd.order_no, sanitizedDraft.order_no)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Order Date', existingOd.order_date, sanitizedDraft.order_date)
+    pushOrderFieldDiff(diffs, 'Order Details', 'PI No', existingOd.pi_no, sanitizedDraft.pi_no)
+    pushOrderFieldDiff(diffs, 'Order Details', 'PO No', existingOd.po_no, sanitizedDraft.po_no)
+    const oldCp = resolveOrderColorParts(existingOd)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Body Color', oldCp.bodyColor, cleanBodyColor)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Trolley Color', oldCp.trolleyColor, cleanTrolleyColor)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Drive Color', oldCp.driveColor, cleanDriveColor)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Assigned To', existingOd.assigned_to, sanitizedDraft.assigned_to)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Bill No', existingOd.bill_no, sanitizedDraft.bill_no)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Installation Fitter', existingOd.fitter_name, sanitizedDraft.fitter_name)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Transporter', existingOd.transporter_name, sanitizedDraft.transporter_name)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Special Notes', existingOd.special_notes, sanitizedDraft.special_notes)
+    const prevRemText = proj.summary?.reminder?.date
+      ? `${String(proj.summary.reminder.date).slice(0, 10)}${proj.summary.reminder.note ? ` (${proj.summary.reminder.note})` : ''}`
+      : ''
+    const nextRemText = nextReminder?.date
+      ? `${String(nextReminder.date).slice(0, 10)}${nextReminder.note ? ` (${nextReminder.note})` : ''}`
+      : ''
+    pushOrderFieldDiff(diffs, 'Order Details', 'Reminder', prevRemText, nextRemText)
     await persistOrderProject(
       proj,
       proj.status,
       sanitizedDraft,
       `Updated order details (${sanitizedDraft.order_no || proj.name})`,
       { reminder: nextReminder },
+      diffs,
     )
     triggerSaveEditPulse()
     setEditProjectId(null)
@@ -879,13 +1078,22 @@ export function OrderPipelinePage({
       special_notes: isOffice ? (od.special_notes || '') : dispatchNotes.trim(),
       dispatched_at: new Date().toISOString(),
     }
+    const diffs: string[] = [
+      `[Order Stage] Status: ${formatPipelineStageLabel(proj.status)} → Dispatched`,
+    ]
+    pushOrderFieldDiff(diffs, 'Order Details', 'Bill No', od.bill_no, updated.bill_no)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Installation Fitter', od.fitter_name, updated.fitter_name)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Transporter', od.transporter_name, updated.transporter_name)
+    pushOrderFieldDiff(diffs, 'Order Details', 'Special Notes', od.special_notes, updated.special_notes)
     await persistOrderProject(
       proj,
       'dispatched',
       updated,
       updated.bill_no
-        ? `Order dispatched (Bill No: ${updated.bill_no})`
-        : 'Order dispatched',
+        ? `Order dispatched (${od.order_no || proj.name} · Bill No: ${updated.bill_no})`
+        : `Order dispatched (${od.order_no || proj.name})`,
+      undefined,
+      diffs,
     )
     setDispatchProjectId(null)
     toast(
@@ -919,18 +1127,34 @@ export function OrderPipelinePage({
       return
     }
     const od = normalizeOrderDetails(proj, wb)
+    const prevFin = computeOrderFinancials(proj, od)
     const updated = addOrderPayment(od, amt, cleanNote, session.username, payDateInput)
+    const nextFin = computeOrderFinancials(proj, updated)
     const noteSummary =
       amt > 0
         ? `Minused ₹${amt.toLocaleString('en-IN')}`
         : amt < 0
           ? `Adjusted +₹${Math.abs(amt).toLocaleString('en-IN')}`
           : `Added note`
+    const diffs: string[] = []
+    if (amt !== 0) {
+      diffs.push(
+        `[Payment] Balance Left: ${inr(prevFin.balanceAmount)} → ${inr(nextFin.balanceAmount)} (${amt > 0 ? `-${inr(amt)}` : `+${inr(Math.abs(amt))}`})`,
+      )
+      diffs.push(
+        `[Payment] Paid Total: ${inr(prevFin.paidAmount)} → ${inr(nextFin.paidAmount)}`,
+      )
+    }
+    if (cleanNote) {
+      diffs.push(`[Payment] Entry Note: (none) → ${cleanNote}`)
+    }
     await persistOrderProject(
       proj,
       proj.status,
       updated,
-      `${noteSummary}${cleanNote ? ` (${cleanNote})` : ''}`,
+      `${noteSummary} on ${od.order_no || proj.name}${cleanNote ? ` (${cleanNote})` : ''}`,
+      undefined,
+      diffs,
     )
     setPayAmountInput('')
     setPayNoteInput('')
@@ -945,12 +1169,22 @@ export function OrderPipelinePage({
 
   const handleDeleteOrderPayment = async (proj: Project, paymentId: string) => {
     const od = normalizeOrderDetails(proj, wb)
+    const prevFin = computeOrderFinancials(proj, od)
+    const removedEntry = (od.payments || []).find((pm) => pm.id === paymentId)
     const updated = removeOrderPayment(od, paymentId)
+    const nextFin = computeOrderFinancials(proj, updated)
+    const entryAmt = Number(removedEntry?.amount || 0)
+    const diffs: string[] = [
+      `[Payment] Removed Entry: ${entryAmt !== 0 ? inr(entryAmt) : removedEntry?.note || 'Entry'} → (removed)`,
+      `[Payment] Balance Left: ${inr(prevFin.balanceAmount)} → ${inr(nextFin.balanceAmount)}`,
+    ]
     await persistOrderProject(
       proj,
       proj.status,
       updated,
-      `Removed payment entry`,
+      `Removed payment entry (${od.order_no || proj.name})`,
+      undefined,
+      diffs,
     )
     toast('Payment entry removed')
   }
@@ -962,15 +1196,27 @@ export function OrderPipelinePage({
   ) => {
     const od = normalizeOrderDetails(proj, wb)
     const matched = vendors.find((v) => v.id === vendorId)
+    const prevVendorName = kind === 'fitter' ? (od.fitter_name || '') : (od.transporter_name || '')
+    const nextVendorName = matched?.name || ''
     const updated: OrderDetails =
       kind === 'fitter'
-        ? { ...od, fitter_id: vendorId, fitter_name: matched?.name || '' }
-        : { ...od, transporter_id: vendorId, transporter_name: matched?.name || '' }
+        ? { ...od, fitter_id: vendorId, fitter_name: nextVendorName }
+        : { ...od, transporter_id: vendorId, transporter_name: nextVendorName }
+    const diffs: string[] = []
+    pushOrderFieldDiff(
+      diffs,
+      'Order Details',
+      kind === 'fitter' ? 'Installation Fitter' : 'Transporter',
+      prevVendorName,
+      nextVendorName,
+    )
     await persistOrderProject(
       proj,
       proj.status,
       updated,
-      `Assigned ${kind}: ${matched?.name || 'None'}`,
+      `Assigned ${kind === 'fitter' ? 'Installation Fitter' : 'Transporter'} on ${od.order_no || proj.name}: ${nextVendorName || 'None'}`,
+      undefined,
+      diffs,
     )
   }
 
@@ -989,11 +1235,17 @@ export function OrderPipelinePage({
         hold_at: nowIso,
         hold_reason: cleanReason,
       }
+      const diffs: string[] = [
+        `[Order Stage] Status: ${formatPipelineStageLabel(proj.status)} → On Hold`,
+      ]
+      if (cleanReason) diffs.push(`[Order] Hold Reason: (none) → ${cleanReason}`)
       await persistOrderProject(
         proj,
         'on_hold',
         nextDetails,
         `Order placed On Hold (${od.order_no || proj.name})${cleanReason ? `: ${cleanReason}` : ''}`,
+        undefined,
+        diffs,
       )
       setHoldCancelModal(null)
       toast(`${od.order_no || proj.name} placed On Hold`)
@@ -1003,11 +1255,17 @@ export function OrderPipelinePage({
         cancelled_at: nowIso,
         cancel_reason: cleanReason,
       }
+      const diffs: string[] = [
+        `[Order Stage] Status: ${formatPipelineStageLabel(proj.status)} → Cancelled`,
+      ]
+      if (cleanReason) diffs.push(`[Order] Cancel Reason: (none) → ${cleanReason}`)
       await persistOrderProject(
         proj,
         'cancelled',
         nextDetails,
         `Order cancelled (${od.order_no || proj.name})${cleanReason ? `: ${cleanReason}` : ''}`,
+        undefined,
+        diffs,
       )
       setHoldCancelModal(null)
       toast(`${od.order_no || proj.name} cancelled`)
@@ -1024,11 +1282,16 @@ export function OrderPipelinePage({
       hold_at: '',
       hold_reason: '',
     }
+    const diffs: string[] = [
+      `[Order Stage] Status: On Hold → ${restoredStatus === 'ready' ? 'Ready' : 'Manufacturing'}`,
+    ]
     await persistOrderProject(
       proj,
       restoredStatus,
       nextDetails,
       `Resumed manufacturing (${od.order_no || proj.name})`,
+      undefined,
+      diffs,
     )
     toast(`${od.order_no || proj.name} resumed to ${restoredStatus === 'ready' ? 'Ready' : 'Manufacturing'}`)
   }
@@ -1040,11 +1303,16 @@ export function OrderPipelinePage({
       cancelled_at: '',
       cancel_reason: '',
     }
+    const diffs: string[] = [
+      `[Order Stage] Status: Cancelled → Pending Order`,
+    ]
     await persistOrderProject(
       proj,
       'pending_order',
       nextDetails,
       `Restored cancelled order (${od.order_no || proj.name}) to Pending Order`,
+      undefined,
+      diffs,
     )
     toast(`${od.order_no || proj.name} restored to Pending Orders`)
   }

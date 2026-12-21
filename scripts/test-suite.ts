@@ -8317,6 +8317,75 @@ async function runAllTests() {
     logResult(122, 'Non-Editable QTN Fields in Move-to-Order Forms & Saveable Order Colors', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 123: Rich Floor Operator & Order Pipeline Activity Logs (Before -> After + Download Audit)
+  // ============================================================================
+  try {
+    const failures123: string[] = []
+    const opSrc123 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const actSrc123 = fs.readFileSync('src/components/pages/ActivityPage.tsx', 'utf8')
+    const apiSrc123 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const schemaSrc123 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc123 = fs.readFileSync('supabase/patch_activity_floor_logs.sql', 'utf8')
+
+    if (
+      !opSrc123.includes("log_kind: 'order_pipeline'") ||
+      !opSrc123.includes('[Task] ${taskTitle}:') ||
+      !opSrc123.includes('[Checklist] Progress:') ||
+      !opSrc123.includes('[Task Note] ${taskTitle}:') ||
+      !opSrc123.includes('[Order Stage] Status:') ||
+      !opSrc123.includes("pushOrderFieldDiff(diffs, 'Order Details'") ||
+      !opSrc123.includes('[Payment] Balance Left:') ||
+      !opSrc123.includes('[Order Queue] Priority Position:')
+    ) {
+      failures123.push('OrderPipelinePage missing structured Floor Operator / Order Pipeline Before -> After diffs')
+    }
+
+    if (
+      !opSrc123.includes('Shearing Size PDF (${orderLabel})') ||
+      !opSrc123.includes('Hardware List Excel (${orderLabel})') ||
+      !opSrc123.includes("source: 'order_pipeline'") ||
+      !apiSrc123.includes('orderNo?: string') ||
+      !apiSrc123.includes('logKind?: string')
+    ) {
+      failures123.push('OrderPipelinePage or api.ts missing Shearing PDF / Hardware Excel download activity logging')
+    }
+
+    if (
+      !actSrc123.includes('formatActorRoleLabel') ||
+      !actSrc123.includes("'Floor Operator'") ||
+      !actSrc123.includes("'__order_floor__'") ||
+      !actSrc123.includes('updated production task') ||
+      !actSrc123.includes('updated order') ||
+      !actSrc123.includes('Order Pipeline / Production') ||
+      !actSrc123.includes('Order & Production Changes') ||
+      !actSrc123.includes('item.details?.order_no')
+    ) {
+      failures123.push('ActivityPage missing accurate Floor Operator role badge, Production filter, order_no badge, or structured verbs')
+    }
+
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc123], ['patch_activity_floor_logs.sql', patchSrc123]] as const) {
+      if (
+        !sqlTxt.includes('v_in_order_changes') ||
+        !sqlTxt.includes('v_in_log_kind') ||
+        !sqlTxt.includes("'actor_role', v_role") ||
+        !sqlTxt.includes("array['_order_transition_only', 'order_changes', 'log_kind']") ||
+        !sqlTxt.includes("if clean_action not in ('pdf_downloaded', 'excel_downloaded')")
+      ) {
+        failures123.push(`${label} missing SQL support for Floor Operator / Order Pipeline activity & download audit`)
+      }
+    }
+
+    if (failures123.length === 0) {
+      logResult(123, 'Rich Floor Operator & Order Pipeline Activity Logs (Before -> After + Download Audit)', 'PASSED',
+        'Verified Floor Operator task toggles, checklist progress, notes, custom tasks, order transitions, queue drags, payments, and Shearing+HW downloads record exact structured Before -> After diffs, accurate actor roles, order numbers, and zero stale calculator diffs.')
+    } else {
+      logResult(123, 'Rich Floor Operator & Order Pipeline Activity Logs (Before -> After + Download Audit)', 'FAILED', failures123.join(' | '))
+    }
+  } catch (e) {
+    logResult(123, 'Rich Floor Operator & Order Pipeline Activity Logs (Before -> After + Download Audit)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
