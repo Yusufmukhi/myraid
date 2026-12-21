@@ -7972,18 +7972,20 @@ async function runAllTests() {
       failures118.push('Edge calculate/index.ts get_shearing_sheet missing Staff permission or hardwareSheet evaluation')
     }
 
-    // 2. Shearing PDF generator handles 0-stiffener hiding & 3 colors without forbidden literal strings
+    // 2. Shearing PDF generator reproduces 1:1 Excel A1:H80 grid, 3 colors & 0-stiffener hiding without forbidden literal strings
     if (
       !pdfSrc118.includes('export function exportShearingSizePDF') ||
       !pdfSrc118.includes('export function exportShearingSizePDFFromWorkbook') ||
-      !pdfSrc118.includes('Body Color') ||
-      !pdfSrc118.includes('Trolley Color') ||
-      !pdfSrc118.includes('Drive Color') ||
+      !pdfSrc118.includes('getSheetMeta') ||
+      !pdfSrc118.includes('bodyColor') ||
+      !pdfSrc118.includes('trolleyColor') ||
+      !pdfSrc118.includes('driveColor') ||
+      !pdfSrc118.includes('rowMerges') ||
       !pdfSrc118.includes('if (r === 31 && !hasBox) continue') ||
       !pdfSrc118.includes('if (r === 44 && !hasShelf) continue') ||
       !pdfSrc118.includes('if (r === 53 && !hasDoor) continue')
     ) {
-      failures118.push('shearingPdfExport.ts missing Shearing PDF functions, 3 colors, or 0-stiffener hiding')
+      failures118.push('shearingPdfExport.ts missing exact Excel grid reproduction, 3 colors, or 0-stiffener hiding')
     }
     if (pdfSrc118.includes('SHEARING SIZE') || pdfSrc118.includes('HARDWARE LIST')) {
       failures118.push('shearingPdfExport.ts must not contain literal uppercase SHEARING SIZE or HARDWARE LIST strings')

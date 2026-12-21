@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf'
 import { SheetData, Workbook } from './engine'
 import { withScaledWorkbookOverrides } from './excelExport'
+import { getSheetMeta } from './excelStyles'
 
 export interface ShearingPdfMeta {
   orderNo?: string
@@ -38,328 +39,245 @@ function getTodayDdMmYyyy(): string {
   return `${dd}-${mm}-${now.getFullYear()}`
 }
 
-function extractShearingGridFromSheetData(
+function hexToRgb(hex?: string | null): [number, number, number] | null {
+  if (!hex || typeof hex !== 'string') return null
+  const clean = hex.replace(/^#/, '').trim()
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null
+  const n = parseInt(clean, 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+function renderExactShearingGridPage(
+  pdf: jsPDF,
   entry: EvaluatedShearingSystemInput,
-  meta?: ShearingPdfMeta,
-): {
-  title: string
-  orderNo: string
-  dateStr: string
-  compValue: string
-  compLabel: string
-  bodyColor: string
-  trolleyColor: string
-  driveColor: string
-  modelSummaryStr: string
-  setsQty: number
-  modelRows: Array<[string, string, string, string, string]>
-  bodyRows: Array<{ cells: string[]; sectionStart?: boolean; highlight?: boolean }>
-  trolleyRows: Array<{ cells: string[]; sectionStart?: boolean }>
-} {
+  meta: ShearingPdfMeta | undefined,
+  pageIndex: number,
+) {
+  if (pageIndex > 0) pdf.addPage()
+
+  const sheetName = entry.sheet?.name || 'Shearing'
+  const sheetMeta = getSheetMeta(sheetName)
   const rawCells: any = entry.sheet?.cells || []
-  const get = (r: number, c: number): unknown => {
-    if (Array.isArray(rawCells)) {
-      return rawCells[r]?.[c] ?? null
-    }
-    const colChar = String.fromCharCode(65 + c)
-    return rawCells[`${colChar}${r + 1}`]?.v ?? null
+  const sheetStyles: Record<string, any> = {
+    ...(sheetMeta?.styles || {}),
+    ...((entry.sheet as any)?.styles || {}),
   }
 
-  const orderNo = String(meta?.orderNo || fmtCell(get(0, 7)) || '').trim()
-  const dateStr = fmtCell(get(1, 7)) || getTodayDdMmYyyy()
-  const compLabel = fmtCell(get(2, 7)) || 'COMPARTMENT'
-  const compValue = fmtCell(get(2, 6))
-  const bodyColor = String(meta?.bodyColor ?? fmtCell(get(3, 7))).trim()
-  const trolleyColor = String(meta?.trolleyColor ?? fmtCell(get(4, 7))).trim()
-  const driveColor = String(meta?.driveColor ?? fmtCell(get(5, 7))).trim()
-  const setsQty = Math.max(1, Number(entry.setsQty || get(5, 4)) || 1)
-  const modelSummaryStr = entry.modelSummaryStr || fmtCell(get(5, 1)) || '1 SYSTEM'
-
-  const modelRows: Array<[string, string, string, string, string]> = []
-  for (let r = 0; r <= 4; r++) {
-    modelRows.push([
-      fmtCell(get(r, 1)),
-      fmtCell(get(r, 2)),
-      fmtCell(get(r, 3)),
-      fmtCell(get(r, 4)),
-      fmtCell(get(r, 5)),
-    ])
+  const getRaw = (r: number, c: number): unknown => {
+    if (Array.isArray(rawCells)) return rawCells[r]?.[c] ?? null
+    const ref = `${String.fromCharCode(65 + c)}${r + 1}`
+    return rawCells[ref]?.v ?? null
   }
 
-  const boxVal = Number(get(31, 7) ?? 0)
-  const hasBox = entry.hasBoxStiffener ?? (Number.isFinite(boxVal) && boxVal > 0)
-  const shelfF = Number(get(44, 5) ?? 0)
-  const shelfH = Number(get(44, 7) ?? 0)
-  const hasShelf = entry.hasShelfStiffener ?? ((Number.isFinite(shelfF) && shelfF > 0) || (Number.isFinite(shelfH) && shelfH > 0))
-  const doorVal = Number(get(53, 7) ?? 0)
-  const hasDoor = entry.hasDoorStiffener ?? (Number.isFinite(doorVal) && doorVal > 0)
+  const setsQty = Math.max(1, Number(entry.setsQty || getRaw(5, 4)) || 1)
+  const setsUnitLabel = setsQty > 1 ? 'SETS' : 'SET'
+  const modelSummaryStr = entry.modelSummaryStr || fmtCell(getRaw(5, 1)) || '1 SYSTEM'
+  const orderNo = String(meta?.orderNo || fmtCell(getRaw(0, 7)) || '').trim()
+  const dateStr = fmtCell(getRaw(1, 7)) || getTodayDdMmYyyy()
+  const bodyColor = String(meta?.bodyColor ?? fmtCell(getRaw(3, 7))).trim()
+  const trolleyColor = String(meta?.trolleyColor ?? fmtCell(getRaw(4, 7))).trim()
+  const driveColor = String(meta?.driveColor ?? fmtCell(getRaw(5, 7))).trim()
 
-  const bodyRows: Array<{ cells: string[]; sectionStart?: boolean; highlight?: boolean }> = []
-  let pendingSectionBreak = false
-  for (let r = 7; r <= 54; r++) {
+  const boxVal = Number(getRaw(31, 7) ?? 0)
+  const hasBox = entry.hasBoxStiffener ?? (Boolean(getRaw(31, 0)) && Number.isFinite(boxVal) && boxVal > 0)
+  const shelfF = Number(getRaw(44, 5) ?? 0)
+  const shelfH = Number(getRaw(44, 7) ?? 0)
+  const hasShelf =
+    entry.hasShelfStiffener ??
+    (Boolean(getRaw(44, 0)) && ((Number.isFinite(shelfF) && shelfF > 0) || (Number.isFinite(shelfH) && shelfH > 0)))
+  const doorVal = Number(getRaw(53, 7) ?? 0)
+  const hasDoor =
+    entry.hasDoorStiffener ??
+    (Boolean(getRaw(53, 0) || getRaw(53, 1)) && Number.isFinite(doorVal) && doorVal > 0)
+
+  // Column widths A..H matching exact Excel col proportions (G slightly widened for DRIVE COVER label, H widened for color text)
+  const baseColWch = [14, 10.78, 9.11, 9.56, 9.11, 9.11, 6.23, 16.78]
+  for (let c = 0; c < 8; c++) {
+    const metaW = Number((sheetMeta?.cols?.[c] as any)?.wch)
+    if (Number.isFinite(metaW) && metaW > 0) baseColWch[c] = metaW
+  }
+  baseColWch[6] = Math.max(baseColWch[6], 11.5)
+  baseColWch[7] = Math.max(baseColWch[7], 25)
+  const totalWch = baseColWch.reduce((a, b) => a + b, 0)
+
+  const pageW = 210
+  const pageH = 297
+  const marginX = 7
+  const marginY = 6
+  const usableW = pageW - marginX * 2 // 196mm
+  const colWidthsMm = baseColWch.map((w) => (w / totalWch) * usableW)
+  const colXMm: number[] = []
+  let accX = marginX
+  for (let c = 0; c < 8; c++) {
+    colXMm.push(accX)
+    accX += colWidthsMm[c]
+  }
+
+  // Exact cell value resolver matching Excel Shearing Size (A1:H80)
+  const getDisplay = (r: number, c: number): string => {
+    if ((r === 0 || r === 55) && c === 7) return orderNo
+    if ((r === 1 || r === 56) && c === 7) return dateStr
+    if (r === 3 && c === 7) return bodyColor
+    if (r === 4 && c === 7) return trolleyColor
+    if (r === 5 && c === 7) return driveColor
+    if ((r === 5 || r === 61) && c === 1) return modelSummaryStr
+    if ((r === 5 || r === 61) && (c === 2 || c === 3)) return ''
+    if ((r === 5 || r === 61) && c === 4) return String(setsQty)
+    if ((r === 5 || r === 61) && c === 5) return setsUnitLabel
+    if ((r === 47 || r === 48) && c === 7) return String(setsQty)
+    if ((r === 47 || r === 48) && c === 6) return fmtCell(getRaw(r, c)) || 'SET'
+    return fmtCell(getRaw(r, c))
+  }
+
+  // Build visible row list preserving exact Excel rows 0..79, hiding ONLY absent stiffener rows
+  const totalSheetRows = Math.min(80, Number(entry.sheet?.rows) || 80)
+  const visibleRows: Array<{ r: number; isDivider: boolean; hMm: number }> = []
+  for (let r = 0; r < totalSheetRows; r++) {
     if (r === 31 && !hasBox) continue
     if (r === 44 && !hasShelf) continue
     if (r === 53 && !hasDoor) continue
-    const rawA = get(r, 0)
-    if (typeof rawA === 'string' && /^-{5,}$/.test(rawA.trim())) {
-      pendingSectionBreak = true
-      continue
+    const rawA = getRaw(r, 0)
+    const isDivider = typeof rawA === 'string' && /^-{5,}$/.test(rawA.trim())
+    const hMm = isDivider ? 1.8 : r === 55 || r === 56 ? 4.7 : r === 60 ? 4.4 : 3.45
+    visibleRows.push({ r, isDivider, hMm })
+  }
+
+  // Scale row heights smoothly if total exceeds single A4 height
+  const totalH = visibleRows.reduce((s, x) => s + x.hMm, 0)
+  const maxUsableH = pageH - marginY * 2
+  const scaleY = totalH > maxUsableH ? maxUsableH / totalH : 1
+
+  // Exact horizontal merges from Excel sheet: B6:D6 (r=5,c=1..3), A61:H61 (r=60,c=0..7), B62:D62 (r=61,c=1..3)
+  const rowMerges: Record<number, Array<{ startC: number; endC: number }>> = {
+    5: [{ startC: 1, endC: 3 }],
+    60: [{ startC: 0, endC: 7 }],
+    61: [{ startC: 1, endC: 3 }],
+  }
+
+  let curY = marginY
+  visibleRows.forEach(({ r, isDivider, hMm }) => {
+    const rowH = hMm * scaleY
+    if (isDivider) {
+      pdf.setDrawColor(100, 116, 139)
+      pdf.setLineWidth(0.25)
+      pdf.line(marginX, curY + rowH * 0.5, marginX + usableW, curY + rowH * 0.5)
+      curY += rowH
+      return
     }
-    const vals = [0, 1, 2, 3, 5, 6, 7].map((c) => {
-      if ((r === 47 || r === 48) && c === 6) return 'SET'
-      if ((r === 47 || r === 48) && c === 7) return fmtCell(get(r, c) || setsQty)
-      return fmtCell(get(r, c))
-    })
-    if (vals.every((v) => !v)) continue
-    bodyRows.push({
-      cells: vals,
-      sectionStart: pendingSectionBreak || Boolean(vals[0]),
-      highlight: r >= 46 && r <= 49,
-    })
-    pendingSectionBreak = false
-  }
 
-  const trolleyRows: Array<{ cells: string[]; sectionStart?: boolean }> = []
-  let pendingTrolleyBreak = false
-  for (let r = 62; r <= 79; r++) {
-    const rawA = get(r, 0)
-    if (typeof rawA === 'string' && /^-{5,}$/.test(rawA.trim())) {
-      pendingTrolleyBreak = true
-      continue
+    const mergesForRow = rowMerges[r] || []
+    const coveredByMerge = new Set<number>()
+    const mergeSpanForStart = new Map<number, number>()
+    for (const m of mergesForRow) {
+      mergeSpanForStart.set(m.startC, m.endC)
+      for (let mc = m.startC + 1; mc <= m.endC; mc++) coveredByMerge.add(mc)
     }
-    const vals = [0, 1, 2, 3, 5, 6, 7].map((c) => fmtCell(get(r, c)))
-    if (vals.every((v) => !v)) continue
-    trolleyRows.push({
-      cells: vals,
-      sectionStart: pendingTrolleyBreak || Boolean(vals[0]),
-    })
-    pendingTrolleyBreak = false
-  }
 
-  return {
-    title: entry.name || 'SYSTEM A',
-    orderNo,
-    dateStr,
-    compValue,
-    compLabel,
-    bodyColor,
-    trolleyColor,
-    driveColor,
-    modelSummaryStr,
-    setsQty,
-    modelRows,
-    bodyRows,
-    trolleyRows,
-  }
-}
+    for (let c = 0; c < 8; c++) {
+      if (coveredByMerge.has(c)) continue
+      const endC = mergeSpanForStart.get(c) ?? c
+      const x = colXMm[c]
+      let cellW = 0
+      for (let k = c; k <= endC; k++) cellW += colWidthsMm[k]
 
-function renderSystemsToPdfDoc(
-  parsedSystems: Array<ReturnType<typeof extractShearingGridFromSheetData>>,
-  filename: string,
-) {
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
-  const margin = 8
-  const pageW = 210
-  const pageH = 297
-  const usableW = pageW - margin * 2 // 194mm
+      const ref = `${String.fromCharCode(65 + c)}${r + 1}`
+      const st = sheetStyles[ref] || {}
 
-  parsedSystems.forEach((sys, sysIdx) => {
-    if (sysIdx > 0) pdf.addPage()
-
-    let y = margin
-
-    // Title Banner
-    pdf.setFillColor(15, 23, 42)
-    pdf.rect(margin, y, usableW, 7.5, 'F')
-    pdf.setTextColor(255, 255, 255)
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(10.5)
-    pdf.text(`SHEARING SHEET — ${sys.title.toUpperCase()}`, margin + 3, y + 5.1)
-    pdf.setFontSize(9)
-    pdf.text(
-      `Order: ${sys.orderNo || '—'}   |   Date: ${sys.dateStr}`,
-      pageW - margin - 3,
-      y + 5.1,
-      { align: 'right' },
-    )
-    y += 9
-
-    // Header Grid: Left Model Summary (DFMU..DFMU-D), Right Order/Color Box
-    const leftW = 94
-    const rightX = margin + leftW + 3
-    const rightW = usableW - leftW - 3
-    const hdrRowH = 4.2
-
-    // Left table header
-    const mCols = [22, 18, 18, 18, 18]
-    const mHeaders = ['Model', 'L', 'D', 'H', 'Qty']
-    pdf.setFillColor(241, 245, 249)
-    pdf.rect(margin, y, leftW, hdrRowH, 'FD')
-    pdf.setTextColor(15, 23, 42)
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(7.5)
-    let cx = margin
-    mHeaders.forEach((h, i) => {
-      pdf.rect(cx, y, mCols[i], hdrRowH)
-      pdf.text(h, cx + mCols[i] / 2, y + 2.9, { align: 'center' })
-      cx += mCols[i]
-    })
-
-    // Left rows R1..R5
-    pdf.setFont('helvetica', 'normal')
-    sys.modelRows.forEach((rowVals, ri) => {
-      const ry = y + (ri + 1) * hdrRowH
-      let rx = margin
-      const hasQty = Number(rowVals[4]) > 0
-      if (hasQty) {
-        pdf.setFillColor(254, 249, 195)
-        pdf.rect(margin, ry, leftW, hdrRowH, 'F')
+      // Background fill (yellow on E6, or any template fill)
+      let fillRgb = hexToRgb(st?.fill?.fgColor?.rgb)
+      if (r === 5 && c === 4) fillRgb = [255, 255, 0]
+      if (fillRgb && !(fillRgb[0] === 0 && fillRgb[1] === 0 && fillRgb[2] === 0)) {
+        pdf.setFillColor(fillRgb[0], fillRgb[1], fillRgb[2])
+        pdf.rect(x, curY, cellW, rowH, 'F')
       }
-      rowVals.forEach((val, ci) => {
-        pdf.setDrawColor(203, 213, 225)
-        pdf.rect(rx, ry, mCols[ci], hdrRowH)
-        pdf.setFont('helvetica', ci === 0 || ci === 4 ? 'bold' : 'normal')
-        pdf.setTextColor(15, 23, 42)
-        pdf.text(val || '—', rx + mCols[ci] / 2, ry + 2.9, { align: 'center' })
-        rx += mCols[ci]
-      })
-    })
 
-    // Right Order / Colors Box (6 rows alongside header + R1..R5)
-    const rightMeta: Array<[string, string]> = [
-      ['Order No', sys.orderNo || '—'],
-      ['Date', sys.dateStr || '—'],
-      [sys.compLabel || 'Compartment', sys.compValue || '—'],
-      ['Body Color', sys.bodyColor || '—'],
-      ['Trolley Color', sys.trolleyColor || '—'],
-      ['Drive Color', sys.driveColor || '—'],
-    ]
-    const rLabelW = 30
-    const rValW = rightW - rLabelW
-    rightMeta.forEach(([k, v], ri) => {
-      const ry = y + ri * hdrRowH
-      pdf.setDrawColor(203, 213, 225)
-      pdf.setFillColor(248, 250, 252)
-      pdf.rect(rightX, ry, rLabelW, hdrRowH, 'FD')
-      pdf.setFillColor(ri >= 3 && v !== '—' ? 239 : 255, ri >= 3 && v !== '—' ? 246 : 255, 255)
-      pdf.rect(rightX + rLabelW, ry, rValW, hdrRowH, 'FD')
-      pdf.setFont('helvetica', 'bold')
-      pdf.setFontSize(7.5)
-      pdf.setTextColor(71, 85, 105)
-      pdf.text(k, rightX + 2, ry + 2.9)
-      pdf.setFont('helvetica', 'bold')
-      pdf.setTextColor(15, 23, 42)
-      pdf.text(v.slice(0, 34), rightX + rLabelW + 2, ry + 2.9)
-    })
+      // Standard light Excel gridline
+      pdf.setDrawColor(212, 212, 216)
+      pdf.setLineWidth(0.1)
+      pdf.rect(x, curY, cellW, rowH)
 
-    y += 6 * hdrRowH + 1.5
-
-    // System Summary Strip
-    pdf.setFillColor(226, 232, 240)
-    pdf.setDrawColor(148, 163, 184)
-    pdf.rect(margin, y, usableW, 5, 'FD')
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(8.2)
-    pdf.setTextColor(15, 23, 42)
-    pdf.text(`SYSTEM: ${sys.modelSummaryStr}`, margin + 3, y + 3.5)
-    pdf.text(`${sys.setsQty} ${sys.setsQty > 1 ? 'SETS' : 'SET'}`, pageW - margin - 3, y + 3.5, { align: 'right' })
-    y += 6
-
-    // Main Shearing Table Column Layout
-    // [Part(A), Type(B), Size1(C), Size2(D), Thk(F), Unit(G), Qty(H)] => sums to 194mm
-    const tCols = [34, 24, 26, 26, 22, 16, 46]
-    const tHeaders = ['Part', 'Model / Side', 'Dim 1', 'Dim 2', 'Thk / Spec', 'Unit', 'Qty (Pcs)']
-
-    const drawTableHeader = (currY: number, titleOverride?: string): number => {
-      if (titleOverride) {
-        pdf.setFillColor(30, 41, 59)
-        pdf.rect(margin, currY, usableW, 4.6, 'F')
-        pdf.setFont('helvetica', 'bold')
-        pdf.setFontSize(8)
-        pdf.setTextColor(255, 255, 255)
-        pdf.text(titleOverride, margin + 3, currY + 3.2)
-        currY += 4.6
+      // Authentic Excel cell borders (checking start cell & end cell of merge)
+      const endRef = `${String.fromCharCode(65 + endC)}${r + 1}`
+      const endSt = sheetStyles[endRef] || st
+      const drawEdge = (
+        edgeSpec: any,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ) => {
+        if (!edgeSpec) return
+        const rgb = hexToRgb(edgeSpec?.color?.rgb) || [0, 0, 0]
+        pdf.setDrawColor(rgb[0], rgb[1], rgb[2])
+        pdf.setLineWidth(edgeSpec.style === 'medium' || edgeSpec.style === 'thick' ? 0.42 : 0.2)
+        pdf.line(x1, y1, x2, y2)
       }
-      pdf.setFillColor(241, 245, 249)
-      pdf.setDrawColor(148, 163, 184)
-      let tx = margin
-      pdf.setFont('helvetica', 'bold')
-      pdf.setFontSize(7.4)
-      pdf.setTextColor(15, 23, 42)
-      tHeaders.forEach((h, i) => {
-        pdf.rect(tx, currY, tCols[i], 4.2, 'FD')
-        pdf.text(h, tx + tCols[i] / 2, currY + 2.9, { align: 'center' })
-        tx += tCols[i]
-      })
-      return currY + 4.2
-    }
+      const isSystemBox = (r === 5 || r === 61) && c >= 1 && c <= 3
+      const thinBlack = { style: 'thin', color: { rgb: '000000' } }
+      drawEdge(st?.border?.top || (isSystemBox ? thinBlack : null), x, curY, x + cellW, curY)
+      drawEdge(st?.border?.bottom || (isSystemBox ? thinBlack : null), x, curY + rowH, x + cellW, curY + rowH)
+      drawEdge(st?.border?.left || (isSystemBox ? thinBlack : null), x, curY, x, curY + rowH)
+      drawEdge(endSt?.border?.right || (isSystemBox ? thinBlack : null), x + cellW, curY, x + cellW, curY + rowH)
 
-    const rowH = 3.75
-    const drawCuttingRows = (
-      rows: Array<{ cells: string[]; sectionStart?: boolean; highlight?: boolean }>,
-      startY: number,
-      sectionBanner?: string,
-    ): number => {
-      let currY = drawTableHeader(startY, sectionBanner)
-      rows.forEach((rObj) => {
-        if (currY + rowH > pageH - margin) {
-          pdf.addPage()
-          currY = drawTableHeader(margin, `${sys.title.toUpperCase()} (Cont.)`)
+      // Cell text
+      const txt = getDisplay(r, c)
+      if (txt) {
+        const fontRgb = hexToRgb(st?.font?.color?.rgb) || [0, 0, 0]
+        pdf.setTextColor(fontRgb[0], fontRgb[1], fontRgb[2])
+        const isBold =
+          Boolean(st?.font?.bold) ||
+          (r === 5 && (c === 1 || c === 4 || c === 5)) ||
+          (r === 61 && (c === 1 || c === 4 || c === 5)) ||
+          r === 60 ||
+          ((r === 1 || r === 56) && c === 7)
+        pdf.setFont('helvetica', isBold ? 'bold' : 'normal')
+
+        const rawSz = Number(st?.font?.sz) || 10
+        let ptSz = rawSz * 0.68
+        if (r === 5 || r === 61) ptSz = c === 1 ? 6.8 : 7.2
+        if (r === 60) ptSz = 8.8
+        ptSz = Math.max(5.5, Math.min(10, ptSz))
+        pdf.setFontSize(ptSz)
+
+        // Shrink slightly if single-line string is wider than column
+        while (ptSz > 4.8 && pdf.getTextWidth(txt) > cellW - 1.4) {
+          ptSz -= 0.4
+          pdf.setFontSize(ptSz)
         }
-        if (rObj.highlight) {
-          pdf.setFillColor(248, 250, 252)
-          pdf.rect(margin, currY, usableW, rowH, 'F')
-        }
-        let tx = margin
-        rObj.cells.forEach((val, ci) => {
-          pdf.setDrawColor(226, 232, 240)
-          pdf.rect(tx, currY, tCols[ci], rowH)
-          if (rObj.sectionStart) {
-            pdf.setDrawColor(100, 116, 139)
-            pdf.line(tx, currY, tx + tCols[ci], currY)
-          }
-          pdf.setFont('helvetica', ci === 0 || ci === 6 ? 'bold' : 'normal')
-          pdf.setFontSize(7.3)
-          pdf.setTextColor(ci === 6 && Number(val) === 0 ? 148 : 15, ci === 6 && Number(val) === 0 ? 163 : 23, ci === 6 && Number(val) === 0 ? 184 : 42)
-          const align = ci === 0 || ci === 1 ? 'left' : 'center'
-          const xPos = align === 'left' ? tx + 2 : tx + tCols[ci] / 2
-          pdf.text((val || '').slice(0, 24), xPos, currY + 2.65, { align })
-          tx += tCols[ci]
-        })
-        currY += rowH
-      })
-      return currY
-    }
 
-    y = drawCuttingRows(sys.bodyRows, y)
-
-    if (sys.trolleyRows.length > 0) {
-      y += 2.5
-      if (y + 20 > pageH - margin) {
-        pdf.addPage()
-        y = margin
+        const horiz =
+          st?.alignment?.horizontal === 'center' || (endC > c) || (r === 5 && c >= 4 && c <= 5) || (r === 61 && c >= 4 && c <= 5)
+            ? 'center'
+            : st?.alignment?.horizontal === 'right'
+              ? 'right'
+              : 'left'
+        const tx = horiz === 'center' ? x + cellW / 2 : horiz === 'right' ? x + cellW - 1 : x + 1
+        const ty = curY + rowH * 0.7
+        pdf.text(txt, tx, ty, { align: horiz })
       }
-      y = drawCuttingRows(sys.trolleyRows, y, `TROLLY — ${sys.modelSummaryStr} (${sys.setsQty} ${sys.setsQty > 1 ? 'SETS' : 'SET'})`)
     }
+
+    curY += rowH
   })
-
-  pdf.save(filename)
 }
 
 /**
- * Exports evaluated Shearing Size sheet(s) as a crisp multi-page A4 PDF (safe for Admin, Staff & Floor Operators).
+ * Exports evaluated Shearing Size sheet(s) as an A4 PDF matching the exact Excel sheet grid (A1:H80).
  */
 export function exportShearingSizePDF(
   systemsPayload: EvaluatedShearingSystemInput[],
   filename: string,
   meta?: ShearingPdfMeta,
 ) {
-  const parsed = systemsPayload.map((entry) => extractShearingGridFromSheetData(entry, meta))
-  renderSystemsToPdfDoc(parsed, filename)
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
+  systemsPayload.forEach((entry, idx) => {
+    renderExactShearingGridPage(pdf, entry, meta, idx)
+  })
+  pdf.save(filename)
 }
 
 /**
- * Fallback: evaluates a loaded full Workbook (Admin/Owner) and downloads Shearing Size PDF.
+ * Fallback: evaluates a loaded full Workbook (Admin/Owner) and downloads exact-format Shearing Size PDF.
  */
 export function exportShearingSizePDFFromWorkbook(
   wb: Workbook,
@@ -373,7 +291,10 @@ export function exportShearingSizePDFFromWorkbook(
     throw new Error('Shearing worksheet is not loaded yet.')
   }
   const shSheet = wb.sheets.get(shKey)!
-  const list = systemsData.length > 0 ? systemsData : [{ name: 'SYSTEM A', quantity: 1, overrides: wb.getOverrides(), formulaOverrides: wb.getFormulaOverrides() }]
+  const list =
+    systemsData.length > 0
+      ? systemsData
+      : [{ name: 'SYSTEM A', quantity: 1, overrides: wb.getOverrides(), formulaOverrides: wb.getFormulaOverrides() }]
   const origOv = wb.getOverrides()
   const origFo = wb.getFormulaOverrides()
   const evaluatedInputs: EvaluatedShearingSystemInput[] = []
@@ -409,7 +330,7 @@ export function exportShearingSizePDFFromWorkbook(
             else if (typeof v === 'boolean') rowArr.push(String(v))
             else {
               const rawCell = wb.raw(shKey, r, c)
-              rowArr.push(typeof rawCell === 'number' ? rawCell : (typeof rawCell === 'string' && !rawCell.startsWith('=') ? rawCell : null))
+              rowArr.push(typeof rawCell === 'number' ? rawCell : typeof rawCell === 'string' && !rawCell.startsWith('=') ? rawCell : null)
             }
           }
           cells.push(rowArr)
