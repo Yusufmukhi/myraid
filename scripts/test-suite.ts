@@ -8426,10 +8426,10 @@ async function runAllTests() {
       !wsSrc124.includes('api.projectAcquireLock(') ||
       !wsSrc124.includes('openLockBlockModal') ||
       !wsSrc124.includes('Quotation Currently Open') ||
-      !wsSrc124.includes('Open Here Anyway (Take Over)') ||
-      !wsSrc124.includes('Quotation Opened Elsewhere') ||
-      !wsSrc124.includes('forceTakeover') ||
-      !apiSrc124.includes('p_force: force')
+      !wsSrc124.includes('Nobody else can open, edit, archive, or delete this quotation until they close or leave it.') ||
+      wsSrc124.includes('Open Here Anyway') ||
+      wsSrc124.includes('forceTakeover') ||
+      apiSrc124.includes('p_force')
     ) {
       failures124.push('Workspace missing exclusive quotation lock acquisition/block/release or orgSync subscription')
     }
@@ -8465,7 +8465,8 @@ async function runAllTests() {
       if (
         !sqlTxt.includes('create table if not exists public.project_edit_locks') ||
         !sqlTxt.includes('create or replace function public.project_acquire_lock(') ||
-        !sqlTxt.includes('p_force boolean default false') ||
+        sqlTxt.includes('p_force boolean') ||
+        !sqlTxt.includes('Wait until they close it before deleting.') ||
         !sqlTxt.includes('create or replace function public.project_release_lock(') ||
         !sqlTxt.includes('create or replace function public.org_sync_state(') ||
         !sqlTxt.includes('Quotation is currently open by @')

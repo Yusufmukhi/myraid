@@ -194,7 +194,16 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   const [batchDeleteError, setBatchDeleteError] = useState('')
   const [deletingBatch, setDeletingBatch] = useState(false)
 
+  const ensureNotLockedByOther = (p: Project): boolean => {
+    if (p.active_lock && !p.active_lock.is_mine) {
+      toast(`"${p.name}" is currently open by @${p.active_lock.username} — cannot change until they close it.`, 'err')
+      return false
+    }
+    return true
+  }
+
   const openShareModal = async (p: Project) => {
+    if (!ensureNotLockedByOther(p)) return
     setShareProj(p)
     setLoadingMembers(true)
     try {
@@ -682,6 +691,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     const target = projects.find((p) => p.id === projectId)
     if (!target) return
     if (target.status === newStatus) return
+    if (!ensureNotLockedByOther(target)) return
     if (!isAdminOrOwner && isWonOrderStatus(target.status)) {
       toast('Active order quotations are locked here. Manage them in Order Pipeline.', 'err')
       return
@@ -870,6 +880,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
   const handleRename = async () => {
     if (!renameProj) return
+    if (!ensureNotLockedByOther(renameProj)) return
     const nm = newName.trim()
     if (!nm) return toast('Project name cannot be empty', 'err')
     try {
@@ -923,6 +934,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   }
 
   const handleArchive = async (p: Project) => {
+    if (!ensureNotLockedByOther(p)) return
     if (!isAdminOrOwner) {
       toast('Staff members cannot archive or restore projects.', 'err')
       return
@@ -947,6 +959,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   }
 
   const handleDelete = (p: Project) => {
+    if (!ensureNotLockedByOther(p)) return
     if (!isAdminOrOwner) {
       toast('Staff members cannot delete projects or quotations.', 'err')
       return

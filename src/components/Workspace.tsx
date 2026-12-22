@@ -121,12 +121,9 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }, [session.token, org.id, isAdminOrOwner])
 
   const activeLockProjectIdRef = useRef<string | null>(null)
-  const [takingOverLock, setTakingOverLock] = useState(false)
   const [openLockBlockModal, setOpenLockBlockModal] = useState<{
-    projectId: string
     projectName: string
     lockedBy: string
-    takenOver?: boolean
   } | null>(null)
 
   const [justCreatedProjectId, setJustCreatedProjectId] = useState<string | null>(() => {
@@ -409,25 +406,6 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       } else if (isSilent && currentProject?.id) {
         const latestRow = list.find((p) => p.id === currentProject.id)
         if (
-          latestRow?.active_lock &&
-          !latestRow.active_lock.is_mine &&
-          (tab === 'calculator' || tab === 'details') &&
-          activeLockProjectIdRef.current === currentProject.id
-        ) {
-          activeLockProjectIdRef.current = null
-          setCalculatorDirty(false)
-          setHasUnsavedChanges(false)
-          setCurrentProject(null)
-          setTab('projects')
-          setOpenLockBlockModal({
-            projectId: latestRow.id,
-            projectName: latestRow.name,
-            lockedBy: latestRow.active_lock.username,
-            takenOver: true,
-          })
-          return
-        }
-        if (
           latestRow &&
           latestRow.updated_at &&
           currentProject.updated_at &&
@@ -519,7 +497,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           activeLockProjectIdRef.current = null
           const blocker = res.locked_by_username || 'another user'
           const qName = currentProject?.name || 'This quotation'
-          setOpenLockBlockModal({ projectId: targetId, projectName: qName, lockedBy: blocker })
+          setOpenLockBlockModal({ projectName: qName, lockedBy: blocker })
           setCurrentProject(null)
           setTab('projects')
           void loadProjects(undefined, { silent: true })
@@ -546,7 +524,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             setHasUnsavedChanges(false)
             setCurrentProject(null)
             setTab('projects')
-            setOpenLockBlockModal({ projectId: targetId, projectName: qName, lockedBy: blocker, takenOver: true })
+            setOpenLockBlockModal({ projectName: qName, lockedBy: blocker })
           }
         })
         .catch(() => {})
@@ -659,15 +637,15 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }
 
   // Open an existing project and switch to calculator
-  const handleOpenProject = async (projectId: string, opts?: { forceTakeover?: boolean }) => {
+  const handleOpenProject = async (projectId: string) => {
     if (isRestrictedPortalRole) return
     try {
       const existingRow = projects.find((item) => item.id === projectId)
-      const lockRes = await api.projectAcquireLock(session.token, projectId, Boolean(opts?.forceTakeover))
+      const lockRes = await api.projectAcquireLock(session.token, projectId)
       if (!lockRes.acquired) {
         const blocker = lockRes.locked_by_username || existingRow?.active_lock?.username || 'another user'
         const qName = existingRow?.name || 'This quotation'
-        setOpenLockBlockModal({ projectId, projectName: qName, lockedBy: blocker })
+        setOpenLockBlockModal({ projectName: qName, lockedBy: blocker })
         toast(`"${qName}" is currently open by @${blocker}`, 'err')
         void loadProjects(undefined, { silent: true })
         return
@@ -3229,17 +3207,14 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
       {/* ---------------------------------------------------- Active Quotation Lock Block Modal */}
       {openLockBlockModal && (
-        <div className="overlay" style={{ zIndex: 10000 }} onMouseDown={() => !takingOverLock && setOpenLockBlockModal(null)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 460, width: '92vw' }}>
+        <div className="overlay" style={{ zIndex: 10000 }} onMouseDown={() => setOpenLockBlockModal(null)}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 440, width: '92vw' }}>
             <div className="dialog-header">
               <span style={{ fontSize: 18 }}>🔒</span>
-              <h3 style={{ margin: 0 }}>
-                {openLockBlockModal.takenOver ? 'Quotation Opened Elsewhere' : 'Quotation Currently Open'}
-              </h3>
+              <h3 style={{ margin: 0 }}>Quotation Currently Open</h3>
             </div>
             <div style={{ fontSize: 13.5, color: '#334155', lineHeight: 1.55, marginTop: 10 }}>
-              <strong>{openLockBlockModal.projectName}</strong>{' '}
-              {openLockBlockModal.takenOver ? 'was taken over and opened by ' : 'is currently open by '}
+              <strong>{openLockBlockModal.projectName}</strong> is currently open by{' '}
               <span
                 style={{
                   display: 'inline-block',
@@ -3255,49 +3230,17 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               </span>
               .
               <div style={{ marginTop: 8, color: '#475569', fontSize: 12.5 }}>
-                {openLockBlockModal.takenOver
-                  ? 'Your Calculator view was closed automatically to prevent conflicting edits.'
-                  : `You can cancel to keep it open with @${openLockBlockModal.lockedBy}, or take over and open it here instead (which closes their lock).`}
+                Nobody else can open, edit, archive, or delete this quotation until they close or leave it.
               </div>
             </div>
-            <div className="dialog-footer" style={{ marginTop: 16, display: 'flex', gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-              {openLockBlockModal.takenOver ? (
-                <button
-                  type="button"
-                  className="btn primary sm"
-                  onClick={() => setOpenLockBlockModal(null)}
-                >
-                  Got it
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    disabled={takingOverLock}
-                    onClick={() => setOpenLockBlockModal(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn primary sm"
-                    disabled={takingOverLock}
-                    onClick={async () => {
-                      const targetId = openLockBlockModal.projectId
-                      setTakingOverLock(true)
-                      try {
-                        setOpenLockBlockModal(null)
-                        await handleOpenProject(targetId, { forceTakeover: true })
-                      } finally {
-                        setTakingOverLock(false)
-                      }
-                    }}
-                  >
-                    {takingOverLock ? 'Opening…' : 'Open Here Anyway (Take Over)'}
-                  </button>
-                </>
-              )}
+            <div className="dialog-footer" style={{ marginTop: 16 }}>
+              <button
+                type="button"
+                className="btn primary sm"
+                onClick={() => setOpenLockBlockModal(null)}
+              >
+                Got it
+              </button>
             </div>
           </div>
         </div>
