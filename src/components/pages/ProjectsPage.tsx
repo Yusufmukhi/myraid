@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { api, Member, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib/api'
+import { api, Member, mergeProjectLocks, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib/api'
 import { deleteProject } from '../../lib/permissions'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import {
@@ -274,8 +274,12 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   }, [org.id])
 
   useOrgSync(org.id, ['projects', 'locks', 'clients', 'members'], (changed) => {
-    if (changed.includes('projects') || changed.includes('locks') || changed.includes('clients')) {
+    if (changed.includes('projects') || changed.includes('clients')) {
       void loadProjects(false, true)
+    } else if (changed.includes('locks')) {
+      api.orgActiveLocks(session.token, org.id)
+        .then((locks) => setProjects((prev) => mergeProjectLocks(prev, locks)))
+        .catch(() => {})
     }
     if (changed.includes('members')) {
       api.orgMembers(session.token, org.id)

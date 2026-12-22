@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, DashboardStats, Member, Org, Project, Session } from '../../lib/api'
+import { api, DashboardStats, Member, mergeProjectLocks, Org, Project, Session } from '../../lib/api'
 import { useOrgSync } from '../../lib/orgSync'
 import { inr, resolveQuotationAmounts, timeAgo, formatOrgDisplayName } from '../../lib/format'
 import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
@@ -109,8 +109,14 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
     loadStats()
   }, [org.id])
 
-  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'activity'], () => {
-    void loadStats(false)
+  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'activity'], (changed) => {
+    if (changed.includes('projects') || changed.includes('clients') || changed.includes('members') || changed.includes('activity')) {
+      void loadStats(false)
+    } else if (changed.includes('locks')) {
+      api.orgActiveLocks(session.token, org.id)
+        .then((locks) => setMyProjects((prev) => mergeProjectLocks(prev, locks)))
+        .catch(() => {})
+    }
   })
 
   const { createdCount, activeCount, sharedCount } = useMemo(() => {

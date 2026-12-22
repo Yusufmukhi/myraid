@@ -14,7 +14,7 @@ function validateMixedPassword(pwd: string): { valid: boolean; error?: string } 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import data from '../lib/clientWorkbook.json'
 import c2cData from '../lib/clientWorkbook_c2c.json'
-import { api, invalidateProjectListCache, Member, Org, Project, Session, Template } from '../lib/api'
+import { api, invalidateProjectListCache, Member, mergeProjectLocks, Org, Project, Session, Template } from '../lib/api'
 import { DEFAULT_NAMED_CONSTANTS, Overrides, SheetData, Workbook } from '../lib/engine'
 import { inr, timeAgo, formatOrgDisplayName } from '../lib/format'
 import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
@@ -121,6 +121,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }, [session.token, org.id, isAdminOrOwner])
 
   const activeLockProjectIdRef = useRef<string | null>(null)
+  const lastLocalProjectSaveAtRef = useRef<number>(0)
   const [openLockBlockModal, setOpenLockBlockModal] = useState<{
     projectName: string
     lockedBy: string
@@ -450,10 +451,17 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   useOrgSync(
     org.id,
     ['projects', 'locks', 'clients', 'templates', 'members', 'org', 'business'],
-    (changed) => {
+    (changed, meta) => {
       const s = new Set(changed)
-      if (s.has('projects') || s.has('locks') || s.has('clients')) {
-        void loadProjects(undefined, { silent: true })
+      if (s.has('projects') || s.has('clients')) {
+        const justSavedLocally = !meta?.isRemote && Date.now() - lastLocalProjectSaveAtRef.current < 1500
+        if (!justSavedLocally) {
+          void loadProjects(undefined, { silent: true })
+        }
+      } else if (s.has('locks')) {
+        void api.orgActiveLocks(session.token, org.id)
+          .then((locks) => setProjects((prev) => mergeProjectLocks(prev, locks)))
+          .catch(() => {})
       }
       if (s.has('clients')) {
         void fetchClientsFromSupabase(session.token, org.id).catch(() => {})
@@ -2146,6 +2154,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 c2cWb={c2cWb}
                 isNewlyCreated={justCreatedProjectId === currentProject.id}
                 onProjectUpdated={async (p) => {
+                  lastLocalProjectSaveAtRef.current = Date.now()
                   try {
                     const cloned = JSON.parse(JSON.stringify(p))
                     lastSavedProjectSnapshotRef.current = cloned

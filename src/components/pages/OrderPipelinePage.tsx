@@ -3,6 +3,7 @@ import {
   api,
   invalidateProjectListCache,
   Member,
+  mergeProjectLocks,
   OrderVendor,
   OrderVendorKind,
   Org,
@@ -225,8 +226,14 @@ export function OrderPipelinePage({
     loadAll()
   }, [loadAll])
 
-  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'vendors'], () => {
-    void loadAll(false, true)
+  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'vendors'], (changed) => {
+    if (changed.includes('projects') || changed.includes('clients') || changed.includes('members') || changed.includes('vendors')) {
+      void loadAll(false, true)
+    } else if (changed.includes('locks')) {
+      api.orgActiveLocks(session.token, org.id)
+        .then((locks) => setProjects((prev) => mergeProjectLocks(prev, locks)))
+        .catch(() => {})
+    }
   })
 
   const fitters = useMemo(() => vendors.filter((v) => v.kind === 'fitter'), [vendors])

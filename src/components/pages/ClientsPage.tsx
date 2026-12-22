@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Member, Org, Project, Session, api } from '../../lib/api'
+import { Member, mergeProjectLocks, Org, Project, Session, api } from '../../lib/api'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { getOrderStageColors, getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import {
@@ -119,9 +119,13 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
         .then((fresh) => setClients(fresh))
         .catch(() => {})
     }
-    if (changed.includes('projects') || changed.includes('locks') || changed.includes('clients')) {
+    if (changed.includes('projects') || changed.includes('clients')) {
       api.projectList(session.token, org.id, true)
         .then((rows) => { if (Array.isArray(rows)) setProjects(rows) })
+        .catch(() => {})
+    } else if (changed.includes('locks')) {
+      api.orgActiveLocks(session.token, org.id)
+        .then((locks) => setProjects((prev) => mergeProjectLocks(prev, locks)))
         .catch(() => {})
     }
     if (changed.includes('members') && org.role !== 'viewer') {

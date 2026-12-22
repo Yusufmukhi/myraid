@@ -106,6 +106,33 @@ export interface ProjectEditLock {
   is_mine?: boolean
 }
 
+export interface OrgActiveLockRow extends ProjectEditLock {
+  project_id: string
+}
+
+export function mergeProjectLocks(list: Project[], locks: OrgActiveLockRow[]): Project[] {
+  if (!Array.isArray(list) || list.length === 0) return list
+  const byProjId = new Map<string, OrgActiveLockRow>()
+  for (const lk of locks || []) {
+    if (lk?.project_id) byProjId.set(lk.project_id, lk)
+  }
+  let anyChanged = false
+  const next = list.map((p) => {
+    const fresh = byProjId.get(p.id) || null
+    const prev = p.active_lock || null
+    const same =
+      (!fresh && !prev) ||
+      (Boolean(fresh && prev) &&
+        fresh!.user_id === prev!.user_id &&
+        Boolean(fresh!.is_mine) === Boolean(prev!.is_mine) &&
+        fresh!.locked_at === prev!.locked_at)
+    if (same) return p
+    anyChanged = true
+    return { ...p, active_lock: fresh }
+  })
+  return anyChanged ? next : list
+}
+
 export interface ProjectLockResult {
   acquired: boolean
   project_id: string
@@ -232,8 +259,10 @@ const orgListMemCache = new Map<string, { ts: number; promise: Promise<Org[]> }>
 const orgMembersMemCache = new Map<string, { ts: number; promise: Promise<Member[]> }>()
 const templateListMemCache = new Map<string, { ts: number; promise: Promise<Template[]> }>()
 const dashboardStatsMemCache = new Map<string, { ts: number; promise: Promise<DashboardStats> }>()
+const orgLocksMemCache = new Map<string, { ts: number; promise: Promise<OrgActiveLockRow[]> }>()
 const PROJECT_LIST_CACHE_TTL_MS = 60_000
 const SHORT_MEM_CACHE_TTL_MS = 20_000
+const LOCKS_CACHE_TTL_MS = 1_200
 const slimListProjectIds = new Set<string>()
 const projectOrgMap = new Map<string, string>()
 
@@ -244,6 +273,7 @@ export function clearApiSessionCaches() {
   orgMembersMemCache.clear()
   templateListMemCache.clear()
   dashboardStatsMemCache.clear()
+  orgLocksMemCache.clear()
   slimListProjectIds.clear()
   projectOrgMap.clear()
 }
@@ -360,8 +390,13 @@ registerOrgSyncBridge({
   getSupabaseClient,
   invalidateCaches: (orgId: string, scopes: OrgSyncScope[]) => {
     const s = new Set(scopes)
-    if (s.has('projects') || s.has('locks') || s.has('clients')) {
+    if (s.has('projects') || s.has('clients')) {
       invalidateProjectListCache(orgId)
+    }
+    if (s.has('locks')) {
+      for (const key of orgLocksMemCache.keys()) {
+        if (key.endsWith(`:${orgId}`)) orgLocksMemCache.delete(key)
+      }
     }
     if (s.has('members') || s.has('org')) {
       invalidateOrgMembersCache(orgId)
@@ -665,7 +700,7 @@ export const api = {
     })
     const targetOrg = projectOrgMap.get(projectId) || getActiveSyncOrgId()
     if (res?.acquired) {
-      emitOrgSync(targetOrg, ['locks', 'projects'])
+      emitOrgSync(targetOrg, ['locks'])
     }
     return res
   },
@@ -683,9 +718,24 @@ export const api = {
     }).catch(() => ({ released: false }))
     const targetOrg = (projectId ? projectOrgMap.get(projectId) : null) || getActiveSyncOrgId()
     if (res?.released) {
-      emitOrgSync(targetOrg, ['locks', 'projects'])
+      emitOrgSync(targetOrg, ['locks'])
     }
     return res
+  },
+  orgActiveLocks: (token: string, org: string, forceRefresh = false): Promise<OrgActiveLockRow[]> => {
+    const cacheKey = `${token}:${org}`
+    const cached = !forceRefresh ? orgLocksMemCache.get(cacheKey) : undefined
+    if (cached && Date.now() - cached.ts < LOCKS_CACHE_TTL_MS) {
+      return cached.promise
+    }
+    const promise = rpc<OrgActiveLockRow[]>('org_active_locks', { p_token: token, p_org: org })
+      .then((rows) => (Array.isArray(rows) ? rows : []))
+      .catch((err) => {
+        if (orgLocksMemCache.get(cacheKey)?.promise === promise) orgLocksMemCache.delete(cacheKey)
+        throw err
+      })
+    orgLocksMemCache.set(cacheKey, { ts: Date.now(), promise })
+    return promise
   },
   projectReleaseLockKeepalive: (token: string, projectId?: string | null) => {
     if (!supaConfigRef?.url || !supaConfigRef?.anonKey || !token) return

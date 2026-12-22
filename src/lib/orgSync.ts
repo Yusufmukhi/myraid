@@ -67,12 +67,12 @@ export function getActiveSyncOrgId(): string | null {
   return currentOrgId
 }
 
-function dispatchLocalOrgSync(orgId: string, scopes: OrgSyncScope[]) {
+function dispatchLocalOrgSync(orgId: string, scopes: OrgSyncScope[], isRemote = false) {
   if (typeof window === 'undefined') return
   try {
     window.dispatchEvent(
       new CustomEvent(ORG_SYNC_EVENT, {
-        detail: { orgId, scopes, ts: Date.now() },
+        detail: { orgId, scopes, isRemote, ts: Date.now() },
       }),
     )
   } catch {
@@ -90,7 +90,7 @@ export function emitOrgSync(orgId: string | null | undefined, scopes: OrgSyncSco
 
   const uniqueScopes = Array.from(new Set(scopes))
   bridge?.invalidateCaches(targetOrg, uniqueScopes)
-  dispatchLocalOrgSync(targetOrg, uniqueScopes)
+  dispatchLocalOrgSync(targetOrg, uniqueScopes, false)
 
   if (activeChannel && activeChannelReady && activeChannelOrgId === targetOrg) {
     try {
@@ -136,7 +136,7 @@ export function startOrgSync(token: string, orgId: string): () => void {
           ? payload.scopes
           : ['projects']
         bridge?.invalidateCaches(orgId, incomingScopes)
-        dispatchLocalOrgSync(orgId, incomingScopes)
+        dispatchLocalOrgSync(orgId, incomingScopes, true)
       })
       .subscribe((status) => {
         if (stopped) return
@@ -187,7 +187,7 @@ export function startOrgSync(token: string, orgId: string): () => void {
       lastCursor = next
       if (changedScopes.length > 0) {
         bridge.invalidateCaches(orgId, changedScopes)
-        dispatchLocalOrgSync(orgId, changedScopes)
+        dispatchLocalOrgSync(orgId, changedScopes, true)
       }
     } catch {
       /* ignore transient offline errors */
@@ -252,7 +252,7 @@ export function startOrgSync(token: string, orgId: string): () => void {
 export function useOrgSync(
   orgId: string | null | undefined,
   scopes: OrgSyncScope[],
-  onSync: (changedScopes: OrgSyncScope[]) => void,
+  onSync: (changedScopes: OrgSyncScope[], meta?: { isRemote: boolean }) => void,
 ) {
   const cbRef = useRef(onSync)
   cbRef.current = onSync
@@ -262,6 +262,7 @@ export function useOrgSync(
     if (!orgId || typeof window === 'undefined') return
     const watched = new Set(scopes)
     let pending: Set<OrgSyncScope> = new Set()
+    let pendingRemote = false
     let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
     const handler = (ev: Event) => {
@@ -276,13 +277,18 @@ export function useOrgSync(
         }
       }
       if (!matched) return
+      if (detail.isRemote) pendingRemote = true
       if (debounceTimer) clearTimeout(debounceTimer)
+      // Stagger remote broadcast refreshes slightly (180-680ms) so multiple users don't stampede DB at t=0
+      const delay = detail.isRemote && pending.has('projects') ? 180 + Math.floor(Math.random() * 500) : 140
       debounceTimer = setTimeout(() => {
         const list = Array.from(pending)
+        const isRemote = pendingRemote
         pending.clear()
+        pendingRemote = false
         debounceTimer = null
-        if (list.length > 0) cbRef.current(list)
-      }, 140)
+        if (list.length > 0) cbRef.current(list, { isRemote })
+      }, delay)
     }
 
     window.addEventListener(ORG_SYNC_EVENT, handler)

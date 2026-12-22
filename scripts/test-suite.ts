@@ -8516,6 +8516,59 @@ async function runAllTests() {
     logResult(125, 'Office Hides Activity Under Balance/Staff & Shows Shared Staff Only (or Admin Fallback)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 126: Lightweight Lock Sync Prevents Concurrent project_list Stampedes & Timeouts
+  // ============================================================================
+  try {
+    const failures126: string[] = []
+    const apiSrc126 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const orgSyncSrc126 = fs.readFileSync('src/lib/orgSync.ts', 'utf8')
+    const wsSrc126 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const schemaSrc126 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc126 = fs.readFileSync('supabase/patch_fast_locks_and_sync.sql', 'utf8')
+
+    if (
+      !apiSrc126.includes('export function mergeProjectLocks(') ||
+      !apiSrc126.includes('orgActiveLocks:') ||
+      !apiSrc126.includes("emitOrgSync(targetOrg, ['locks'])") ||
+      apiSrc126.includes("emitOrgSync(targetOrg, ['locks', 'projects'])")
+    ) {
+      failures126.push('api.ts must decouple lock broadcasts from project_list reloads via orgActiveLocks & mergeProjectLocks')
+    }
+
+    if (
+      !orgSyncSrc126.includes('detail.isRemote') ||
+      !orgSyncSrc126.includes("pending.has('projects') ? 180 + Math.floor(Math.random() * 500) : 140")
+    ) {
+      failures126.push('orgSync.ts missing remote sync jitter to avoid multi-client project_list stampedes')
+    }
+
+    if (
+      !wsSrc126.includes('lastLocalProjectSaveAtRef') ||
+      !wsSrc126.includes('mergeProjectLocks(prev, locks)')
+    ) {
+      failures126.push('Workspace.tsx missing local save reload dedup or lightweight lock merge')
+    }
+
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc126], ['patch_fast_locks_and_sync.sql', patchSrc126]] as const) {
+      if (
+        !sqlTxt.includes('create or replace function public.org_active_locks(') ||
+        !sqlTxt.includes("alter function public.org_active_locks(uuid, uuid) set statement_timeout = '5s';")
+      ) {
+        failures126.push(`${label} missing org_active_locks RPC or statement_timeout`)
+      }
+    }
+
+    if (failures126.length === 0) {
+      logResult(126, 'Lightweight Lock Sync Prevents Concurrent project_list Stampedes & Statement Timeouts', 'PASSED',
+        'Verified org_active_locks RPC + 5s timeout, mergeProjectLocks in-place state patching, locks-only broadcasts without evicting projectListMemCache, remote sync jitter, and local save reload dedup.')
+    } else {
+      logResult(126, 'Lightweight Lock Sync Prevents Concurrent project_list Stampedes & Statement Timeouts', 'FAILED', failures126.join(' | '))
+    }
+  } catch (e) {
+    logResult(126, 'Lightweight Lock Sync Prevents Concurrent project_list Stampedes & Statement Timeouts', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

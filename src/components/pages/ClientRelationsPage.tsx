@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { Member, Org, Project, Session, api } from '../../lib/api'
+import { Member, mergeProjectLocks, Org, Project, Session, api } from '../../lib/api'
 import {
   SavedClient,
   fetchClientsFromSupabase,
@@ -168,8 +168,14 @@ export function ClientRelationsPage({
     loadData()
   }, [org.id])
 
-  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members'], () => {
-    void loadData(true)
+  useOrgSync(org.id, ['projects', 'locks', 'clients', 'members'], (changed) => {
+    if (changed.includes('projects') || changed.includes('clients') || changed.includes('members')) {
+      void loadData(true)
+    } else if (changed.includes('locks')) {
+      api.orgActiveLocks(session.token, org.id)
+        .then((locks) => setProjects((prev) => mergeProjectLocks(prev, locks)))
+        .catch(() => {})
+    }
   })
 
   // Reset pagination on filter change
