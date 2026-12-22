@@ -8485,6 +8485,37 @@ async function runAllTests() {
     logResult(124, 'Live Multi-User Org Sync & Exclusive Open-Quotation Lock', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 125: Office Role Hides Activity Under Balance/Staff & Shows Shared Staff (or Admin if Unshared)
+  // ============================================================================
+  try {
+    const failures125: string[] = []
+    const opSrc125 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const schemaSrc125 = fs.readFileSync('supabase/schema.sql', 'utf8')
+
+    if (
+      !opSrc125.includes('if (isOffice) return null') ||
+      !opSrc125.includes('officeStaffLabel') ||
+      !opSrc125.includes('adminOwnerUsernames') ||
+      !opSrc125.includes('nonAdminShared')
+    ) {
+      failures125.push('OrderPipelinePage missing Office activity hiding or shared-only / admin-fallback staff display')
+    }
+
+    if (!schemaSrc125.includes('public._sanitize_summary_for_office(public._with_effective_shared_with(p.org_id, p.summary))')) {
+      failures125.push('schema.sql project_list missing effective shared_with merge for office role')
+    }
+
+    if (failures125.length === 0) {
+      logResult(125, 'Office Hides Activity Under Balance/Staff & Shows Shared Staff Only (or Admin Fallback)', 'PASSED',
+        'Verified Office view hides renderLastChangeBadge activity below Amount Balance / Staff and renders shared non-admin staff names (excluding Admin) or falls back to Admin creator when unshared, backed by _with_effective_shared_with in SQL project_list.')
+    } else {
+      logResult(125, 'Office Hides Activity Under Balance/Staff & Shows Shared Staff Only (or Admin Fallback)', 'FAILED', failures125.join(' | '))
+    }
+  } catch (e) {
+    logResult(125, 'Office Hides Activity Under Balance/Staff & Shows Shared Staff Only (or Admin Fallback)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

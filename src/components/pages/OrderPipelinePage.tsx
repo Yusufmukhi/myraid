@@ -271,6 +271,18 @@ export function OrderPipelinePage({
   const resolveQtnNo = (p: Project): string =>
     p.summary?.client_info?.qtn_no || p.name || '—'
 
+  const adminOwnerUsernames = useMemo(() => {
+    const set = new Set<string>()
+    for (const m of members) {
+      if (m?.role === 'owner' || m?.role === 'admin') {
+        if (m.username) set.add(m.username.toLowerCase().trim())
+        if (m.id) set.add(String(m.id).toLowerCase().trim())
+        if ((m as any).user_id) set.add(String((m as any).user_id).toLowerCase().trim())
+      }
+    }
+    return set
+  }, [members])
+
   const getEnrichedOrder = useCallback(
     (p: Project) => {
       const details = normalizeOrderDetails(p, wb)
@@ -279,7 +291,21 @@ export function OrderPipelinePage({
       const isNoGst = isSpecialDiscountProject(p)
       const heightStr = details.height_display || computeHeightSummary(p, wb)
       const bodyTotal = details.body_total || computeOrderBodyTotal(p)
-      const sharedLabel = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
+      const sharedRes = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members)
+      const sharedLabel = sharedRes.label
+      const nonAdminShared = sharedRes.names.filter(
+        (n) => !adminOwnerUsernames.has(n.toLowerCase().trim()),
+      )
+      const officeStaffLabel =
+        nonAdminShared.length > 0
+          ? nonAdminShared.map((n) => `@${n}`).join(', ')
+          : sharedRes.isAll
+            ? 'All Staff'
+            : p.created_by
+              ? `@${p.created_by}`
+              : details.assigned_to
+                ? `@${details.assigned_to}`
+                : '—'
       return {
         project: p,
         details,
@@ -289,12 +315,13 @@ export function OrderPipelinePage({
         heightStr,
         bodyTotal,
         sharedLabel,
+        officeStaffLabel,
         clientName: resolveClientName(p),
         qtnNo: resolveQtnNo(p),
         progress: getFloorTaskProgress(details),
       }
     },
-    [wb, savedClients, members],
+    [wb, savedClients, members, adminOwnerUsernames],
   )
 
   const scopedProjects = useMemo(() => {
@@ -1433,6 +1460,7 @@ export function OrderPipelinePage({
     editTargetStatus === 'pending_order' || editTargetStatus === 'won' || editTargetStatus === 'approved'
 
   const renderLastChangeBadge = (row: ReturnType<typeof getEnrichedOrder>, align: 'left' | 'right' = 'left') => {
+    if (isOffice) return null
     const actor = row.details.last_updated_by || row.project.updated_by || ''
     const at = row.details.last_updated_at || row.project.updated_at
     const note = row.details.last_change_note || ''
@@ -1894,13 +1922,19 @@ export function OrderPipelinePage({
                       <div className="op-mc-val">{formatOrderColorSummary(details) || '—'}</div>
                     </div>
                     <div>
-                      <div className="op-mc-label">Assigned</div>
+                      <div className="op-mc-label">{isOffice ? 'Staff' : 'Assigned'}</div>
                       <div className="op-mc-val">
-                        <div>{details.assigned_to || '—'}</div>
-                        {sharedLabel && (
-                          <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
+                        {isOffice ? (
+                          <div style={{ fontWeight: 600 }}>{row.officeStaffLabel}</div>
+                        ) : (
+                          <>
+                            <div>{details.assigned_to || '—'}</div>
+                            {sharedLabel && (
+                              <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
+                            )}
+                            {renderLastChangeBadge(row)}
+                          </>
                         )}
-                        {renderLastChangeBadge(row)}
                       </div>
                     </div>
                     <div>
@@ -2432,13 +2466,21 @@ export function OrderPipelinePage({
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right' }}>
                         {renderAmountCell(row, !isOffice)}
-                        <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{details.assigned_to || '—'}</div>
-                        {sharedLabel && (
-                          <div style={{ fontSize: 10.5, color: '#2563eb', marginTop: 1 }}>
-                            Shared: {sharedLabel}
+                        {isOffice ? (
+                          <div style={{ fontSize: 11, color: '#334155', fontWeight: 600, marginTop: 3 }}>
+                            {row.officeStaffLabel}
                           </div>
+                        ) : (
+                          <>
+                            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>{details.assigned_to || '—'}</div>
+                            {sharedLabel && (
+                              <div style={{ fontSize: 10.5, color: '#2563eb', marginTop: 1 }}>
+                                Shared: {sharedLabel}
+                              </div>
+                            )}
+                            {renderLastChangeBadge(row, 'right')}
+                          </>
                         )}
-                        {renderLastChangeBadge(row, 'right')}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
@@ -2706,11 +2748,17 @@ export function OrderPipelinePage({
                           <div>
                             <div className="op-mc-label">Staff</div>
                             <div className="op-mc-val">
-                              <div>{details.assigned_to || '—'}</div>
-                              {sharedLabel && (
-                                <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
+                              {isOffice ? (
+                                <div style={{ fontWeight: 600 }}>{row.officeStaffLabel}</div>
+                              ) : (
+                                <>
+                                  <div>{details.assigned_to || '—'}</div>
+                                  {sharedLabel && (
+                                    <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
+                                  )}
+                                  {renderLastChangeBadge(row)}
+                                </>
                               )}
-                              {renderLastChangeBadge(row)}
                             </div>
                           </div>
                           {!isOffice && (
@@ -2866,14 +2914,23 @@ export function OrderPipelinePage({
                         <div><span style={{ color: '#64748b' }}>Transport:</span> {details.transporter_name || '—'}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
-                        <div>{details.assigned_to || '—'}</div>
-                        {sharedLabel && (
-                          <div style={{ fontSize: 10.5, color: '#2563eb', marginTop: 1 }}>
-                            Shared: {sharedLabel}
-                          </div>
+                        {isOffice ? (
+                          <>
+                            <div style={{ fontWeight: 600, color: '#334155' }}>{row.officeStaffLabel}</div>
+                            <div style={{ color: '#64748b', marginTop: 1 }}>{details.dispatched_at ? timeAgo(details.dispatched_at) : '—'}</div>
+                          </>
+                        ) : (
+                          <>
+                            <div>{details.assigned_to || '—'}</div>
+                            {sharedLabel && (
+                              <div style={{ fontSize: 10.5, color: '#2563eb', marginTop: 1 }}>
+                                Shared: {sharedLabel}
+                              </div>
+                            )}
+                            <div style={{ color: '#64748b' }}>{details.dispatched_at ? timeAgo(details.dispatched_at) : '—'}</div>
+                            {renderLastChangeBadge(row)}
+                          </>
                         )}
-                        <div style={{ color: '#64748b' }}>{details.dispatched_at ? timeAgo(details.dispatched_at) : '—'}</div>
-                        {renderLastChangeBadge(row)}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         {renderAmountCell(row, true)}
@@ -2935,13 +2992,19 @@ export function OrderPipelinePage({
                       <div className="op-mc-val">{details.fitter_name || '—'} / {details.transporter_name || '—'}</div>
                     </div>
                     <div>
-                      <div className="op-mc-label">Assigned</div>
+                      <div className="op-mc-label">{isOffice ? 'Staff' : 'Assigned'}</div>
                       <div className="op-mc-val">
-                        <div>{details.assigned_to || '—'}</div>
-                        {sharedLabel && (
-                          <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
+                        {isOffice ? (
+                          <div style={{ fontWeight: 600 }}>{row.officeStaffLabel}</div>
+                        ) : (
+                          <>
+                            <div>{details.assigned_to || '—'}</div>
+                            {sharedLabel && (
+                              <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
+                            )}
+                            {renderLastChangeBadge(row)}
+                          </>
                         )}
-                        {renderLastChangeBadge(row)}
                       </div>
                     </div>
                     <div>
