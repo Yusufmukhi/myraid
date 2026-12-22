@@ -110,7 +110,7 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
   }, [org.id])
 
   useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'activity'], () => {
-    void loadStats(true)
+    void loadStats(false)
   })
 
   const { createdCount, activeCount, sharedCount } = useMemo(() => {

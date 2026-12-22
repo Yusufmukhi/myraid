@@ -247,7 +247,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     try {
       if (projects.length === 0 && !silent) setLoading(true)
       if (forceRefresh && !silent) setRefreshing(true)
-      const data = await api.projectList(session.token, org.id, true, forceRefresh || silent)
+      const data = await api.projectList(session.token, org.id, true, forceRefresh)
       setProjects(Array.isArray(data) ? data : [])
     } catch (e) {
       if (!silent) toast((e as Error).message, 'err')
@@ -275,10 +275,10 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
   useOrgSync(org.id, ['projects', 'locks', 'clients', 'members'], (changed) => {
     if (changed.includes('projects') || changed.includes('locks') || changed.includes('clients')) {
-      void loadProjects(true, true)
+      void loadProjects(false, true)
     }
     if (changed.includes('members')) {
-      api.orgMembers(session.token, org.id, true)
+      api.orgMembers(session.token, org.id)
         .then((list) => { if (Array.isArray(list)) setShareMembers(list) })
         .catch(() => {})
     }

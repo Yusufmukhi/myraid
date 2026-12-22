@@ -362,7 +362,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     const isSilent = Boolean(opts?.silent)
     try {
       if (!isSilent) setLoading(true)
-      const res = await api.projectList(session.token, org.id, true, isSilent)
+      const res = await api.projectList(session.token, org.id, true)
       const list = Array.isArray(res) ? res : []
       setProjects(list)
 
@@ -459,11 +459,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         void fetchClientsFromSupabase(session.token, org.id).catch(() => {})
       }
       if (s.has('templates') || s.has('org')) {
-        void api.templateList(session.token, org.id, true).then(setAvailableTemplates).catch(() => {})
+        void api.templateList(session.token, org.id).then(setAvailableTemplates).catch(() => {})
         onOrgsChanged()
       }
       if (s.has('members')) {
-        void api.orgMembers(session.token, org.id, true).then(setMembers).catch(() => {})
+        void api.orgMembers(session.token, org.id).then(setMembers).catch(() => {})
       }
     },
   )

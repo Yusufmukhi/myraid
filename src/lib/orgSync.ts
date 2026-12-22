@@ -198,13 +198,13 @@ export function startOrgSync(token: string, orgId: string): () => void {
 
   const initTimer = setTimeout(() => {
     void checkRemoteCursor(true)
-  }, 600)
+  }, 2500)
 
   const pollTimer = setInterval(() => {
     if (typeof document === 'undefined' || document.visibilityState === 'visible') {
       void checkRemoteCursor(false)
     }
-  }, 10_000)
+  }, 25_000)
 
   const onFocus = () => {
     void checkRemoteCursor(true)

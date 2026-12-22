@@ -120,12 +120,12 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
         .catch(() => {})
     }
     if (changed.includes('projects') || changed.includes('locks') || changed.includes('clients')) {
-      api.projectList(session.token, org.id, true, true)
+      api.projectList(session.token, org.id, true)
         .then((rows) => { if (Array.isArray(rows)) setProjects(rows) })
         .catch(() => {})
     }
     if (changed.includes('members') && org.role !== 'viewer') {
-      api.orgMembers(session.token, org.id, true)
+      api.orgMembers(session.token, org.id)
         .then((members) => {
           if (Array.isArray(members)) {
             setOrgStaffMembers(

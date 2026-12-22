@@ -79,7 +79,7 @@ export function MembersPage({ session, org, onOrgLeave }: Props) {
   const loadMembers = async (silent = false) => {
     try {
       if (!silent) setLoading(true)
-      const data = await api.orgMembers(session.token, org.id, silent)
+      const data = await api.orgMembers(session.token, org.id)
       setMembers(data)
     } catch (e) {
       if (!silent) toast((e as Error).message, 'err')

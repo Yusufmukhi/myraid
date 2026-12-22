@@ -54,8 +54,8 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       if (!silent) setLoading(true)
       const [data, projs, members] = await Promise.all([
         api.activityList(session.token, org.id, 1000),
-        api.projectList(session.token, org.id, true, silent).catch(() => []),
-        api.orgMembers(session.token, org.id, silent).catch(() => []),
+        api.projectList(session.token, org.id, true).catch(() => []),
+        api.orgMembers(session.token, org.id).catch(() => []),
       ])
       setLogs(Array.isArray(data) ? data : [])
       setOrgMembers(Array.isArray(members) ? members : [])

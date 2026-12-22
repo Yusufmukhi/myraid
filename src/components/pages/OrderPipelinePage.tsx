@@ -203,12 +203,12 @@ export function OrderPipelinePage({
     }
     if (!silent) setLoading(true)
     try {
-      if (forceRefresh || silent) {
+      if (forceRefresh && !silent) {
         invalidateProjectListCache(org.id)
       }
       const [projList, memberList, vendorList] = await Promise.all([
         api.projectList(session.token, org.id, true),
-        isFloorOperator ? Promise.resolve([] as Member[]) : api.orgMembers(session.token, org.id, silent).catch(() => [] as Member[]),
+        isFloorOperator ? Promise.resolve([] as Member[]) : api.orgMembers(session.token, org.id).catch(() => [] as Member[]),
         isFloorOperator ? Promise.resolve([] as OrderVendor[]) : api.orderVendorList(session.token, org.id).catch(() => [] as OrderVendor[]),
       ])
       setProjects(Array.isArray(projList) ? projList : [])
@@ -226,7 +226,7 @@ export function OrderPipelinePage({
   }, [loadAll])
 
   useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'vendors'], () => {
-    void loadAll(true, true)
+    void loadAll(false, true)
   })
 
   const fitters = useMemo(() => vendors.filter((v) => v.kind === 'fitter'), [vendors])

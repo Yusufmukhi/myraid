@@ -150,8 +150,8 @@ export function ClientRelationsPage({
     try {
       if (!silent) setLoading(true)
       const [projList, memberList] = await Promise.all([
-        api.projectList(session.token, org.id, true, silent),
-        api.orgMembers(session.token, org.id, silent).catch(() => []),
+        api.projectList(session.token, org.id, true),
+        api.orgMembers(session.token, org.id).catch(() => []),
         fetchClientsFromSupabase(session.token, org.id).catch(() => []),
       ])
       setProjects(Array.isArray(projList) ? projList : [])

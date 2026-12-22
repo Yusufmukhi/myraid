@@ -223,7 +223,7 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
   const loadTemplates = async (silent = false) => {
     try {
       if (!silent) setLoading(true)
-      const list = await api.templateList(session.token, org.id, silent)
+      const list = await api.templateList(session.token, org.id)
       setTemplates(Array.isArray(list) ? list : [])
     } catch (e) {
       if (!silent) toast((e as Error).message, 'err')

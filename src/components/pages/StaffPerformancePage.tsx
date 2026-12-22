@@ -78,8 +78,8 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
     try {
       if (!silent) setLoading(true)
       const [projList, memberList, actList] = await Promise.all([
-        api.projectList(session.token, org.id, true, silent),
-        api.orgMembers(session.token, org.id, silent),
+        api.projectList(session.token, org.id, true),
+        api.orgMembers(session.token, org.id),
         api.activityList(session.token, org.id, 200).catch(() => []),
       ])
       setProjects(projList || [])

@@ -60,7 +60,7 @@ export function CalendarPage({ session, org, projects, onOpenProject, onRefreshP
     if (!isAdminOrOwner) return
     Promise.all([
       api.activityList(session.token, org.id, 600).catch(() => []),
-      api.orgMembers(session.token, org.id, true).catch(() => []),
+      api.orgMembers(session.token, org.id).catch(() => []),
     ]).then(([list, members]) => {
       setActivityLogs(Array.isArray(list) ? list : [])
       setOrgMembers(Array.isArray(members) ? members : [])
