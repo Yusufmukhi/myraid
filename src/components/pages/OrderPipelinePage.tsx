@@ -347,7 +347,7 @@ export function OrderPipelinePage({
         if (!q) return true
         const od = p.summary?.order_details || {}
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+        return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.order_no || ''} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
@@ -555,6 +555,7 @@ export function OrderPipelinePage({
     const diffs: string[] = [
       `[Order Stage] Status: ${formatPipelineStageLabel(pendingPopupProject.status)} → Pending Order`,
     ]
+    pushOrderFieldDiff(diffs, 'Order Details', 'Order No', prevOd.order_no, details.order_no)
     pushOrderFieldDiff(diffs, 'Order Details', 'Order Date', prevOd.order_date, details.order_date)
     pushOrderFieldDiff(diffs, 'Order Details', 'PI No', prevOd.pi_no, details.pi_no)
     pushOrderFieldDiff(diffs, 'Order Details', 'PO No', prevOd.po_no, details.po_no)
@@ -1041,6 +1042,7 @@ export function OrderPipelinePage({
           }
         : {
             ...editDraft,
+            order_no: (editDraft.order_no || '').trim(),
             body_color: cleanBodyColor,
             trolley_color: cleanTrolleyColor,
             drive_color: cleanDriveColor,
@@ -1824,6 +1826,11 @@ export function OrderPipelinePage({
                           </button>
                         )}
                         <div style={{ fontSize: 11, color: '#64748b', marginTop: 1 }}>{details.order_date || '—'}</div>
+                        {details.order_no && (
+                          <div className="font-mono" style={{ fontSize: 11, fontWeight: 700, color: '#1d4ed8', marginTop: 2 }}>
+                            {details.order_no}
+                          </div>
+                        )}
                       </td>
                       {!isOffice && (
                         <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
@@ -1946,6 +1953,11 @@ export function OrderPipelinePage({
                         </button>
                       )}
                       <div className="tiny muted">{details.order_date || '—'}</div>
+                      {details.order_no && (
+                        <div className="tiny font-mono" style={{ color: '#1d4ed8', fontWeight: 700, marginTop: 1 }}>
+                          {details.order_no}
+                        </div>
+                      )}
                     </div>
                     {renderAmountCell(row, !isOffice)}
                   </div>

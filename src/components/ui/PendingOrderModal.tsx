@@ -118,6 +118,7 @@ export function PendingOrderModal({
     inputs: project.inputs,
     summary: project.summary,
   })
+  const isAdminOrOwner = org?.role === 'owner' || org?.role === 'admin'
   const isNoGst = isSpecialDiscountProject(project)
   const qtnNo = project.summary?.client_info?.qtn_no || project.name || '—'
   const clientName = project.summary?.client_info?.buyer_name || project.summary?.client_name || '—'
@@ -145,6 +146,7 @@ export function PendingOrderModal({
       const cleanBodyColor = (draft.body_color || '').trim()
       const cleanTrolleyColor = (draft.trolley_color || '').trim()
       const cleanDriveColor = (draft.drive_color || '').trim()
+      const cleanOrderNo = isAdminOrOwner ? (draft.order_no || '').trim() : (draft.order_no || '')
       await Promise.all([
         cleanBodyColor ? handleSaveColor(cleanBodyColor, false) : Promise.resolve(),
         cleanTrolleyColor ? handleSaveColor(cleanTrolleyColor, false) : Promise.resolve(),
@@ -152,6 +154,7 @@ export function PendingOrderModal({
       ])
       let updatedDraft: OrderDetails = {
         ...draft,
+        ...(isAdminOrOwner ? { order_no: cleanOrderNo } : {}),
         body_color: cleanBodyColor,
         trolley_color: cleanTrolleyColor,
         drive_color: cleanDriveColor,
@@ -248,6 +251,20 @@ export function PendingOrderModal({
 
             {/* Editable Fields */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              {isAdminOrOwner && (
+                <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
+                  Order No (Optional)
+                  <input
+                    type="text"
+                    className="input sm font-mono"
+                    placeholder="Leave blank to auto-assign on Start Mfg, or enter Order No (e.g. ORD-0105)"
+                    value={draft.order_no || ''}
+                    onChange={(e) => setDraft((d) => ({ ...d, order_no: e.target.value }))}
+                    style={{ width: '100%', marginTop: 3 }}
+                  />
+                </label>
+              )}
+
               <label className="tiny font-bold">
                 Date
                 <input

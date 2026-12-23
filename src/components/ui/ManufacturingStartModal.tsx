@@ -150,6 +150,7 @@ export function ManufacturingStartModal({
       const cleanBodyColor = (draft.body_color || '').trim()
       const cleanTrolleyColor = (draft.trolley_color || '').trim()
       const cleanDriveColor = (draft.drive_color || '').trim()
+      const cleanOrderNo = (draft.order_no || '').trim()
       await Promise.all([
         cleanBodyColor ? handleSaveColor(cleanBodyColor, false) : Promise.resolve(),
         cleanTrolleyColor ? handleSaveColor(cleanTrolleyColor, false) : Promise.resolve(),
@@ -157,6 +158,7 @@ export function ManufacturingStartModal({
       ])
       let finalDetails: OrderDetails = {
         ...draft,
+        order_no: cleanOrderNo,
         body_color: cleanBodyColor,
         trolley_color: cleanTrolleyColor,
         drive_color: cleanDriveColor,
@@ -190,7 +192,7 @@ export function ManufacturingStartModal({
           <div>
             <h3 style={{ margin: 0, fontSize: 16 }}>Start Manufacturing</h3>
             <span className="tiny muted">
-              Auto-assigns next Order No and moves order to floor production checklist
+              Enter a custom Order No or leave blank to auto-assign next ORD, then start production
             </span>
           </div>
           <button type="button" className="btn ghost sm" disabled={busy} onClick={onCancel} aria-label="Close modal">
@@ -216,7 +218,7 @@ export function ManufacturingStartModal({
               <div>
                 <div className="tiny muted">Order No</div>
                 <strong className="font-mono" style={{ color: '#0f172a' }}>
-                  {draft.order_no || 'Auto (Next ORD)'}
+                  {draft.order_no?.trim() || 'Auto (Next ORD)'}
                 </strong>
               </div>
               <div>
@@ -256,6 +258,18 @@ export function ManufacturingStartModal({
 
             {/* Editable Fields Grid */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
+                Order No (Optional — Leave blank for auto ORD)
+                <input
+                  type="text"
+                  className="input sm font-mono"
+                  placeholder="Auto (Next ORD) or enter custom Order No (e.g. ORD-0105)"
+                  value={draft.order_no || ''}
+                  onChange={(e) => setDraft((d) => ({ ...d, order_no: e.target.value }))}
+                  style={{ width: '100%', marginTop: 3 }}
+                />
+              </label>
+
               <label className="tiny font-bold">
                 PI No (Optional)
                 <input

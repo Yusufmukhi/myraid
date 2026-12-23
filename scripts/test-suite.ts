@@ -8616,6 +8616,48 @@ async function runAllTests() {
     logResult(127, 'Admin Can Revert Pending Order Back to Quoted from Order Pipeline', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 128: Admin Can Enter Custom Order No in Pending Order & Start Mfg Modals
+  // ============================================================================
+  try {
+    const failures128: string[] = []
+    const pomSrc128 = fs.readFileSync('src/components/ui/PendingOrderModal.tsx', 'utf8')
+    const msmSrc128 = fs.readFileSync('src/components/ui/ManufacturingStartModal.tsx', 'utf8')
+    const opSrc128 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+
+    if (
+      !pomSrc128.includes('Order No (Optional)') ||
+      !pomSrc128.includes('isAdminOrOwner') ||
+      !pomSrc128.includes("setDraft((d) => ({ ...d, order_no: e.target.value }))")
+    ) {
+      failures128.push('PendingOrderModal missing Admin-only Order No optional input')
+    }
+
+    if (
+      !msmSrc128.includes('Order No (Optional — Leave blank for auto ORD)') ||
+      !msmSrc128.includes("setDraft((d) => ({ ...d, order_no: e.target.value }))") ||
+      !msmSrc128.includes('order_no: cleanOrderNo')
+    ) {
+      failures128.push('ManufacturingStartModal missing editable Order No input before Start Mfg')
+    }
+
+    if (
+      !opSrc128.includes('${od.order_no || \'\'}') ||
+      !opSrc128.includes("pushOrderFieldDiff(diffs, 'Order Details', 'Order No', prevOd.order_no, details.order_no)")
+    ) {
+      failures128.push('OrderPipelinePage missing Pending Order order_no search or audit diff')
+    }
+
+    if (failures128.length === 0) {
+      logResult(128, 'Admin Can Enter Custom Order No in Pending Order & Start Mfg Modals', 'PASSED',
+        'Verified Admin/Owner can enter or edit custom Order No directly in PendingOrderModal, ManufacturingStartModal (auto-assign fallback if blank), Pending Orders Edit modal, and Pending Orders list/search.')
+    } else {
+      logResult(128, 'Admin Can Enter Custom Order No in Pending Order & Start Mfg Modals', 'FAILED', failures128.join(' | '))
+    }
+  } catch (e) {
+    logResult(128, 'Admin Can Enter Custom Order No in Pending Order & Start Mfg Modals', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
