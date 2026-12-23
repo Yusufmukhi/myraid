@@ -91,7 +91,7 @@ export function OrderPipelinePage({
   onOpenProject,
   onProjectsChanged,
 }: Props) {
-  const { toast } = useUI()
+  const { toast, confirm } = useUI()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
   const isOffice = org.role === 'office'
   const isFloorOperator = isFloorOperatorRole(org.role)
@@ -1356,6 +1356,35 @@ export function OrderPipelinePage({
     toast(`${od.order_no || proj.name} restored to Pending Orders`)
   }
 
+  const handleRevertPendingToQuoted = async (proj: Project) => {
+    if (!isAdminOrOwner) return
+    if (proj.active_lock && !proj.active_lock.is_mine) {
+      toast(`"${proj.name}" is currently open by @${proj.active_lock.username}. Wait until they close it first.`, 'err')
+      return
+    }
+    const od = normalizeOrderDetails(proj, wb)
+    const label = proj.name || od.order_no || 'this order'
+    const ok = await confirm({
+      title: `Move "${label}" back to Quoted?`,
+      body: 'This removes the order from Pending Orders in Order Pipeline and sets its status back to Quoted. Any saved PI/PO or payment notes remain intact.',
+      confirmLabel: 'Move to Quoted',
+      danger: true,
+    })
+    if (!ok) return
+    const diffs: string[] = [
+      `[Order Stage] Status: ${formatPipelineStageLabel(proj.status)} → Quoted`,
+    ]
+    await persistOrderProject(
+      proj,
+      'quoted',
+      od,
+      `Moved from Pending Order back to Quoted (${proj.name})`,
+      { _order_transition_only: true },
+      diffs,
+    )
+    toast(`${proj.name} moved back to Quoted`)
+  }
+
   const handleQuickAddVendor = async () => {
     if (!quickVendorModal) return
     const clean = vendorNameInput.trim()
@@ -1841,20 +1870,33 @@ export function OrderPipelinePage({
                         {renderAmountCell(row, !isOffice)}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'inline-flex', gap: 5 }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                           <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
                             Edit
                           </button>
                           {isAdminOrOwner && (
-                            <button
-                              type="button"
-                              className="btn primary sm"
-                              style={{ padding: '4px 9px', fontSize: 11.5 }}
-                              disabled={savingId === p.id}
-                              onClick={() => setMfgStartPopupProject(p)}
-                            >
-                              Start Mfg →
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                style={{ padding: '4px 8px', fontSize: 11.5, color: '#b45309', borderColor: '#fde68a' }}
+                                disabled={savingId === p.id}
+                                title={savingId === p.id ? 'Saving changes…' : 'Move this order back to Quoted status'}
+                                onClick={() => handleRevertPendingToQuoted(p)}
+                              >
+                                ← Quoted
+                              </button>
+                              <span className="action-sep" aria-hidden />
+                              <button
+                                type="button"
+                                className="btn primary sm"
+                                style={{ padding: '4px 9px', fontSize: 11.5 }}
+                                disabled={savingId === p.id}
+                                onClick={() => setMfgStartPopupProject(p)}
+                              >
+                                Start Mfg →
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -1956,14 +1998,26 @@ export function OrderPipelinePage({
                       Edit
                     </button>
                     {isAdminOrOwner && (
-                      <button
-                        type="button"
-                        className="btn primary sm"
-                        disabled={savingId === p.id}
-                        onClick={() => setMfgStartPopupProject(p)}
-                      >
-                        Start Mfg →
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          style={{ color: '#b45309', borderColor: '#fde68a' }}
+                          disabled={savingId === p.id}
+                          title={savingId === p.id ? 'Saving changes…' : 'Move this order back to Quoted status'}
+                          onClick={() => handleRevertPendingToQuoted(p)}
+                        >
+                          ← Quoted
+                        </button>
+                        <button
+                          type="button"
+                          className="btn primary sm"
+                          disabled={savingId === p.id}
+                          onClick={() => setMfgStartPopupProject(p)}
+                        >
+                          Start Mfg →
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>

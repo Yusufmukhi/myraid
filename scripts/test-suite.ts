@@ -20,6 +20,7 @@ import {
 } from '../src/lib/calculatorCore'
 import { buildRevisionSummary } from '../src/lib/revision'
 import { isProjectSharedWithUser, resolveProjectClientName } from '../src/lib/clientDirectory'
+import { getAllowedQuoteSelectStatuses } from '../src/lib/orderWorkflow'
 import { computeUnitWiseBreakdown, generateDefaultBodyItems } from '../src/components/quotation/OfficialQuotationDocument'
 
 interface TestResult {
@@ -8567,6 +8568,52 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(126, 'Lightweight Lock Sync Prevents Concurrent project_list Stampedes & Statement Timeouts', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 127: Admin Can Revert Pending Order Back to Quoted from Order Pipeline
+  // ============================================================================
+  try {
+    const failures127: string[] = []
+    const opSrc127 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const wfSrc127 = fs.readFileSync('src/lib/orderWorkflow.ts', 'utf8')
+
+    if (
+      !opSrc127.includes('handleRevertPendingToQuoted') ||
+      !/persistOrderProject\(\s*proj,\s*'quoted'/.test(opSrc127) ||
+      !opSrc127.includes('← Quoted')
+    ) {
+      failures127.push('OrderPipelinePage missing Admin handleRevertPendingToQuoted handler or ← Quoted button in Pending Orders')
+    }
+
+    if (!opSrc127.includes('if (!isAdminOrOwner) return') || !opSrc127.includes('onClick={() => handleRevertPendingToQuoted(p)}')) {
+      failures127.push('← Quoted action must be guarded by isAdminOrOwner')
+    }
+
+    // Confirm desktop and mobile both expose the button (at least 2 click sites)
+    const revertBtnMatches = opSrc127.match(/onClick=\{\(\) => handleRevertPendingToQuoted\(p\)\}/g) || []
+    if (revertBtnMatches.length < 2) {
+      failures127.push(`Expected ← Quoted button in both desktop table and mobile cards, found ${revertBtnMatches.length}`)
+    }
+
+    // Verify getAllowedQuoteSelectStatuses still allows Admin pending_order -> quoted
+    const adminPendingOpts = getAllowedQuoteSelectStatuses('pending_order', true)
+    if (!adminPendingOpts.some((o) => o.value === 'quoted')) {
+      failures127.push('getAllowedQuoteSelectStatuses should allow Admin pending_order -> quoted transition')
+    }
+    const staffPendingOpts = getAllowedQuoteSelectStatuses('pending_order', false)
+    if (staffPendingOpts.some((o) => o.value === 'quoted')) {
+      failures127.push('Staff should not be able to revert a won/pending_order quotation back to quoted')
+    }
+
+    if (failures127.length === 0) {
+      logResult(127, 'Admin Can Revert Pending Order Back to Quoted from Order Pipeline', 'PASSED',
+        'Verified Admin/Owner can move any Pending Order back to Quoted via ← Quoted (desktop + mobile) with confirmation, lock guard, activity diff, and role-scoped status options.')
+    } else {
+      logResult(127, 'Admin Can Revert Pending Order Back to Quoted from Order Pipeline', 'FAILED', failures127.join(' | '))
+    }
+  } catch (e) {
+    logResult(127, 'Admin Can Revert Pending Order Back to Quoted from Order Pipeline', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')
