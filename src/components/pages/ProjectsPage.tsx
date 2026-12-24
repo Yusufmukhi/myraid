@@ -69,8 +69,8 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     const timer = setTimeout(() => setDebouncedSearch(search), 120)
     return () => clearTimeout(timer)
   }, [search])
-  type SearchField = 'all' | 'qtn' | 'client' | 'address' | 'contact' | 'amount' | 'description' | 'specs'
-  const [searchType, setSearchType] = useState<SearchField>('all')
+  type SearchField = 'qtn' | 'client' | 'referral' | 'address' | 'contact' | 'amount' | 'description' | 'specs' | 'all'
+  const [searchType, setSearchType] = useState<SearchField>('qtn')
   const savedClients = useMemo(() => {
     try {
       return getSavedClients(org.id)
@@ -485,6 +485,8 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
           const matchesSpecs = specsStrings.some((s) => s.includes(q))
 
+          const referralSource = String(dirClient?.referral_source || (clientInfo as any)?.referral_source || p.summary?.referral_source || '').toLowerCase()
+
           // ── Field-Specific Searches ──
           if (searchType === 'qtn') {
             if (p.name.toLowerCase().includes(q)) return true
@@ -492,6 +494,10 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
             if (p.id && p.id.toLowerCase().includes(q)) return true
             if (p.summary?.qtn_code && p.summary.qtn_code.toLowerCase().includes(q)) return true
             return false
+          }
+
+          if (searchType === 'referral') {
+            return Boolean(referralSource && referralSource.includes(q))
           }
 
           if (searchType === 'client') {
@@ -536,6 +542,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
           if (p.name.toLowerCase().includes(q)) return true
           if (qtnNo.includes(q)) return true
           if (clientName.includes(q)) return true
+          if (referralSource && referralSource.includes(q)) return true
           if (matchesAddress) return true
           if (matchesContact) return true
           if (matchesAmount) return true
@@ -1055,7 +1062,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   }
 
   const activeFilterCount =
-    (searchType !== 'all' ? 1 : 0) +
+    (searchType !== 'qtn' ? 1 : 0) +
     (scopeFilter !== 'all' ? 1 : 0) +
     (statusFilter !== 'all' ? 1 : 0) +
     (showArchived ? 1 : 0) +
@@ -1397,7 +1404,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
       {/* Slim Minimal Toolbar: Search + FY + Filters Toggle Button + Select Toggle Button */}
       <div className="card minimal-toolbar-card">
         <div className="minimal-toolbar-row" style={{ alignItems: 'flex-end' }}>
-          <label className="field-stack" style={{ flex: '1 1 260px', margin: 0 }}>
+          <label className="field-stack" style={{ flex: '1 1 240px', margin: 0 }}>
             <span className="field-stack-label">Search Quotations</span>
             <div className="search-wrap minimal-search-wrap" style={{ width: '100%' }}>
               <span className="search-icon">{Icon.search}</span>
@@ -1406,10 +1413,22 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                 className="search-input"
                 placeholder={
                   searchType === 'qtn'
-                    ? `Search QTN # (e.g. MSSLP/${currentFy}/...) or project name…`
+                    ? `Search by QTN # (e.g. 123 or MSSLP/${currentFy}/...)…`
                     : searchType === 'client'
-                    ? 'Search client, company, contact person…'
-                    : 'Search quotation #, client, amount, specs…'
+                    ? 'Search by client, company, contact person…'
+                    : searchType === 'referral'
+                    ? 'Search by reference (IndiaMART, Architect, Google...)…'
+                    : searchType === 'address'
+                    ? 'Search by city, address, or pincode…'
+                    : searchType === 'contact'
+                    ? 'Search by phone, email, or GSTIN…'
+                    : searchType === 'amount'
+                    ? 'Search by quotation amount (₹)…'
+                    : searchType === 'description'
+                    ? 'Search by description or notes…'
+                    : searchType === 'specs'
+                    ? 'Search by height, bay, bodies, or models…'
+                    : 'Search across all quotation fields…'
                 }
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -1420,6 +1439,27 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                 </button>
               )}
             </div>
+          </label>
+
+          <label className="field-stack" style={{ margin: 0, minWidth: 145 }}>
+            <span className="field-stack-label">Search By</span>
+            <select
+              aria-label="Search By"
+              value={searchType}
+              onChange={(e) => setSearchType(e.target.value as any)}
+              className="select-input compact"
+              style={{ height: 34, fontSize: 12 }}
+            >
+              <option value="qtn">QTN No (Default)</option>
+              <option value="client">Client Name</option>
+              <option value="referral">Reference</option>
+              <option value="address">Address / City</option>
+              <option value="contact">Phone / Email / GST</option>
+              <option value="amount">Amount (₹)</option>
+              <option value="description">Description / Notes</option>
+              <option value="specs">Specs / Bay / Models</option>
+              <option value="all">All Fields</option>
+            </select>
           </label>
 
           {/* Compact FY Multi-Select Dropdown */}
@@ -1590,24 +1630,6 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
         {filtersOpen && (
           <div className="minimal-filters-box">
             <div className="minimal-filter-group">
-              <span className="minimal-filter-label">Search Field</span>
-              <select
-                value={searchType}
-                onChange={(e) => setSearchType(e.target.value as any)}
-                className="select-input compact"
-              >
-                <option value="all">All Fields</option>
-                <option value="qtn">Quotation # / Name</option>
-                <option value="client">Client Name</option>
-                <option value="address">Address / City</option>
-                <option value="contact">Phone / Email / GST</option>
-                <option value="amount">Amount (₹)</option>
-                <option value="description">Description / Notes</option>
-                <option value="specs">Specs / Bay / Models</option>
-              </select>
-            </div>
-
-            <div className="minimal-filter-group">
               <span className="minimal-filter-label">Scope</span>
               <div className="status-tabs scope-filter-tabs">
                 <button
@@ -1719,7 +1741,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                   type="button"
                   className="link-inline tiny"
                   onClick={() => {
-                    setSearchType('all')
+                    setSearchType('qtn')
                     setScopeFilter('all')
                     setStatusFilter('all')
                     setShowArchived(false)

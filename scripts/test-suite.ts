@@ -8997,6 +8997,59 @@ async function runAllTests() {
     logResult(133, 'Cross-Role Change Notifications (Admin, Staff, Office & Production)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 134: Order Pipeline Reference Filter & Projects Default QTN No Search
+  // ============================================================================
+  try {
+    const failures134: string[] = []
+    const { resolveProjectReferralSource } = await import('../src/lib/clientDirectory')
+    const opSrc134 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const ppSrc134 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+
+    // 1. resolveProjectReferralSource resolves from savedClients (by id/name) and fallback summary
+    const refA = resolveProjectReferralSource(
+      { summary: { client_id: 'c1', client_info: { buyer_name: 'Alpha', referral_source: 'Old' } } },
+      [{ id: 'c1', name: 'Alpha', referral_source: 'IndiaMART' } as any],
+    )
+    const refB = resolveProjectReferralSource(
+      { summary: { client_info: { buyer_name: 'Beta', referral_source: 'Architect' } } },
+      [],
+    )
+    if (refA !== 'IndiaMART' || refB !== 'Architect') {
+      failures134.push(`resolveProjectReferralSource mismatch: refA=${refA}, refB=${refB}`)
+    }
+
+    // 2. OrderPipelinePage Reference filter wiring
+    if (
+      !opSrc134.includes('referralFilter') ||
+      !opSrc134.includes('referenceOptions') ||
+      !opSrc134.includes('All References') ||
+      !opSrc134.includes('No Reference')
+    ) {
+      failures134.push('OrderPipelinePage missing Reference filter dropdown, options, or filtering logic')
+    }
+
+    // 3. ProjectsPage defaults to QTN No search and provides Search By specific field selector
+    if (
+      !ppSrc134.includes("useState<SearchField>('qtn')") ||
+      !ppSrc134.includes('aria-label="Search By"') ||
+      !ppSrc134.includes('<option value="qtn">QTN No (Default)</option>') ||
+      !ppSrc134.includes('<option value="referral">Reference</option>') ||
+      !ppSrc134.includes("setSearchType('qtn')")
+    ) {
+      failures134.push('ProjectsPage not defaulting Search By to QTN No or missing specific Search By selector')
+    }
+
+    if (failures134.length === 0) {
+      logResult(134, 'Order Pipeline Reference Filter & Projects Default QTN No Search', 'PASSED',
+        'Verified Order Pipeline Reference filter (resolved from Clients + QTN client_info) and Projects & Estimates default QTN No search with visible Search By selector for specific fields.')
+    } else {
+      logResult(134, 'Order Pipeline Reference Filter & Projects Default QTN No Search', 'FAILED', failures134.join(' | '))
+    }
+  } catch (e) {
+    logResult(134, 'Order Pipeline Reference Filter & Projects Default QTN No Search', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

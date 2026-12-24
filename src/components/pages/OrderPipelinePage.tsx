@@ -40,6 +40,7 @@ import { isFloorOperatorRole } from '../../lib/permissions'
 import {
   getEffectiveProjectSharedWith,
   getSavedClients,
+  resolveProjectReferralSource,
   resolveSharedStaffNames,
 } from '../../lib/clientDirectory'
 import { EmptyGuide, Spinner, useSavePulse, useUI } from '../ui'
@@ -143,6 +144,9 @@ export function OrderPipelinePage({
   const [billTypeFilter, setBillTypeFilter] = useState<'all' | 'gst' | 'no_bill'>(() =>
     getViewState<'all' | 'gst' | 'no_bill'>('order_pipeline:billTypeFilter', 'all'),
   )
+  const [referralFilter, setReferralFilter] = useState<string>(() =>
+    getViewState<string>('order_pipeline:referralFilter', 'all'),
+  )
   const [dateFromFilter, setDateFromFilter] = useState<string>(() =>
     getViewState<string>('order_pipeline:dateFrom', ''),
   )
@@ -171,6 +175,9 @@ export function OrderPipelinePage({
   useEffect(() => {
     setViewState('order_pipeline:billTypeFilter', billTypeFilter)
   }, [billTypeFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:referralFilter', referralFilter)
+  }, [referralFilter])
   useEffect(() => {
     setViewState('order_pipeline:dateFrom', dateFromFilter)
   }, [dateFromFilter])
@@ -429,6 +436,7 @@ export function OrderPipelinePage({
         sharedLabel,
         officeStaffLabel,
         clientName: resolveClientName(p),
+        referralSource: resolveProjectReferralSource(p, savedClients),
         qtnNo: resolveQtnNo(p),
         progress: getFloorTaskProgress(details),
       }
@@ -441,6 +449,19 @@ export function OrderPipelinePage({
     return projects.filter((p) => canStaffSeeOrder(p, savedClients, session.username, session.user_id))
   }, [projects, isStaffMember, savedClients, session.username, session.user_id])
 
+  const referenceOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    const add = (val?: string | null) => {
+      const clean = String(val || '').trim()
+      if (!clean) return
+      const key = clean.toLowerCase()
+      if (!map.has(key)) map.set(key, clean)
+    }
+    for (const c of savedClients) add(c?.referral_source)
+    for (const p of scopedProjects) add(resolveProjectReferralSource(p, savedClients))
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b))
+  }, [savedClients, scopedProjects])
+
   const activeFilterCount = useMemo(() => {
     let n = 0
     if (!isFloorOperator && paymentFilter !== 'all') n++
@@ -448,10 +469,11 @@ export function OrderPipelinePage({
     if (!isFloorOperator && fitterFilter !== 'all') n++
     if (!isFloorOperator && transporterFilter !== 'all') n++
     if (!isFloorOperator && !isOffice && billTypeFilter !== 'all') n++
+    if (!isFloorOperator && !isOffice && referralFilter !== 'all') n++
     if (!isFloorOperator && (dateFromFilter || dateToFilter)) n++
     if (sortMode !== 'default') n++
     return n
-  }, [isFloorOperator, isOffice, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, dateFromFilter, dateToFilter, sortMode])
+  }, [isFloorOperator, isOffice, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, referralFilter, dateFromFilter, dateToFilter, sortMode])
 
   const resetPipelineFilters = () => {
     setPaymentFilter('all')
@@ -459,6 +481,7 @@ export function OrderPipelinePage({
     setFitterFilter('all')
     setTransporterFilter('all')
     setBillTypeFilter('all')
+    setReferralFilter('all')
     setDateFromFilter('')
     setDateToFilter('')
     setSortMode('default')
@@ -492,6 +515,14 @@ export function OrderPipelinePage({
         if (billTypeFilter === 'no_bill' && !row.isNoGst) return false
         if (billTypeFilter === 'gst' && row.isNoGst) return false
       }
+      if (!isOffice && referralFilter !== 'all') {
+        const refLow = String(row.referralSource || '').trim().toLowerCase()
+        if (referralFilter === '__none__') {
+          if (refLow) return false
+        } else if (refLow !== referralFilter.trim().toLowerCase()) {
+          return false
+        }
+      }
       if (dateFromFilter || dateToFilter) {
         const rawDateStr =
           stage === 'completed'
@@ -508,7 +539,7 @@ export function OrderPipelinePage({
       }
       return true
     },
-    [isFloorOperator, isOffice, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, dateFromFilter, dateToFilter],
+    [isFloorOperator, isOffice, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, referralFilter, dateFromFilter, dateToFilter],
   )
 
   const applyPipelineSort = useCallback(
@@ -567,7 +598,7 @@ export function OrderPipelinePage({
         if (!q) return true
         const od = p.summary?.order_details || {}
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.order_no || ''} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+        return `${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.order_no || ''} ${od.pi_no || ''} ${od.po_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
@@ -594,7 +625,7 @@ export function OrderPipelinePage({
         const od = p.summary?.order_details || {}
         const remNote = p.summary?.reminder?.note || ''
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
+        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
           .toLowerCase()
           .includes(q)
       })
@@ -636,7 +667,7 @@ export function OrderPipelinePage({
         if (!q) return true
         const od = p.summary?.order_details || {}
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
@@ -655,7 +686,7 @@ export function OrderPipelinePage({
         if (!q) return true
         const od = p.summary?.order_details || {}
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.completion_note || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.completion_note || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
@@ -2062,19 +2093,37 @@ export function OrderPipelinePage({
               </label>
 
               {!isOffice && (
-                <label className="field-stack" style={{ margin: 0 }}>
-                  <span className="field-stack-label">Category</span>
-                  <select
-                    className="select-input compact"
-                    value={billTypeFilter}
-                    onChange={(e) => setBillTypeFilter(e.target.value as 'all' | 'gst' | 'no_bill')}
-                    style={{ width: '100%', fontSize: 12 }}
-                  >
-                    <option value="all">All Orders</option>
-                    <option value="gst">Standard Orders</option>
-                    <option value="no_bill">Special Discount</option>
-                  </select>
-                </label>
+                <>
+                  <label className="field-stack" style={{ margin: 0 }}>
+                    <span className="field-stack-label">Category</span>
+                    <select
+                      className="select-input compact"
+                      value={billTypeFilter}
+                      onChange={(e) => setBillTypeFilter(e.target.value as 'all' | 'gst' | 'no_bill')}
+                      style={{ width: '100%', fontSize: 12 }}
+                    >
+                      <option value="all">All Orders</option>
+                      <option value="gst">Standard Orders</option>
+                      <option value="no_bill">Special Discount</option>
+                    </select>
+                  </label>
+
+                  <label className="field-stack" style={{ margin: 0 }}>
+                    <span className="field-stack-label">Reference</span>
+                    <select
+                      className="select-input compact"
+                      value={referralFilter}
+                      onChange={(e) => setReferralFilter(e.target.value)}
+                      style={{ width: '100%', fontSize: 12 }}
+                    >
+                      <option value="all">All References</option>
+                      <option value="__none__">No Reference</option>
+                      {referenceOptions.map((r) => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                    </select>
+                  </label>
+                </>
               )}
 
               <label className="field-stack" style={{ margin: 0 }}>

@@ -750,6 +750,20 @@ export function resolveSharedStaffNames(
   }
 }
 
+export function resolveProjectReferralSource(
+  project: { summary?: any } | null | undefined,
+  savedClients?: SavedClient[] | null,
+): string {
+  const clientInfo = project?.summary?.client_info
+  const direct = String(clientInfo?.referral_source || project?.summary?.referral_source || '').trim()
+  const cid = String(project?.summary?.client_id || clientInfo?.client_id || '').trim()
+  const cname = String(clientInfo?.buyer_name || project?.summary?.client_name || '').trim().toLowerCase()
+  const matched = (savedClients || []).find(
+    (c) => (cid && c.id === cid) || (cname && c.name?.trim().toLowerCase() === cname),
+  )
+  return String(matched?.referral_source || direct || '').trim()
+}
+
 /**
  * Removes all locally cached client directory entries (called on logout/session expiry for shared workstations).
  */
