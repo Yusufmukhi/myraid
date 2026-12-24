@@ -9088,6 +9088,84 @@ async function runAllTests() {
     logResult(135, 'Live Reference Sync in Order Pipeline & Create Project Modal Fix', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 136: Updates UI, Delete One/All, Staff Filter & Per-QTN Change Icon
+  // ============================================================================
+  try {
+    const failures136: string[] = []
+    const { filterVisibleNotifications } = await import('../src/lib/notifications')
+    const sql136 = fs.readFileSync('supabase/patch_notifications.sql', 'utf8')
+    const schema136 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const nmSrc136 = fs.readFileSync('src/components/ui/NotificationsModal.tsx', 'utf8')
+    const wsSrc136 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const cpSrc136 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const ppSrc136 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const opSrc136 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+
+    // 1. SQL delete_one / delete_all & cleared_before persistence
+    for (const [label, src] of [['patch_notifications.sql', sql136], ['schema.sql', schema136]] as const) {
+      if (
+        !src.includes('notifications_cleared_before') ||
+        !src.includes('notifications_deleted_ids') ||
+        !src.includes("v_mode = 'delete_all'") ||
+        !src.includes("v_mode = 'delete_one'")
+      ) {
+        failures136.push(`${label} missing notification delete_one / delete_all persistence`)
+      }
+    }
+
+    // 2. Runtime filtering after delete_one & delete_all
+    const tBase = Date.UTC(2026, 11, 24, 9, 0, 0)
+    const sampleNotifs: any[] = [
+      { id: 'n1', created_at: new Date(tBase - 120_000).toISOString() },
+      { id: 'n2', created_at: new Date(tBase - 30_000).toISOString() },
+      { id: 'n3', created_at: new Date(tBase + 30_000).toISOString() },
+    ]
+    const visible = filterVisibleNotifications(sampleNotifs, new Date(tBase).toISOString(), new Set(['n3']))
+    if (visible.length !== 0) {
+      failures136.push('filterVisibleNotifications failed to hide cleared and deleted items')
+    }
+
+    // 3. NotificationsModal UI + Delete / Delete All controls
+    if (
+      !nmSrc136.includes('aria-label="Delete notification"') ||
+      !nmSrc136.includes('aria-label="Delete all notifications"') ||
+      !nmSrc136.includes('Confirm Delete All') ||
+      !nmSrc136.includes('focusProjectId')
+    ) {
+      failures136.push('NotificationsModal missing delete / delete-all controls or focusProjectId scoping')
+    }
+
+    // 4. Staff filter in ProjectsPage & OrderPipelinePage
+    if (
+      !ppSrc136.includes('aria-label="Filter by Staff"') ||
+      !ppSrc136.includes("staffFilter !== 'all'") ||
+      !opSrc136.includes('creatorLower !== targetLower')
+    ) {
+      failures136.push('ProjectsPage or OrderPipelinePage missing complete Staff filter')
+    }
+
+    // 5. Per-QTN change indicator icon in Workspace Topbar & CalculatorPage toolbar
+    if (
+      !wsSrc136.includes('aria-label="Quotation Changes"') ||
+      !wsSrc136.includes('notifFocusProjectId') ||
+      !wsSrc136.includes('onOpenProjectChanges') ||
+      !cpSrc136.includes('onOpenProjectChanges') ||
+      !cpSrc136.includes('projectUnreadChangeCount')
+    ) {
+      failures136.push('Workspace/CalculatorPage missing specific opened-QTN change icon & scoped modal viewer')
+    }
+
+    if (failures136.length === 0) {
+      logResult(136, 'Updates UI, Delete One/All, Staff Filter & Per-QTN Change Icon', 'PASSED',
+        'Verified cleaned Updates UI with Delete & Delete All persistence (SQL + UI), Staff filter in Projects & Order Pipeline, and per-QTN Change indicator icon in Workspace Topbar & Calculator.')
+    } else {
+      logResult(136, 'Updates UI, Delete One/All, Staff Filter & Per-QTN Change Icon', 'FAILED', failures136.join(' | '))
+    }
+  } catch (e) {
+    logResult(136, 'Updates UI, Delete One/All, Staff Filter & Per-QTN Change Icon', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -239,7 +239,9 @@ export interface OrgNotificationItem {
 
 export interface OrgNotificationsResponse {
   seen_at: string | null
+  cleared_before?: string | null
   dismissed_ids: string[]
+  deleted_ids?: string[]
   items: OrgNotificationItem[]
 }
 
@@ -1196,10 +1198,16 @@ export const api = {
   notificationsMarkRead: (
     token: string,
     org: string,
-    mode: 'all' | 'one' = 'all',
+    mode: 'all' | 'one' | 'delete_one' | 'delete_all' = 'all',
     notificationId?: string | null,
   ) =>
-    rpc<{ success: boolean; seen_at: string | null; dismissed_ids: string[] }>('org_notifications_mark_read', {
+    rpc<{
+      success: boolean
+      seen_at: string | null
+      cleared_before?: string | null
+      dismissed_ids: string[]
+      deleted_ids?: string[]
+    }>('org_notifications_mark_read', {
       p_token: token,
       p_org: org,
       p_mode: mode,

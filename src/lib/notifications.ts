@@ -10,23 +10,27 @@ function localKey(orgId: string, userId: string): string {
 
 export interface LocalNotifState {
   seenAt: string | null
+  clearedBefore?: string | null
   dismissedIds: string[]
+  deletedIds?: string[]
 }
 
 export function getLocalNotifState(orgId: string, userId: string): LocalNotifState {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined' || !orgId || !userId) {
-    return { seenAt: null, dismissedIds: [] }
+    return { seenAt: null, clearedBefore: null, dismissedIds: [], deletedIds: [] }
   }
   try {
     const raw = localStorage.getItem(localKey(orgId, userId))
-    if (!raw) return { seenAt: null, dismissedIds: [] }
+    if (!raw) return { seenAt: null, clearedBefore: null, dismissedIds: [], deletedIds: [] }
     const parsed = JSON.parse(raw)
     return {
       seenAt: typeof parsed?.seenAt === 'string' ? parsed.seenAt : null,
+      clearedBefore: typeof parsed?.clearedBefore === 'string' ? parsed.clearedBefore : null,
       dismissedIds: Array.isArray(parsed?.dismissedIds) ? parsed.dismissedIds.map(String) : [],
+      deletedIds: Array.isArray(parsed?.deletedIds) ? parsed.deletedIds.map(String) : [],
     }
   } catch {
-    return { seenAt: null, dismissedIds: [] }
+    return { seenAt: null, clearedBefore: null, dismissedIds: [], deletedIds: [] }
   }
 }
 
@@ -37,28 +41,60 @@ export function saveLocalNotifState(orgId: string, userId: string, state: LocalN
       localKey(orgId, userId),
       JSON.stringify({
         seenAt: state.seenAt,
-        dismissedIds: state.dismissedIds.slice(-150),
+        clearedBefore: state.clearedBefore ?? null,
+        dismissedIds: (state.dismissedIds || []).slice(-150),
+        deletedIds: (state.deletedIds || []).slice(-250),
       }),
     )
   } catch {}
+}
+
+function pickNewerIso(a?: string | null, b?: string | null): string | null {
+  const aMs = a ? new Date(a).getTime() : 0
+  const bMs = b ? new Date(b).getTime() : 0
+  if (aMs <= 0 && bMs <= 0) return null
+  return aMs >= bMs ? (a || null) : (b || null)
 }
 
 export function mergeNotifState(
   serverSeenAt: string | null | undefined,
   serverDismissed: string[] | null | undefined,
   localState: LocalNotifState,
-): { seenAt: string | null; dismissedIds: Set<string> } {
-  const sMs = serverSeenAt ? new Date(serverSeenAt).getTime() : 0
-  const lMs = localState.seenAt ? new Date(localState.seenAt).getTime() : 0
-  let seenAt: string | null = null
-  if (sMs > 0 || lMs > 0) {
-    seenAt = sMs >= lMs ? (serverSeenAt || null) : localState.seenAt
-  }
+  serverClearedBefore?: string | null,
+  serverDeleted?: string[] | null,
+): {
+  seenAt: string | null
+  clearedBefore: string | null
+  dismissedIds: Set<string>
+  deletedIds: Set<string>
+} {
+  const seenAt = pickNewerIso(serverSeenAt, localState.seenAt)
+  const clearedBefore = pickNewerIso(serverClearedBefore, localState.clearedBefore)
   const dismissedIds = new Set<string>([
     ...(Array.isArray(serverDismissed) ? serverDismissed : []),
-    ...localState.dismissedIds,
+    ...(localState.dismissedIds || []),
   ])
-  return { seenAt, dismissedIds }
+  const deletedIds = new Set<string>([
+    ...(Array.isArray(serverDeleted) ? serverDeleted : []),
+    ...(localState.deletedIds || []),
+  ])
+  return { seenAt, clearedBefore, dismissedIds, deletedIds }
+}
+
+export function filterVisibleNotifications(
+  items: OrgNotificationItem[],
+  clearedBefore: string | null,
+  deletedIds: Set<string>,
+): OrgNotificationItem[] {
+  const clearMs = clearedBefore ? new Date(clearedBefore).getTime() : 0
+  return (items || []).filter((it) => {
+    if (!it?.id || deletedIds.has(it.id)) return false
+    if (clearMs > 0) {
+      const createdMs = new Date(it.created_at).getTime()
+      if (!Number.isNaN(createdMs) && createdMs <= clearMs) return false
+    }
+    return true
+  })
 }
 
 export function isNotificationUnread(
@@ -158,7 +194,6 @@ export function getNotificationChanges(item: OrgNotificationItem): string[] {
 
   const note = String(det.note || '').trim()
   if (note && note !== getNotificationHeadline(item)) {
-    // Split semicolon-joined audit notes only if no structured changes exist
     if (out.length === 0 && note.includes('; ')) {
       for (const part of note.split('; ')) pushUnique(part)
     } else if (!out.some((x) => note.toLowerCase().includes(x.toLowerCase()))) {

@@ -79,11 +79,24 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     }
   }, [org.id])
   const [statusFilter, setStatusFilter] = useState<string>(() => getViewState<string>('projects:statusFilter', 'all'))
+  const [staffFilter, setStaffFilter] = useState<string>(() => getViewState<string>('projects:staffFilter', 'all'))
+  const [orgMembersList, setOrgMembersList] = useState<Member[]>([])
   const [scopeFilter, setScopeFilter] = useState<'all' | 'mine' | 'shared' | 'reminders'>(initialScope || 'all')
   const [showArchived, setShowArchived] = useState<boolean>(() => getViewState<boolean>('projects:showArchived', false))
   const [filtersOpen, setFiltersOpen] = useState(false)
   useEffect(() => { setViewState('projects:statusFilter', statusFilter) }, [statusFilter])
+  useEffect(() => { setViewState('projects:staffFilter', staffFilter) }, [staffFilter])
   useEffect(() => { setViewState('projects:showArchived', showArchived) }, [showArchived])
+  useEffect(() => {
+    if (!session?.token || !org?.id) return
+    if (org.role === 'owner' || org.role === 'admin') {
+      api.orgMembers(session.token, org.id)
+        .then((list) => {
+          if (Array.isArray(list)) setOrgMembersList(list)
+        })
+        .catch(() => {})
+    }
+  }, [session?.token, org?.id, org?.role])
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [selectionMode, setSelectionMode] = useState(false)
@@ -334,9 +347,23 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     return projects.filter((p) => p.summary?.reminder && !p.summary.reminder.dismissed).length
   }, [projects])
 
+  const staffOptions = useMemo(() => {
+    const names = new Set<string>()
+    for (const m of orgMembersList) {
+      if (m.username) names.add(m.username)
+    }
+    for (const p of projects || []) {
+      if (p.created_by) names.add(p.created_by)
+      if (p.summary?.order_details?.assigned_to) names.add(String(p.summary.order_details.assigned_to))
+      const sharedRes = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), orgMembersList)
+      for (const sn of sharedRes.names) names.add(sn)
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b))
+  }, [orgMembersList, projects, savedClients])
+
   useEffect(() => {
     setVisibleLimit(DEFAULT_VISIBLE_LIMIT)
-  }, [org.id, debouncedSearch, searchType, statusFilter, scopeFilter, showArchived, selectedFys, dateFrom, dateTo, viewMode, sortBy, sortAsc])
+  }, [org.id, debouncedSearch, searchType, statusFilter, staffFilter, scopeFilter, showArchived, selectedFys, dateFrom, dateTo, viewMode, sortBy, sortAsc])
 
   const filteredProjects = useMemo(() => {
     const q = debouncedSearch.toLowerCase().trim()
@@ -368,6 +395,19 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
         if (scopeFilter === 'mine' && !isMine) return false
         if (scopeFilter === 'shared' && !isSharedWithMe) return false
         if (scopeFilter === 'reminders' && (!p.summary?.reminder || p.summary.reminder.dismissed)) return false
+
+        // Staff filter (Creator, Shared With, or Assigned Order Staff)
+        if (staffFilter !== 'all') {
+          const staffLow = staffFilter.trim().toLowerCase()
+          const matchedMember = orgMembersList.find((m) => m.username?.toLowerCase() === staffLow)
+          const creatorLow = String(p.created_by || '').trim().toLowerCase()
+          const assignedLow = String(p.summary?.order_details?.assigned_to || '').trim().toLowerCase()
+          const effectiveShared = getEffectiveProjectSharedWith(p, savedClients)
+          const isSharedTarget = isQuotationSharedWithUser(effectiveShared, staffFilter, matchedMember?.id)
+          if (creatorLow !== staffLow && assignedLow !== staffLow && !isSharedTarget) {
+            return false
+          }
+        }
 
         if (!showArchived && p.is_archived && statusFilter !== 'lost' && statusFilter !== 'loss') return false
         const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
@@ -609,7 +649,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
         }
         return sortAsc ? cmp : -cmp
       })
-  }, [projects, isAdminOrOwner, session.username, session.user_id, scopeFilter, selectedFys, dateFrom, dateTo, debouncedSearch, searchType, statusFilter, showArchived, sortBy, sortAsc, savedClientMaps, amountsById, viewMode])
+  }, [projects, isAdminOrOwner, session.username, session.user_id, scopeFilter, staffFilter, orgMembersList, savedClients, selectedFys, dateFrom, dateTo, debouncedSearch, searchType, statusFilter, showArchived, sortBy, sortAsc, savedClientMaps, amountsById, viewMode])
 
   // Group filtered projects into Project Folders
   const projectFolders = useMemo(() => {
@@ -1063,6 +1103,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
   const activeFilterCount =
     (searchType !== 'qtn' ? 1 : 0) +
+    (staffFilter !== 'all' ? 1 : 0) +
     (scopeFilter !== 'all' ? 1 : 0) +
     (statusFilter !== 'all' ? 1 : 0) +
     (showArchived ? 1 : 0) +
@@ -1462,6 +1503,24 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
             </select>
           </label>
 
+          {staffOptions.length > 0 && (
+            <label className="field-stack" style={{ margin: 0, minWidth: 135 }}>
+              <span className="field-stack-label">Staff</span>
+              <select
+                aria-label="Filter by Staff"
+                value={staffFilter}
+                onChange={(e) => setStaffFilter(e.target.value)}
+                className="select-input compact"
+                style={{ height: 34, fontSize: 12 }}
+              >
+                <option value="all">All Staff</option>
+                {staffOptions.map((u) => (
+                  <option key={u} value={u}>{u}</option>
+                ))}
+              </select>
+            </label>
+          )}
+
           {/* Compact FY Multi-Select Dropdown */}
           <div ref={fyDropdownRef} style={{ position: 'relative' }}>
             <button
@@ -1742,6 +1801,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                   className="link-inline tiny"
                   onClick={() => {
                     setSearchType('qtn')
+                    setStaffFilter('all')
                     setScopeFilter('all')
                     setStatusFilter('all')
                     setShowArchived(false)

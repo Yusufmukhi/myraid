@@ -58,6 +58,7 @@ import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useSavePulse, useUI } from './ui'
 import { NotificationsModal } from './ui/NotificationsModal'
 import {
+  filterVisibleNotifications,
   getLocalNotifState,
   isNotificationUnread,
   mergeNotifState,
@@ -203,7 +204,10 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const [projects, setProjects] = useState<Project[]>([])
   const [notifications, setNotifications] = useState<OrgNotificationItem[]>([])
   const [notifSeenAt, setNotifSeenAt] = useState<string | null>(null)
+  const [notifClearedBefore, setNotifClearedBefore] = useState<string | null>(null)
   const [notifDismissedIds, setNotifDismissedIds] = useState<Set<string>>(() => new Set())
+  const [notifDeletedIds, setNotifDeletedIds] = useState<Set<string>>(() => new Set())
+  const [notifFocusProjectId, setNotifFocusProjectId] = useState<string | null>(null)
   const [notifLoading, setNotifLoading] = useState(false)
   const [showNotificationsModal, setShowNotificationsModal] = useState(false)
   const [dueReminders, setDueReminders] = useState<Project[]>([])
@@ -236,10 +240,19 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     try {
       const res = await api.notificationsList(session.token, org.id, 50)
       const localState = getLocalNotifState(org.id, session.user_id || session.username)
-      const merged = mergeNotifState(res?.seen_at, res?.dismissed_ids, localState)
+      const merged = mergeNotifState(
+        res?.seen_at,
+        res?.dismissed_ids,
+        localState,
+        res?.cleared_before,
+        res?.deleted_ids,
+      )
       setNotifSeenAt(merged.seenAt)
+      setNotifClearedBefore(merged.clearedBefore)
       setNotifDismissedIds(merged.dismissedIds)
-      setNotifications(Array.isArray(res?.items) ? res.items : [])
+      setNotifDeletedIds(merged.deletedIds)
+      const rawItems = Array.isArray(res?.items) ? res.items : []
+      setNotifications(filterVisibleNotifications(rawItems, merged.clearedBefore, merged.deletedIds))
     } catch {
       /* ignore transient notification fetch failure */
     } finally {
@@ -252,14 +265,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     const emptySet = new Set<string>()
     setNotifSeenAt(nowIso)
     setNotifDismissedIds(emptySet)
-    saveLocalNotifState(org.id, session.user_id || session.username, { seenAt: nowIso, dismissedIds: [] })
+    saveLocalNotifState(org.id, session.user_id || session.username, {
+      seenAt: nowIso,
+      clearedBefore: notifClearedBefore,
+      dismissedIds: [],
+      deletedIds: Array.from(notifDeletedIds),
+    })
     try {
       const res = await api.notificationsMarkRead(session.token, org.id, 'all')
       if (res?.seen_at) {
         setNotifSeenAt(res.seen_at)
         saveLocalNotifState(org.id, session.user_id || session.username, {
           seenAt: res.seen_at,
+          clearedBefore: res.cleared_before ?? notifClearedBefore,
           dismissedIds: Array.isArray(res.dismissed_ids) ? res.dismissed_ids : [],
+          deletedIds: Array.isArray(res.deleted_ids) ? res.deleted_ids : Array.from(notifDeletedIds),
         })
       }
     } catch {}
@@ -272,10 +292,58 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     setNotifDismissedIds(nextSet)
     saveLocalNotifState(org.id, session.user_id || session.username, {
       seenAt: notifSeenAt,
+      clearedBefore: notifClearedBefore,
       dismissedIds: Array.from(nextSet),
+      deletedIds: Array.from(notifDeletedIds),
     })
     try {
       await api.notificationsMarkRead(session.token, org.id, 'one', notifId)
+    } catch {}
+  }
+
+  const handleDeleteOneNotification = async (notifId: string) => {
+    if (!notifId) return
+    const nextDel = new Set(notifDeletedIds)
+    nextDel.add(notifId)
+    setNotifDeletedIds(nextDel)
+    setNotifications((prev) => prev.filter((it) => it.id !== notifId))
+    saveLocalNotifState(org.id, session.user_id || session.username, {
+      seenAt: notifSeenAt,
+      clearedBefore: notifClearedBefore,
+      dismissedIds: Array.from(notifDismissedIds),
+      deletedIds: Array.from(nextDel),
+    })
+    try {
+      await api.notificationsMarkRead(session.token, org.id, 'delete_one', notifId)
+    } catch {}
+  }
+
+  const handleDeleteAllNotifications = async () => {
+    const nowIso = new Date().toISOString()
+    setNotifSeenAt(nowIso)
+    setNotifClearedBefore(nowIso)
+    setNotifDismissedIds(new Set())
+    setNotifDeletedIds(new Set())
+    setNotifications([])
+    saveLocalNotifState(org.id, session.user_id || session.username, {
+      seenAt: nowIso,
+      clearedBefore: nowIso,
+      dismissedIds: [],
+      deletedIds: [],
+    })
+    try {
+      const res = await api.notificationsMarkRead(session.token, org.id, 'delete_all')
+      if (res?.cleared_before) {
+        setNotifClearedBefore(res.cleared_before)
+        setNotifSeenAt(res.seen_at || res.cleared_before)
+        saveLocalNotifState(org.id, session.user_id || session.username, {
+          seenAt: res.seen_at || res.cleared_before,
+          clearedBefore: res.cleared_before,
+          dismissedIds: [],
+          deletedIds: [],
+        })
+      }
+      toast('All notifications deleted')
     } catch {}
   }
 
@@ -318,6 +386,15 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     }).length
   }, [myActiveRemindersList])
   const [currentProject, setCurrentProject] = useState<Project | null>(null)
+  const currentProjectNotifs = useMemo(() => {
+    if (!currentProject?.id) return []
+    const pid = currentProject.id.trim().toLowerCase()
+    return notifications.filter((it) => String(it.project_id || '').trim().toLowerCase() === pid)
+  }, [notifications, currentProject?.id])
+  const currentProjectUnreadCount = useMemo(() => {
+    const nowMs = Date.now()
+    return currentProjectNotifs.filter((it) => isNotificationUnread(it, notifSeenAt, notifDismissedIds, nowMs)).length
+  }, [currentProjectNotifs, notifSeenAt, notifDismissedIds])
   const [loading, setLoading] = useState(true)
   const [navOpen, setNavOpen] = useState(false)
   const [orgMenu, setOrgMenu] = useState(false)
@@ -1941,6 +2018,46 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 ✓ Saved
               </span>
             )}
+            {currentProjectNotifs.length > 0 && (
+              <button
+                type="button"
+                className="btn ghost sm"
+                aria-label="Quotation Changes"
+                onClick={() => {
+                  setNotifFocusProjectId(currentProject.id)
+                  setShowNotificationsModal(true)
+                  void loadNotifications(true)
+                }}
+                title="View changes made to this quotation by teammates"
+                style={{
+                  height: 28,
+                  padding: '0 9px',
+                  fontSize: 11.5,
+                  gap: 5,
+                  background: currentProjectUnreadCount > 0 ? '#eff6ff' : '#f8fafc',
+                  borderColor: currentProjectUnreadCount > 0 ? '#93c5fd' : '#e2e8f0',
+                  color: currentProjectUnreadCount > 0 ? '#1d4ed8' : '#334155',
+                  fontWeight: 700,
+                }}
+              >
+                <span aria-hidden="true">{currentProjectUnreadCount > 0 ? '🔔' : '📜'}</span>
+                <span>Changes</span>
+                <span
+                  className="chip sm"
+                  style={{
+                    background: currentProjectUnreadCount > 0 ? '#dc2626' : '#e2e8f0',
+                    color: currentProjectUnreadCount > 0 ? '#fff' : '#334155',
+                    fontSize: 10,
+                    fontWeight: 800,
+                    padding: '0 5px',
+                    borderRadius: 999,
+                    lineHeight: 1.3,
+                  }}
+                >
+                  {currentProjectUnreadCount > 0 ? currentProjectUnreadCount : currentProjectNotifs.length}
+                </span>
+              </button>
+            )}
           </div>
         )}
 
@@ -1952,6 +2069,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           className="btn ghost sm"
           aria-label="Change Notifications"
           onClick={() => {
+            setNotifFocusProjectId(null)
             setShowNotificationsModal(true)
             void loadNotifications(true)
           }}
@@ -2351,6 +2469,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 onSystemChange={(idx) => setDetailsSystemIdx(idx)}
                 onDirtyChange={(d) => setCalculatorDirty(d)}
                 saveTriggerRef={calculatorSaveRef}
+                projectChangeCount={currentProjectNotifs.length}
+                projectUnreadChangeCount={currentProjectUnreadCount}
+                onOpenProjectChanges={() => {
+                  setNotifFocusProjectId(currentProject.id)
+                  setShowNotificationsModal(true)
+                  void loadNotifications(true)
+                }}
               />
               ) : (
                 <div style={{ padding: '40px 24px', display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
@@ -3404,11 +3529,19 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         seenAt={notifSeenAt}
         dismissedIds={notifDismissedIds}
         isFloorOperator={isFloorOperator}
+        focusProjectId={notifFocusProjectId}
+        focusProjectName={currentProject?.id === notifFocusProjectId ? currentProject?.name : undefined}
+        onClearFocusProject={() => setNotifFocusProjectId(null)}
         onRefresh={() => loadNotifications(true)}
         onMarkAllRead={handleMarkAllNotificationsRead}
         onMarkOneRead={handleMarkOneNotificationRead}
+        onDeleteOne={handleDeleteOneNotification}
+        onDeleteAll={handleDeleteAllNotifications}
         onSelectNotification={handleSelectNotification}
-        onClose={() => setShowNotificationsModal(false)}
+        onClose={() => {
+          setShowNotificationsModal(false)
+          setNotifFocusProjectId(null)
+        }}
       />
 
       {/* ---------------------------------------------------- Active Quotation Lock Block Modal */}

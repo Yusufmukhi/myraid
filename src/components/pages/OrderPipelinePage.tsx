@@ -514,10 +514,15 @@ export function OrderPipelinePage({
       if (paymentFilter === 'settled' && row.financials.balanceAmount > 0) return false
       if (assignedFilter !== 'all') {
         const assignedLower = String(row.details.assigned_to || '').trim().toLowerCase()
+        const creatorLower = String(row.project.created_by || '').trim().toLowerCase()
         const targetLower = assignedFilter.trim().toLowerCase()
         if (assignedFilter === '__unassigned__') {
           if (assignedLower) return false
-        } else if (assignedLower !== targetLower && !row.sharedLabel.toLowerCase().includes(targetLower)) {
+        } else if (
+          assignedLower !== targetLower &&
+          creatorLower !== targetLower &&
+          !row.sharedLabel.toLowerCase().includes(targetLower)
+        ) {
           return false
         }
       }
@@ -2065,7 +2070,7 @@ export function OrderPipelinePage({
               </label>
 
               <label className="field-stack" style={{ margin: 0 }}>
-                <span className="field-stack-label">Assigned Staff</span>
+                <span className="field-stack-label">Staff</span>
                 <select
                   className="select-input compact"
                   value={assignedFilter}

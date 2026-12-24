@@ -134,6 +134,12 @@ interface Props {
 
   saveTriggerRef?: React.MutableRefObject<(() => Promise<boolean>) | null>
 
+  projectChangeCount?: number
+
+  projectUnreadChangeCount?: number
+
+  onOpenProjectChanges?: () => void
+
 }
 
 
@@ -600,6 +606,12 @@ export function CalculatorPage({
   onDirtyChange,
 
   saveTriggerRef,
+
+  projectChangeCount = 0,
+
+  projectUnreadChangeCount = 0,
+
+  onOpenProjectChanges,
 
 }: Props) {
 
@@ -5160,6 +5172,23 @@ export function CalculatorPage({
                 >
                   📜 Activity
                 </button>
+                {projectChangeCount > 0 && onOpenProjectChanges && (
+                  <button
+                    type="button"
+                    className="top-toolbar-btn"
+                    onClick={onOpenProjectChanges}
+                    style={
+                      projectUnreadChangeCount > 0
+                        ? { background: '#eff6ff', borderColor: '#60a5fa', color: '#1d4ed8', fontWeight: 700 }
+                        : { background: '#f8fafc', borderColor: '#cbd5e1', color: '#334155' }
+                    }
+                    title="View recent changes made by teammates on this quotation"
+                  >
+                    {projectUnreadChangeCount > 0
+                      ? `🔔 Changes (${projectUnreadChangeCount} new)`
+                      : `🕒 Changes (${projectChangeCount})`}
+                  </button>
+                )}
               </div>
 
               <div className="top-format-selector">
