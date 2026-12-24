@@ -4094,12 +4094,12 @@ export function OrderPipelinePage({
       {/* MODAL: EDIT ORDER DETAILS */}
       {editProjectId && (
         <div className="overlay" onMouseDown={() => setEditProjectId(null)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 520, width: '94vw' }}>
+          <div className="dialog" role="dialog" aria-label="Edit Order Details" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 540, width: '94vw', maxHeight: '90dvh' }}>
             <div className="dialog-header">
               <h3 style={{ margin: 0, fontSize: 15 }}>Edit Order Details {editDraft.order_no ? `(${editDraft.order_no})` : ''}</h3>
               <button type="button" className="btn ghost sm" onClick={() => setEditProjectId(null)}>✕</button>
             </div>
-            <div className="dialog-body" style={{ padding: '12px 18px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div className="dialog-body" style={{ padding: '12px 18px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10, overflowY: 'auto' }}>
               {(!isStaffMember && (!isOffice || !isEditTargetPending)) && (
                 <label className="tiny font-bold">
                   Order No

@@ -8721,6 +8721,40 @@ async function runAllTests() {
     logResult(129, 'ORD Sequence 240, Completed Stage, Descending Order Sort & Order Pipeline Filters', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 130: Scrollable Edit Order Details & Modal Dialogs on Desktop and Mobile
+  // ============================================================================
+  try {
+    const failures130: string[] = []
+    const cssSrc130 = fs.readFileSync('src/styles.css', 'utf8')
+    const opSrc130 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+
+    if (
+      !cssSrc130.includes('max-height: min(92vh, 92dvh); display: flex; flex-direction: column; overflow-y: auto;') ||
+      !cssSrc130.includes('.dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto;') ||
+      !cssSrc130.includes('.dialog > form, .modal > form')
+    ) {
+      failures130.push('styles.css missing desktop/mobile dialog flex & overflow-y scroll rules')
+    }
+
+    if (
+      !opSrc130.includes('aria-label="Edit Order Details"') ||
+      !opSrc130.includes("maxHeight: '90dvh'") ||
+      !opSrc130.includes("overflowY: 'auto'")
+    ) {
+      failures130.push('OrderPipelinePage Edit Order Details modal missing scrollable container constraints')
+    }
+
+    if (failures130.length === 0) {
+      logResult(130, 'Scrollable Edit Order Details & Modal Dialogs on Desktop and Mobile', 'PASSED',
+        'Verified global dialog/form/dialog-body vertical scrolling with sticky header/footer and responsive scrollable Edit Order Details modal.')
+    } else {
+      logResult(130, 'Scrollable Edit Order Details & Modal Dialogs on Desktop and Mobile', 'FAILED', failures130.join(' | '))
+    }
+  } catch (e) {
+    logResult(130, 'Scrollable Edit Order Details & Modal Dialogs on Desktop and Mobile', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
