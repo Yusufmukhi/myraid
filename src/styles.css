@@ -434,6 +434,7 @@ input:focus { border-color: var(--blue-500); box-shadow: 0 0 0 3px rgba(59, 130,
 }
 @media (max-width: 860px) {
   .only-mobile { display: inline-grid; }
+  .hide-mobile { display: none; }
   .uname, .org-name { display: none; }
   .org-name { display: inline; max-width: 110px; }
   .sidebar { position: fixed; top: 58px; bottom: 0; left: 0; z-index: 60; transform: translateX(-100%); transition: transform .2s; width: min(330px, 88vw); box-shadow: var(--shadow-lg); }

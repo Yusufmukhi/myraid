@@ -14,7 +14,7 @@ function validateMixedPassword(pwd: string): { valid: boolean; error?: string } 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import data from '../lib/clientWorkbook.json'
 import c2cData from '../lib/clientWorkbook_c2c.json'
-import { api, invalidateProjectListCache, Member, mergeProjectLocks, Org, Project, Session, Template } from '../lib/api'
+import { api, invalidateProjectListCache, Member, mergeProjectLocks, Org, OrgNotificationItem, Project, Session, Template } from '../lib/api'
 import { DEFAULT_NAMED_CONSTANTS, Overrides, SheetData, Workbook } from '../lib/engine'
 import { inr, timeAgo, formatOrgDisplayName } from '../lib/format'
 import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
@@ -56,6 +56,13 @@ const OrderProfitAnalyticsPage = lazy(() => import('./pages/OrderProfitAnalytics
 const OrderPipelinePage = lazy(() => import('./pages/OrderPipelinePage').then((m) => ({ default: m.OrderPipelinePage })))
 import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useSavePulse, useUI } from './ui'
+import { NotificationsModal } from './ui/NotificationsModal'
+import {
+  getLocalNotifState,
+  isNotificationUnread,
+  mergeNotifState,
+  saveLocalNotifState,
+} from '../lib/notifications'
 
 // Single base workbook definition loaded into engine
 const baseWb = new Workbook(data as unknown as { sheets: SheetData[] }, DEFAULT_NAMED_CONSTANTS)
@@ -194,6 +201,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }, [tab])
 
   const [projects, setProjects] = useState<Project[]>([])
+  const [notifications, setNotifications] = useState<OrgNotificationItem[]>([])
+  const [notifSeenAt, setNotifSeenAt] = useState<string | null>(null)
+  const [notifDismissedIds, setNotifDismissedIds] = useState<Set<string>>(() => new Set())
+  const [notifLoading, setNotifLoading] = useState(false)
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false)
   const [dueReminders, setDueReminders] = useState<Project[]>([])
   const [showDueReminderModal, setShowDueReminderModal] = useState(false)
   const [reminderModalTab, setReminderModalTab] = useState<'mine' | 'team'>('mine')
@@ -213,7 +225,91 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return activeRemindersList.filter((p) => !isReminderOwnedByUser(p, session.username, session.user_id))
   }, [activeRemindersList, session.username, session.user_id])
 
+  const unreadNotificationsCount = useMemo(() => {
+    const nowMs = Date.now()
+    return notifications.filter((it) => isNotificationUnread(it, notifSeenAt, notifDismissedIds, nowMs)).length
+  }, [notifications, notifSeenAt, notifDismissedIds])
+
+  const loadNotifications = useCallback(async (showSpinner = false) => {
+    if (!session?.token || !org?.id) return
+    if (showSpinner) setNotifLoading(true)
+    try {
+      const res = await api.notificationsList(session.token, org.id, 50)
+      const localState = getLocalNotifState(org.id, session.user_id || session.username)
+      const merged = mergeNotifState(res?.seen_at, res?.dismissed_ids, localState)
+      setNotifSeenAt(merged.seenAt)
+      setNotifDismissedIds(merged.dismissedIds)
+      setNotifications(Array.isArray(res?.items) ? res.items : [])
+    } catch {
+      /* ignore transient notification fetch failure */
+    } finally {
+      if (showSpinner) setNotifLoading(false)
+    }
+  }, [session?.token, session?.user_id, session?.username, org?.id])
+
+  const handleMarkAllNotificationsRead = async () => {
+    const nowIso = new Date().toISOString()
+    const emptySet = new Set<string>()
+    setNotifSeenAt(nowIso)
+    setNotifDismissedIds(emptySet)
+    saveLocalNotifState(org.id, session.user_id || session.username, { seenAt: nowIso, dismissedIds: [] })
+    try {
+      const res = await api.notificationsMarkRead(session.token, org.id, 'all')
+      if (res?.seen_at) {
+        setNotifSeenAt(res.seen_at)
+        saveLocalNotifState(org.id, session.user_id || session.username, {
+          seenAt: res.seen_at,
+          dismissedIds: Array.isArray(res.dismissed_ids) ? res.dismissed_ids : [],
+        })
+      }
+    } catch {}
+  }
+
+  const handleMarkOneNotificationRead = async (notifId: string) => {
+    if (!notifId) return
+    const nextSet = new Set(notifDismissedIds)
+    nextSet.add(notifId)
+    setNotifDismissedIds(nextSet)
+    saveLocalNotifState(org.id, session.user_id || session.username, {
+      seenAt: notifSeenAt,
+      dismissedIds: Array.from(nextSet),
+    })
+    try {
+      await api.notificationsMarkRead(session.token, org.id, 'one', notifId)
+    } catch {}
+  }
+
+  const handleSelectNotification = (item: OrgNotificationItem) => {
+    void handleMarkOneNotificationRead(item.id)
+    setShowNotificationsModal(false)
+    if (!item.project_id || item.action === 'project_deleted') return
+    const st = String(item.project_status || '').toLowerCase()
+    const isOrderEvent =
+      isRestrictedPortalRole ||
+      item.details?.log_kind === 'order_pipeline' ||
+      ['pending_order', 'manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched', 'completed', 'won'].includes(st)
+
+    if (isOrderEvent) {
+      setTab('order_pipeline')
+      setTimeout(() => {
+        window.dispatchEvent(
+          new CustomEvent('apollo:focus-order', {
+            detail: {
+              projectId: item.project_id,
+              orderNo: item.order_no || item.details?.order_no || '',
+              qtnNo: isFloorOperator ? '' : item.qtn_no || item.project_name || '',
+              projectStatus: item.project_status || '',
+            },
+          }),
+        )
+      }, 60)
+      return
+    }
+    void handleOpenProject(item.project_id)
+  }
+
   const dueRemindersCount = useMemo(() => {
+
     const endOfToday = new Date()
     endOfToday.setHours(23, 59, 59, 999)
     return myActiveRemindersList.filter((p) => {
@@ -440,7 +536,19 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   useEffect(() => {
     setActiveSyncOrgId(org.id)
     loadProjects()
+    void loadNotifications()
   }, [org.id])
+
+  // Refresh notifications when user returns to browser tab
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void loadNotifications()
+      }
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => document.removeEventListener('visibilitychange', onVis)
+  }, [loadNotifications])
 
   // Real-time multi-user sync (Supabase Broadcast + cursor check + focus/visibility)
   useEffect(() => {
@@ -450,7 +558,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   useOrgSync(
     org.id,
-    ['projects', 'locks', 'clients', 'templates', 'members', 'org', 'business'],
+    ['projects', 'locks', 'clients', 'templates', 'members', 'org', 'business', 'activity'],
     (changed, meta) => {
       const s = new Set(changed)
       if (s.has('projects') || s.has('clients')) {
@@ -462,6 +570,9 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         void api.orgActiveLocks(session.token, org.id)
           .then((locks) => setProjects((prev) => mergeProjectLocks(prev, locks)))
           .catch(() => {})
+      }
+      if (s.has('activity') || s.has('projects')) {
+        void loadNotifications()
       }
       if (s.has('clients')) {
         void fetchClientsFromSupabase(session.token, org.id).catch(() => {})
@@ -1834,6 +1945,62 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         )}
 
         <div className="grow" />
+
+        {/* Global Team Change Notifications Bell (visible for Admin, Staff, Office & Production) */}
+        <button
+          type="button"
+          className="btn ghost sm"
+          aria-label="Change Notifications"
+          onClick={() => {
+            setShowNotificationsModal(true)
+            void loadNotifications(true)
+          }}
+          title={
+            unreadNotificationsCount > 0
+              ? `${unreadNotificationsCount} unread change notification(s)`
+              : 'Team change notifications'
+          }
+          style={{
+            position: 'relative',
+            gap: 5,
+            height: 32,
+            padding: '0 9px',
+            marginRight: 6,
+            background: unreadNotificationsCount > 0 ? '#eff6ff' : undefined,
+            borderColor: unreadNotificationsCount > 0 ? '#93c5fd' : undefined,
+          }}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={unreadNotificationsCount > 0 ? '#1d4ed8' : '#475569'} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          </svg>
+          <span
+            className="hide-mobile"
+            style={{
+              fontSize: 12,
+              fontWeight: 700,
+              color: unreadNotificationsCount > 0 ? '#1d4ed8' : '#475569',
+            }}
+          >
+            Updates
+          </span>
+          {unreadNotificationsCount > 0 && (
+            <span
+              className="chip sm"
+              style={{
+                background: '#dc2626',
+                color: '#fff',
+                fontSize: 10,
+                fontWeight: 800,
+                padding: '1px 6px',
+                borderRadius: 10,
+                lineHeight: 1.2,
+              }}
+            >
+              {unreadNotificationsCount}
+            </span>
+          )}
+        </button>
 
         {/* Global Reminders Bell Button */}
         {!isRestrictedPortalRole && (
@@ -3213,6 +3380,20 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           </div>
         </div>
       )}
+
+      <NotificationsModal
+        open={showNotificationsModal}
+        loading={notifLoading}
+        items={notifications}
+        seenAt={notifSeenAt}
+        dismissedIds={notifDismissedIds}
+        isFloorOperator={isFloorOperator}
+        onRefresh={() => loadNotifications(true)}
+        onMarkAllRead={handleMarkAllNotificationsRead}
+        onMarkOneRead={handleMarkOneNotificationRead}
+        onSelectNotification={handleSelectNotification}
+        onClose={() => setShowNotificationsModal(false)}
+      />
 
       {/* ---------------------------------------------------- Active Quotation Lock Block Modal */}
       {openLockBlockModal && (

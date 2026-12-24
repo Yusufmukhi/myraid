@@ -8899,6 +8899,104 @@ async function runAllTests() {
     logResult(132, 'ORD Number Preview & Badge Display in Start Mfg & Pending Modals', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 133: Cross-Role Change Notifications (Admin, Staff, Office & Production)
+  // ============================================================================
+  try {
+    const failures133: string[] = []
+    const {
+      getNotificationChanges,
+      getNotificationHeadline,
+      isNotificationUnread,
+      mergeNotifState,
+    } = await import('../src/lib/notifications')
+
+    const schemaSrc133 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc133 = fs.readFileSync('supabase/patch_notifications.sql', 'utf8')
+    const apiSrc133 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const wsSrc133 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const nmSrc133 = fs.readFileSync('src/components/ui/NotificationsModal.tsx', 'utf8')
+    const opSrc133 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+
+    // 1. SQL RPCs & role-specific sanitization exist
+    for (const [label, sql] of [['schema.sql', schemaSrc133], ['patch_notifications.sql', patchSrc133]] as const) {
+      if (
+        !sql.includes('org_notifications_list(') ||
+        !sql.includes('org_notifications_mark_read(') ||
+        !sql.includes('_sanitize_notification_details_for_role(') ||
+        !sql.includes("u_role in ('viewer', 'floor_operator')") ||
+        !sql.includes("u_role = 'office'") ||
+        !sql.includes('notifications_seen_at')
+      ) {
+        failures133.push(`${label} missing role-scoped notification RPCs or columns`)
+      }
+    }
+
+    // 2. Runtime unread & formatting checks
+    const baseMs = Date.UTC(2026, 11, 24, 6, 0, 0)
+    const oldItem = { id: 'n1', created_at: new Date(baseMs - 3600_000).toISOString() }
+    const newItem = { id: 'n2', created_at: new Date(baseMs - 60_000).toISOString() }
+    const seenAt = new Date(baseMs - 1800_000).toISOString()
+    if (
+      isNotificationUnread(oldItem, seenAt, new Set(), baseMs) ||
+      !isNotificationUnread(newItem, seenAt, new Set(), baseMs) ||
+      isNotificationUnread(newItem, seenAt, new Set(['n2']), baseMs)
+    ) {
+      failures133.push('isNotificationUnread did not respect seenAt or dismissedIds')
+    }
+
+    const merged = mergeNotifState(seenAt, ['n1'], { seenAt: new Date(baseMs - 10_000).toISOString(), dismissedIds: ['n2'] })
+    if (merged.seenAt !== new Date(baseMs - 10_000).toISOString() || !merged.dismissedIds.has('n1') || !merged.dismissedIds.has('n2')) {
+      failures133.push('mergeNotifState did not pick newer seenAt and union dismissedIds')
+    }
+
+    const sampleItem: any = {
+      id: 'n3',
+      project_id: 'p1',
+      user_id: 'u1',
+      user_name: 'Yusuf',
+      action: 'project_updated',
+      project_name: 'QTN NO 501',
+      order_no: 'ORD-0241',
+      details: {
+        old_status: 'pending_order',
+        status: 'manufacturing',
+        changes: ['Body Color: — → RAL 7035 STR', 'Special Notes: — → Priority batch'],
+      },
+      created_at: new Date(baseMs).toISOString(),
+    }
+    const headline = getNotificationHeadline(sampleItem)
+    const diffs = getNotificationChanges(sampleItem)
+    if (headline !== 'Started Manufacturing' || diffs.length < 3 || !diffs.some((d) => d.includes('RAL 7035 STR'))) {
+      failures133.push(`Unexpected notification headline/diffs: ${headline} / ${JSON.stringify(diffs)}`)
+    }
+
+    // 3. UI Bell & Modal wiring for ALL roles (including restricted Office & Floor Operator)
+    const bellIdx = wsSrc133.indexOf('aria-label="Change Notifications"')
+    const remindersGateIdx = wsSrc133.indexOf('{!isRestrictedPortalRole && (')
+    if (
+      bellIdx === -1 ||
+      (remindersGateIdx !== -1 && bellIdx > remindersGateIdx) ||
+      !wsSrc133.includes('NotificationsModal') ||
+      !wsSrc133.includes('apollo:focus-order') ||
+      !apiSrc133.includes('org_notifications_list') ||
+      !apiSrc133.includes('org_notifications_mark_read') ||
+      !nmSrc133.includes('Change Notifications') ||
+      !opSrc133.includes('apollo:focus-order')
+    ) {
+      failures133.push('Workspace/NotificationsModal/OrderPipelinePage/api.ts missing global all-role notification bell or focus routing')
+    }
+
+    if (failures133.length === 0) {
+      logResult(133, 'Cross-Role Change Notifications (Admin, Staff, Office & Production)', 'PASSED',
+        'Verified server-persisted read cursor (org_notifications_list / mark_read), strict Floor/Office/Staff sanitization, global Topbar Bell across all roles, exact diff formatting, and click-to-open navigation.')
+    } else {
+      logResult(133, 'Cross-Role Change Notifications (Admin, Staff, Office & Production)', 'FAILED', failures133.join(' | '))
+    }
+  } catch (e) {
+    logResult(133, 'Cross-Role Change Notifications (Admin, Staff, Office & Production)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

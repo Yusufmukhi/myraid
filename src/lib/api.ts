@@ -223,6 +223,26 @@ export interface ActivityItem {
   created_at: string
 }
 
+export interface OrgNotificationItem {
+  id: string
+  project_id: string | null
+  user_id: string | null
+  user_name: string
+  action: string
+  project_name: string
+  project_status?: string | null
+  order_no?: string
+  qtn_no?: string
+  details: Record<string, any>
+  created_at: string
+}
+
+export interface OrgNotificationsResponse {
+  seen_at: string | null
+  dismissed_ids: string[]
+  items: OrgNotificationItem[]
+}
+
 export interface DashboardStats {
   total_projects: number
   active_projects: number
@@ -1171,6 +1191,20 @@ export const api = {
   },
   activityList: (token: string, org: string, limit = 50) =>
     rpc<ActivityItem[]>('activity_list', { p_token: token, p_org: org, p_limit: limit }),
+  notificationsList: (token: string, org: string, limit = 50) =>
+    rpc<OrgNotificationsResponse>('org_notifications_list', { p_token: token, p_org: org, p_limit: limit }),
+  notificationsMarkRead: (
+    token: string,
+    org: string,
+    mode: 'all' | 'one' = 'all',
+    notificationId?: string | null,
+  ) =>
+    rpc<{ success: boolean; seen_at: string | null; dismissed_ids: string[] }>('org_notifications_mark_read', {
+      p_token: token,
+      p_org: org,
+      p_mode: mode,
+      p_notification_id: notificationId || null,
+    }),
   dashboardStats: (token: string, org: string, forceRefresh = false) => {
     const cacheKey = `${token}:${org}`
     const cached = !forceRefresh ? dashboardStatsMemCache.get(cacheKey) : undefined

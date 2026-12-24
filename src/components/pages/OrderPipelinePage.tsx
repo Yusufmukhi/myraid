@@ -292,6 +292,31 @@ export function OrderPipelinePage({
     loadAll()
   }, [loadAll])
 
+  useEffect(() => {
+    const handleFocusOrder = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ orderNo?: string; qtnNo?: string; projectStatus?: string }>)?.detail
+      if (!detail) return
+      const st = String(detail.projectStatus || '').toLowerCase()
+      if (!isFloorOperator) {
+        if (!isOffice && (st === 'pending_order' || st === 'won' || st === 'quoted')) {
+          setSubTab('pending')
+        } else if (st === 'dispatched') {
+          setSubTab('dispatched')
+        } else if (st === 'completed') {
+          setSubTab('completed')
+        } else if (st === 'manufacturing' || st === 'ready' || st === 'on_hold' || st === 'cancelled') {
+          setSubTab('manufacturing')
+        }
+      }
+      const query = String(detail.orderNo || detail.qtnNo || '').trim()
+      if (query) {
+        setSearch(query)
+      }
+    }
+    window.addEventListener('apollo:focus-order', handleFocusOrder)
+    return () => window.removeEventListener('apollo:focus-order', handleFocusOrder)
+  }, [isFloorOperator, isOffice])
+
   useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'vendors'], (changed) => {
     if (changed.includes('projects') || changed.includes('clients') || changed.includes('members') || changed.includes('vendors')) {
       void loadAll(false, true)
