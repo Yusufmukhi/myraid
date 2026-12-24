@@ -8288,8 +8288,8 @@ async function runAllTests() {
     }
 
     if (
-      !colorCompSrc122.includes('Choose saved color...') ||
-      !colorCompSrc122.includes('+ Save') ||
+      !colorCompSrc122.includes('openDropdown') ||
+      !colorCompSrc122.includes('+ Add') ||
       !opSrc122.includes('ColorComboField') ||
       !opSrc122.includes('Saved Order Colors') ||
       !apiSrc122.includes("'fitter' | 'transporter' | 'color'")
@@ -8753,6 +8753,100 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(130, 'Scrollable Edit Order Details & Modal Dialogs on Desktop and Mobile', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 131: Clean Start Mfg Form & Single-Line Color Combobox (Add + Delete)
+  // ============================================================================
+  try {
+    const failures131: string[] = []
+    const mfgSrc131 = fs.readFileSync('src/components/ui/ManufacturingStartModal.tsx', 'utf8')
+    const pendSrc131 = fs.readFileSync('src/components/ui/PendingOrderModal.tsx', 'utf8')
+    const opSrc131 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const colorCompSrc131 = fs.readFileSync('src/components/ui/ColorComboField.tsx', 'utf8')
+    const {
+      addLocalSavedOrderColor,
+      DEFAULT_ORDER_COLORS,
+      mergeOrderColorOptions,
+      removeLocalSavedOrderColor,
+    } = await import('../src/lib/orderColors')
+
+    // 1. Installation Fitter & Transportation removed from Start Mfg popup
+    if (
+      mfgSrc131.includes('Installation Fitter') ||
+      mfgSrc131.includes('Transportation') ||
+      mfgSrc131.includes('inlineAddKind') ||
+      mfgSrc131.includes('handleSaveInlineVendor')
+    ) {
+      failures131.push('ManufacturingStartModal still contains Installation Fitter or Transportation controls')
+    }
+
+    // 2. ColorComboField single-line manual input + dropdown with inline + Add and per-color Delete
+    if (
+      colorCompSrc131.includes('<select') ||
+      !colorCompSrc131.includes('dropdownOpen') ||
+      !colorCompSrc131.includes('onSaveColor') ||
+      !colorCompSrc131.includes('onDeleteColor') ||
+      !colorCompSrc131.includes('Add new color...') ||
+      !colorCompSrc131.includes('Delete color')
+    ) {
+      failures131.push('ColorComboField missing unified single-line input/dropdown with add and delete support')
+    }
+
+    // 3. Callers wire onDeleteColor
+    for (const [label, src] of [
+      ['ManufacturingStartModal', mfgSrc131],
+      ['PendingOrderModal', pendSrc131],
+      ['OrderPipelinePage', opSrc131],
+    ] as const) {
+      if (!src.includes('onDeleteColor={')) {
+        failures131.push(`${label} missing onDeleteColor prop wiring on ColorComboField`)
+      }
+    }
+
+    // 4. Runtime behavior of local/default color add + delete + re-add
+    const prevWin = (globalThis as any).window
+    const prevLS = (globalThis as any).localStorage
+    const store = new Map<string, string>()
+    const mockLS = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v) },
+      removeItem: (k: string) => { store.delete(k) },
+    }
+    ;(globalThis as any).window = globalThis
+    ;(globalThis as any).localStorage = mockLS
+    try {
+      const testOrgId = 'org-color-test'
+      addLocalSavedOrderColor(testOrgId, 'Emerald Green Matte')
+      let opts = mergeOrderColorOptions([], testOrgId)
+      if (!opts.includes('Emerald Green Matte') || !opts.includes(DEFAULT_ORDER_COLORS[0])) {
+        failures131.push('Added color or defaults missing after addLocalSavedOrderColor')
+      }
+      removeLocalSavedOrderColor(testOrgId, 'Emerald Green Matte')
+      removeLocalSavedOrderColor(testOrgId, DEFAULT_ORDER_COLORS[0])
+      opts = mergeOrderColorOptions([], testOrgId)
+      if (opts.includes('Emerald Green Matte') || opts.includes(DEFAULT_ORDER_COLORS[0])) {
+        failures131.push('Deleted custom or default color still present in mergeOrderColorOptions')
+      }
+      // Re-adding a deleted default restores it cleanly
+      addLocalSavedOrderColor(testOrgId, DEFAULT_ORDER_COLORS[0])
+      opts = mergeOrderColorOptions([], testOrgId)
+      if (!opts.includes(DEFAULT_ORDER_COLORS[0])) {
+        failures131.push('Re-adding previously deleted default color did not restore it')
+      }
+    } finally {
+      ;(globalThis as any).window = prevWin
+      ;(globalThis as any).localStorage = prevLS
+    }
+
+    if (failures131.length === 0) {
+      logResult(131, 'Clean Start Mfg Form & Single-Line Color Combobox (Add + Delete)', 'PASSED',
+        'Verified Installation Fitter & Transportation removed from Start Mfg popup, single-line manual+dropdown ColorComboField with inline Add & Delete, and default/org color delete+re-add behavior.')
+    } else {
+      logResult(131, 'Clean Start Mfg Form & Single-Line Color Combobox (Add + Delete)', 'FAILED', failures131.join(' | '))
+    }
+  } catch (e) {
+    logResult(131, 'Clean Start Mfg Form & Single-Line Color Combobox (Add + Delete)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

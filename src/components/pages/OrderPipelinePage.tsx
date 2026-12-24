@@ -43,7 +43,12 @@ import {
 } from '../../lib/clientDirectory'
 import { EmptyGuide, Spinner, useSavePulse, useUI } from '../ui'
 import { getViewState, setViewState } from '../../lib/viewState'
-import { mergeOrderColorOptions, saveOrgOrderColorIfNew } from '../../lib/orderColors'
+import {
+  deleteOrgOrderColor,
+  mergeOrderColorOptions,
+  removeLocalSavedOrderColor,
+  saveOrgOrderColorIfNew,
+} from '../../lib/orderColors'
 import { ColorComboField } from '../ui/ColorComboField'
 import { ManufacturingStartModal } from '../ui/ManufacturingStartModal'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
@@ -298,14 +303,27 @@ export function OrderPipelinePage({
 
   const fitters = useMemo(() => vendors.filter((v) => v.kind === 'fitter'), [vendors])
   const transporters = useMemo(() => vendors.filter((v) => v.kind === 'transporter'), [vendors])
+  const [colorRevision, setColorRevision] = useState(0)
   const savedColorItems = useMemo(() => vendors.filter((v) => v.kind === 'color'), [vendors])
-  const colorOptions = useMemo(() => mergeOrderColorOptions(vendors, org.id), [vendors, org.id])
+  const colorOptions = useMemo(
+    () => mergeOrderColorOptions(vendors, org.id),
+    [vendors, org.id, colorRevision],
+  )
 
   const handleSaveOrderColor = async (colorName: string, showToast = true) => {
     await saveOrgOrderColorIfNew(session.token, org.id, colorName, colorOptions, (created) => {
       setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
     })
+    setColorRevision((r) => r + 1)
     if (showToast) toast(`Saved color: ${colorName.trim()}`)
+  }
+
+  const handleDeleteOrderColor = async (colorName: string) => {
+    await deleteOrgOrderColor(session.token, org.id, colorName, vendors, (deletedId) => {
+      setVendors((prev) => prev.filter((v) => v.id !== deletedId))
+    })
+    setColorRevision((r) => r + 1)
+    toast(`Deleted color: ${colorName.trim()}`)
   }
 
   const savedClients = useMemo(() => {
@@ -1731,8 +1749,13 @@ export function OrderPipelinePage({
 
   const handleDeleteVendor = async (id: string) => {
     try {
+      const targetVendor = vendors.find((v) => v.id === id)
       await api.orderVendorDelete(session.token, org.id, id)
       setVendors((prev) => prev.filter((v) => v.id !== id))
+      if (targetVendor?.kind === 'color' && targetVendor.name) {
+        removeLocalSavedOrderColor(org.id, targetVendor.name)
+        setColorRevision((r) => r + 1)
+      }
       toast('Removed entry')
     } catch (err: any) {
       toast(err?.message || 'Delete failed', 'err')
@@ -4219,6 +4242,7 @@ export function OrderPipelinePage({
                   colorOptions={colorOptions}
                   onChange={(val) => setEditDraft((d) => ({ ...d, body_color: val }))}
                   onSaveColor={(c) => handleSaveOrderColor(c, true)}
+                  onDeleteColor={(c) => handleDeleteOrderColor(c)}
                 />
                 <ColorComboField
                   label="Trolley Color"
@@ -4227,6 +4251,7 @@ export function OrderPipelinePage({
                   colorOptions={colorOptions}
                   onChange={(val) => setEditDraft((d) => ({ ...d, trolley_color: val }))}
                   onSaveColor={(c) => handleSaveOrderColor(c, true)}
+                  onDeleteColor={(c) => handleDeleteOrderColor(c)}
                 />
                 <ColorComboField
                   label="Drive Color"
@@ -4235,6 +4260,7 @@ export function OrderPipelinePage({
                   colorOptions={colorOptions}
                   onChange={(val) => setEditDraft((d) => ({ ...d, drive_color: val }))}
                   onSaveColor={(c) => handleSaveOrderColor(c, true)}
+                  onDeleteColor={(c) => handleDeleteOrderColor(c)}
                 />
               </div>
               {!isOffice && (
@@ -4843,6 +4869,9 @@ export function OrderPipelinePage({
         onVendorAdded={(created) =>
           setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
         }
+        onVendorDeleted={(deletedId) =>
+          setVendors((prev) => prev.filter((v) => v.id !== deletedId))
+        }
         onCancel={() => setPendingPopupProject(null)}
         onConfirm={handleConfirmMoveToPendingOrder}
       />
@@ -4860,6 +4889,9 @@ export function OrderPipelinePage({
         saving={savingId === mfgStartPopupProject?.id}
         onVendorAdded={(created) =>
           setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
+        }
+        onVendorDeleted={(deletedId) =>
+          setVendors((prev) => prev.filter((v) => v.id !== deletedId))
         }
         onCancel={() => setMfgStartPopupProject(null)}
         onConfirm={handleConfirmStartManufacturing}

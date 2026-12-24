@@ -10,7 +10,11 @@ import {
   OrderDetails,
   recordOrderChange,
 } from '../../lib/orderWorkflow'
-import { mergeOrderColorOptions, saveOrgOrderColorIfNew } from '../../lib/orderColors'
+import {
+  deleteOrgOrderColor,
+  mergeOrderColorOptions,
+  saveOrgOrderColorIfNew,
+} from '../../lib/orderColors'
 import { getEffectiveProjectSharedWith, getSavedClients, resolveSharedStaffNames } from '../../lib/clientDirectory'
 import { Spinner, useUI } from '../ui'
 import { ColorComboField } from './ColorComboField'
@@ -25,6 +29,7 @@ interface Props {
   vendors?: OrderVendor[]
   saving?: boolean
   onVendorAdded?: (vendor: OrderVendor) => void
+  onVendorDeleted?: (vendorId: string) => void
   onCancel: () => void
   onConfirm: (orderDetails: OrderDetails, reminder?: { date: string; note: string; dismissed?: boolean } | null) => Promise<void> | void
 }
@@ -39,6 +44,7 @@ export function PendingOrderModal({
   vendors: externalVendors,
   saving = false,
   onVendorAdded,
+  onVendorDeleted,
   onCancel,
   onConfirm,
 }: Props) {
@@ -49,6 +55,7 @@ export function PendingOrderModal({
   const [remDate, setRemDate] = useState('')
   const [remNote, setRemNote] = useState('')
   const [advanceInput, setAdvanceInput] = useState('')
+  const [colorRevision, setColorRevision] = useState(0)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -100,7 +107,7 @@ export function PendingOrderModal({
   )
   const colorOptions = useMemo(
     () => mergeOrderColorOptions(effectiveVendors, org?.id),
-    [effectiveVendors, org?.id],
+    [effectiveVendors, org?.id, colorRevision],
   )
 
   if (!open || !project) return null
@@ -110,7 +117,17 @@ export function PendingOrderModal({
       setLocalVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
       onVendorAdded?.(created)
     })
+    setColorRevision((r) => r + 1)
     if (showToast) toast(`Saved color: ${colorName.trim()}`)
+  }
+
+  const handleDeleteColor = async (colorName: string) => {
+    await deleteOrgOrderColor(token, org.id, colorName, effectiveVendors, (deletedId) => {
+      setLocalVendors((prev) => prev.filter((v) => v.id !== deletedId))
+      onVendorDeleted?.(deletedId)
+    })
+    setColorRevision((r) => r + 1)
+    toast(`Deleted color: ${colorName.trim()}`)
   }
 
   const amounts = resolveQuotationAmounts({
@@ -330,6 +347,7 @@ export function PendingOrderModal({
                   disabled={busy}
                   onChange={(val) => setDraft((d) => ({ ...d, body_color: val, color: formatOrderColorSummary({ ...d, body_color: val }) }))}
                   onSaveColor={(c) => handleSaveColor(c, true)}
+                  onDeleteColor={(c) => handleDeleteColor(c)}
                 />
                 <ColorComboField
                   label="Trolley Color"
@@ -339,6 +357,7 @@ export function PendingOrderModal({
                   disabled={busy}
                   onChange={(val) => setDraft((d) => ({ ...d, trolley_color: val, color: formatOrderColorSummary({ ...d, trolley_color: val }) }))}
                   onSaveColor={(c) => handleSaveColor(c, true)}
+                  onDeleteColor={(c) => handleDeleteColor(c)}
                 />
                 <ColorComboField
                   label="Drive Color"
@@ -348,6 +367,7 @@ export function PendingOrderModal({
                   disabled={busy}
                   onChange={(val) => setDraft((d) => ({ ...d, drive_color: val, color: formatOrderColorSummary({ ...d, drive_color: val }) }))}
                   onSaveColor={(c) => handleSaveColor(c, true)}
+                  onDeleteColor={(c) => handleDeleteColor(c)}
                 />
               </div>
 
