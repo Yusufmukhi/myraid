@@ -59,55 +59,139 @@ export function ApprovalsPage({
 
   const pendingDiscountCount = discountRequests.filter((d) => d.status === 'pending').length
 
-  // Handlers for Discount Requests
-  const handleApproveDiscount = async (item: DiscountRequestItem) => {
+  // Handlers for Discount Requests (shared recalculation path via Edge calculate)
+  const decideDiscount = async (item: DiscountRequestItem, decision: 'approved' | 'rejected') => {
     setActionBusyId(item.project.id)
     try {
-      const p = item.project
+      const fullProj = await api.projectGet(session.token, item.project.id).catch(() => item.project)
+      const p = fullProj || item.project
+      const isApprove = decision === 'approved'
+      const fallbackPct = Math.min(10, Number(p.inputs?.['__discount_pct'] ?? p.summary?.discount_pct ?? 0))
+      const targetPct = isApprove ? Number(item.requested_pct) : fallbackPct
+
       const updatedReq = {
-        ...p.summary.discount_request,
-        status: 'approved' as const,
+        ...(p.summary?.discount_request || {}),
+        requested_pct: item.requested_pct,
+        requested_by: item.requested_by,
+        requested_at: item.requested_at,
+        status: decision,
         decided_by: session.username,
         decided_at: new Date().toISOString(),
       }
-      const updatedSystems = Array.isArray(p.summary?.systems)
-        ? p.summary.systems.map((sys: any) => ({
-            ...sys,
-            discountPct: item.requested_pct,
-            overrides: { ...(sys.overrides || {}), __discount_pct: item.requested_pct },
-          }))
-        : p.summary?.systems
-      const updatedSummary = {
-        ...p.summary,
-        discount_request: updatedReq,
-        discount_pct: item.requested_pct,
-        systems: updatedSystems,
-      }
       const nextOverrides: Record<string, number | null> = {
         ...(p.inputs || {}),
-        __discount_pct: item.requested_pct,
+        __discount_pct: targetPct,
       }
+      const cleanedNext = cleanOverrides(wb, nextOverrides)
       const profitVal = nextOverrides['__profit_pct'] !== undefined && nextOverrides['__profit_pct'] !== null
         ? Number(nextOverrides['__profit_pct'])
-        : 25
-      const s = summarize(wb, profitVal, item.requested_pct)
-      const prevDiscount = Number(p.summary?.discount_pct || p.inputs?.['__discount_pct'] || 0)
-      const baseTotalWithGst = resolveQuotationAmounts(p).withGst
-      const finalSales = Array.isArray(updatedSystems) && updatedSystems.length > 1 && baseTotalWithGst > 0
-        ? Math.round((baseTotalWithGst / Math.max(0.01, 1 - (prevDiscount / 100))) * (1 - (item.requested_pct / 100)))
-        : s.sales
+        : Number(p.summary?.profit_pct ?? p.summary?.profitPct ?? 25)
+      const includeInst = nextOverrides['__include_installation'] !== undefined
+        ? Boolean(Number(nextOverrides['__include_installation']))
+        : (p.summary?.include_installation !== false)
+      const specialDisc = Boolean(
+        nextOverrides['__special_discount'] === 1 || p.summary?.special_discount || p.summary?.no_gst || p.summary?.without_bill,
+      )
+      const extraAmt = Number(nextOverrides['__extra_amount'] ?? p.summary?.extra_amount ?? 0)
+      const rawSys = Array.isArray(p.summary?.systems) ? p.summary.systems : []
+      const updatedSystemsBase = rawSys.map((sys: any, idx: number) => ({
+        ...sys,
+        discountPct: targetPct,
+        overrides: { ...(sys.overrides || (idx === 0 ? cleanedNext : {})), __discount_pct: targetPct },
+      }))
+
+      let finalSummaryParts: Record<string, any> = {}
+      let finalSystems = updatedSystemsBase
+      let finalSales = 0
+
+      try {
+        const calcRes = await api.serverCalculate(session.token, {
+          org_id: org.id,
+          project_id: p.id,
+          client_id: p.summary?.client_id || p.summary?.client_info?.client_id || undefined,
+          target_template_id: p.template_id ?? undefined,
+          inputs: cleanedNext,
+          formula_overrides: p.formula_overrides || {},
+          profit_pct: profitVal,
+          discount_pct: targetPct,
+          include_installation: includeInst,
+          special_discount: specialDisc,
+          extra_amount: extraAmt,
+          systems: updatedSystemsBase.length > 0
+            ? updatedSystemsBase.map((sys: any, idx: number) => ({
+                name: sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`,
+                quantity: sys.quantity || 1,
+                unit: sys.unit || 'SET',
+                includeInstallation: sys.includeInstallation ?? includeInst,
+                extraAmount: sys.extraAmount ?? extraAmt,
+                overrides: idx === 0 ? cleanedNext : (sys.overrides || {}),
+                formulaOverrides: sys.formulaOverrides || p.formula_overrides || {},
+              }))
+            : undefined,
+        }, org.id)
+        if (calcRes?.summary) {
+          const gstFactor = specialDisc ? 1 : 1.18
+          finalSummaryParts = {
+            ...calcRes.summary,
+            profitPct: profitVal,
+            discountPct: targetPct,
+          }
+          if (Array.isArray(calcRes.systems) && calcRes.systems.length > 0) {
+            finalSystems = calcRes.systems.map((ss: any, idx: number) => ({
+              ...(updatedSystemsBase[idx] || {}),
+              ...ss,
+              discountPct: targetPct,
+              overrides: { ...((updatedSystemsBase[idx]?.overrides || ss.overrides) || {}), __discount_pct: targetPct },
+            }))
+          }
+          finalSales = calcRes.computed_total !== undefined
+            ? Math.round(Number(calcRes.computed_total) * gstFactor)
+            : Math.round((calcRes.summary.beforeGst || 0) * gstFactor)
+        }
+      } catch {
+        // Fallback cleanly with inputs loaded into workbook
+      }
+
+      if (!(finalSales > 0)) {
+        wb.setFormulaOverrides(p.formula_overrides || {})
+        wb.setOverrides(cleanedNext)
+        const s = summarize(wb, profitVal, targetPct, includeInst, extraAmt, specialDisc)
+        finalSummaryParts = s
+        const prevDiscount = Number(p.summary?.discount_pct ?? p.summary?.discountPct ?? p.inputs?.['__discount_pct'] ?? 0)
+        const baseTotalWithGst = resolveQuotationAmounts(p).withGst
+        finalSales = updatedSystemsBase.length > 1 && baseTotalWithGst > 0
+          ? Math.round((baseTotalWithGst / Math.max(0.01, 1 - (prevDiscount / 100))) * (1 - (targetPct / 100)))
+          : s.sales
+      }
+
+      const updatedSummary = {
+        ...p.summary,
+        ...finalSummaryParts,
+        discount_request: updatedReq,
+        discount_pct: targetPct,
+        discountPct: targetPct,
+        sales: finalSales,
+        ...(finalSystems.length > 0 ? { systems: finalSystems } : {}),
+      }
+
       await api.projectUpdate(
         session.token,
         p.id,
         p.name,
         p.status,
-        cleanOverrides(wb, nextOverrides),
+        cleanedNext,
         p.formula_overrides,
         finalSales,
         updatedSummary,
-        `Owner/Admin authorized ${item.requested_pct}% discount requested by @${item.requested_by}`,
+        isApprove
+          ? `Owner/Admin authorized ${targetPct}% discount requested by @${item.requested_by}`
+          : `Owner/Admin declined ${item.requested_pct}% discount requested by @${item.requested_by}`,
       )
-      toast(`Approved ${item.requested_pct}% discount for "${p.name}".`)
+      toast(
+        isApprove
+          ? `Approved ${targetPct}% discount for "${p.name}".`
+          : `Declined ${item.requested_pct}% discount request for "${p.name}".`,
+      )
       onProjectsChanged()
     } catch (e) {
       toast((e as Error).message, 'err')
@@ -115,6 +199,8 @@ export function ApprovalsPage({
       setActionBusyId(null)
     }
   }
+
+  const handleApproveDiscount = (item: DiscountRequestItem) => decideDiscount(item, 'approved')
 
   const handleRejectDiscount = async (item: DiscountRequestItem) => {
     const ok = await confirm({
@@ -124,61 +210,7 @@ export function ApprovalsPage({
       danger: true,
     })
     if (!ok) return
-
-    setActionBusyId(item.project.id)
-    try {
-      const p = item.project
-      const updatedReq = {
-        ...p.summary.discount_request,
-        status: 'rejected' as const,
-        decided_by: session.username,
-        decided_at: new Date().toISOString(),
-      }
-      const fallbackPct = Math.min(10, Number(p.inputs?.['__discount_pct'] || 0))
-      const updatedSystems = Array.isArray(p.summary?.systems)
-        ? p.summary.systems.map((sys: any) => ({
-            ...sys,
-            discountPct: fallbackPct,
-            overrides: { ...(sys.overrides || {}), __discount_pct: fallbackPct },
-          }))
-        : p.summary?.systems
-      const updatedSummary = {
-        ...p.summary,
-        discount_request: updatedReq,
-        discount_pct: fallbackPct,
-        systems: updatedSystems,
-      }
-      const nextOverrides: Record<string, number | null> = {
-        ...(p.inputs || {}),
-        __discount_pct: fallbackPct,
-      }
-      const profitVal = nextOverrides['__profit_pct'] !== undefined && nextOverrides['__profit_pct'] !== null
-        ? Number(nextOverrides['__profit_pct'])
-        : 25
-      const s = summarize(wb, profitVal, fallbackPct)
-      const prevDiscount = Number(p.summary?.discount_pct || p.inputs?.['__discount_pct'] || 0)
-      const baseTotalWithGst = resolveQuotationAmounts(p).withGst
-      const finalSales = Array.isArray(updatedSystems) && updatedSystems.length > 1 && baseTotalWithGst > 0
-        ? Math.round((baseTotalWithGst / Math.max(0.01, 1 - (prevDiscount / 100))) * (1 - (fallbackPct / 100)))
-        : s.sales
-      await api.projectUpdate(
-        session.token,
-        p.id,
-        p.name,
-        p.status,
-        cleanOverrides(wb, nextOverrides),
-        p.formula_overrides,
-        finalSales,
-        updatedSummary,
-        `Owner/Admin declined ${item.requested_pct}% discount requested by @${item.requested_by}`,
-      )
-      toast(`Declined ${item.requested_pct}% discount request for "${p.name}".`)
-      onProjectsChanged()
-    } catch (e) {
-      toast((e as Error).message, 'err')
-    } finally {
-      setActionBusyId(null)
-    }
+    await decideDiscount(item, 'rejected')
   }
 
   // Filtered list

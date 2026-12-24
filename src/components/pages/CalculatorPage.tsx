@@ -82,7 +82,7 @@ export function isStaffDiscountBlocked(
   if (!(pct > MAX_STAFF_DISCOUNT_PCT)) return false
   return !(
     discountRequest?.status === 'approved' &&
-    Number(discountRequest.requested_pct) === pct
+    Math.abs(Number(discountRequest.requested_pct) - pct) < 0.01
   )
 }
 
@@ -1489,6 +1489,7 @@ export function CalculatorPage({
   } | undefined
 
   const [isSendingDiscountRequest, setIsSendingDiscountRequest] = useState(false)
+  const [sharedReqPctInput, setSharedReqPctInput] = useState('')
 
 
 
@@ -1521,49 +1522,43 @@ export function CalculatorPage({
 
 
   const handleSendDiscountRequest = async (pct: number) => {
-    if (pct <= MAX_STAFF_DISCOUNT_PCT) return
+    const cleanPct = Math.round(Number(pct) * 100) / 100
+    if (!(cleanPct > MAX_STAFF_DISCOUNT_PCT) || cleanPct >= 100) {
+      toast('Enter a discount between 10.01% and 99.99% to request approval.', 'err')
+      return
+    }
     setIsSendingDiscountRequest(true)
     const newRequest = {
-      requested_pct: pct,
+      requested_pct: cleanPct,
       requested_by: session.username,
       requested_at: new Date().toISOString(),
       status: 'pending' as const,
     }
-    // Preserve currently active/approved discount until Owner/Admin approves the pending request
     const savedBaseSummary = project.summary || {}
-    const savedDiscountRaw = Number(
-      savedBaseSummary.discount_pct ?? savedBaseSummary.discountPct ?? project.inputs?.['__discount_pct'] ?? 0
-    )
-    const savedReqApproved =
-      discountRequest?.status === 'approved' && Number(discountRequest.requested_pct) === savedDiscountRaw
-    const activeDiscountPct =
-      !isAdminOrOwner && savedDiscountRaw > MAX_STAFF_DISCOUNT_PCT && !savedReqApproved
-        ? MAX_STAFF_DISCOUNT_PCT
-        : Math.max(0, savedDiscountRaw)
-    const preservedInputs = {
-      ...(project.inputs || {}),
-      __discount_pct: activeDiscountPct,
-    }
-    const updatedSummary = {
+    const payloadSummary = {
       ...savedBaseSummary,
       discount_request: newRequest,
-      discount_pct: activeDiscountPct,
+      _discount_request_only: true,
     }
-    const finalSales = Number(project.total ?? savedBaseSummary.sales ?? 0)
+    const cleanClientSummary = {
+      ...savedBaseSummary,
+      discount_request: newRequest,
+    }
     try {
       await api.projectUpdate(
         session.token,
         project.id,
         project.name,
         project.status,
-        cleanOverrides(wb, preservedInputs),
-        project.formula_overrides || formulaOverrides,
-        finalSales,
-        updatedSummary,
-        `Staff @${session.username} submitted discount authorization request for ${pct}%`,
+        project.inputs || {},
+        project.formula_overrides || {},
+        project.total ?? savedBaseSummary.sales ?? 0,
+        payloadSummary,
+        `Staff @${session.username} submitted discount authorization request for ${cleanPct}%`,
       )
-      onProjectUpdated({ ...project, inputs: cleanOverrides(wb, preservedInputs), summary: updatedSummary, total: finalSales })
-      toast(`Discount approval request for ${pct}% sent to Owner and Administrators!`)
+      setSharedReqPctInput('')
+      onProjectUpdated({ ...project, summary: cleanClientSummary })
+      toast(`Discount approval request for ${cleanPct}% sent to Owner and Administrators!`)
     } catch (e) {
       toast((e as Error).message, 'err')
     } finally {
@@ -1571,128 +1566,143 @@ export function CalculatorPage({
     }
   }
 
-
-
-  const handleApproveDiscountRequest = async () => {
-
+  const decideDiscountRequest = async (decision: 'approved' | 'rejected') => {
     if (!discountRequest) return
-
-    const approvedPct = discountRequest.requested_pct
-
+    const isApprove = decision === 'approved'
+    const targetPct = isApprove ? Number(discountRequest.requested_pct) : Math.min(10, discountPct)
     const updatedRequest = {
-
       ...discountRequest,
-
-      status: 'approved' as const,
-
+      status: decision,
       decided_by: session.username,
-
       decided_at: new Date().toISOString(),
-
     }
 
-    const updatedSystems = systems.map((s) => ({
+    const nextOverrides = { ...overrides, __discount_pct: targetPct }
+    const cleanedNext = cleanOverrides(wb, nextOverrides)
+    const liveSys = getEffectiveSystems(nextOverrides, formulaOverrides).map((s) => ({
       ...s,
-      discountPct: approvedPct,
-      overrides: { ...(s.overrides || {}), __discount_pct: approvedPct },
+      discountPct: targetPct,
+      overrides: { ...(s.overrides || {}), __discount_pct: targetPct },
     }))
+    const sysPayload = liveSys.map((sys, idx) => ({
+      name: sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`,
+      quantity: sys.quantity || 1,
+      unit: sys.unit || 'SET',
+      includeInstallation: sys.includeInstallation ?? includeInstallation,
+      extraAmount: sys.extraAmount ?? (idx === activeSystemIdx ? extraAmount : 0),
+      overrides: idx === activeSystemIdx ? cleanedNext : (sys.overrides || {}),
+      formulaOverrides: idx === activeSystemIdx ? formulaOverrides : (sys.formulaOverrides || {}),
+      c2c_overrides: sys.c2c_overrides || {},
+      c2c_formula_overrides: sys.c2c_formula_overrides || {},
+    }))
+
+    setOverrides(nextOverrides)
+    setDiscountInput(String(targetPct))
+    setSystems(liveSys)
+
+    let serverSummary: any = null
+    let finalSystems = liveSys
+    let finalSales = effectiveProjectSales
+    let freshServerRes: any = null
+
+    try {
+      const tplDefs = project.template_snapshot?.definition ? extractTemplateDefaults(project.template_snapshot) : {}
+      const tplForms = project.template_snapshot?.definition ? extractTemplateFormulaOverrides(project.template_snapshot) : {}
+      const serverRes = await api.serverCalculate(session.token, {
+        org_id: org.id,
+        project_id: project.id,
+        client_id: project.summary?.client_id || project.summary?.client_info?.client_id || undefined,
+        inputs: cleanedNext,
+        active_system_idx: activeSystemIdx,
+        profit_pct: profitPct,
+        discount_pct: targetPct,
+        include_installation: includeInstallation,
+        extra_amount: extraAmount,
+        systems: sysPayload.length > 0 ? sysPayload : undefined,
+        special_discount: specialDiscount,
+        formula_overrides: { ...tplForms, ...formulaOverrides },
+        template_defaults: tplDefs,
+      }, org.id)
+      if (serverRes?.summary) {
+        freshServerRes = serverRes
+        const gstFactor = specialDiscount ? 1 : 1.18
+        serverSummary = {
+          ...serverRes.summary,
+          profitPct,
+          discountPct: targetPct,
+        }
+        finalSystems = Array.isArray(serverRes.systems) && serverRes.systems.length > 0
+          ? serverRes.systems.map((ss: any, idx: number) => ({
+              ...(liveSys[idx] || {}),
+              ...ss,
+              discountPct: targetPct,
+              overrides: { ...((liveSys[idx]?.overrides || ss.overrides) || {}), __discount_pct: targetPct },
+            }))
+          : liveSys
+        finalSales = serverRes.computed_total !== undefined
+          ? Math.round(Number(serverRes.computed_total) * gstFactor)
+          : Math.round((serverRes.summary.beforeGst || 0) * gstFactor)
+      }
+    } catch {
+      // Fallback cleanly to synchronous workbook math if server calculate fails
+    }
+
+    if (!serverSummary) {
+      const activeSum = summarize(wb, profitPct, targetPct, includeInstallation, extraAmount, specialDiscount)
+      serverSummary = activeSum
+      const prevMult = Math.max(0.01, 1 - discountPct / 100)
+      finalSales = liveSys.length > 1 && effectiveProjectSales > 0
+        ? Math.round((effectiveProjectSales / prevMult) * (1 - targetPct / 100))
+        : activeSum.sales
+    }
+
     const updatedSummary = {
       ...project.summary,
-      ...summary,
+      ...serverSummary,
       discount_request: updatedRequest,
-      systems: updatedSystems,
+      systems: finalSystems,
       quotation_sets: compiledSets,
       profit_pct: profitPct,
-      discount_pct: approvedPct,
+      discount_pct: targetPct,
+      discountPct: targetPct,
+      sales: finalSales,
     }
-    const nextOverrides = { ...overrides, __discount_pct: approvedPct }
-    setOverrides(nextOverrides)
-    setSystems(updatedSystems)
-    const finalSales = effectiveProjectSales
+    const noteText = isApprove
+      ? `Owner/Admin approved ${targetPct}% discount requested by @${discountRequest.requested_by}`
+      : `Owner/Admin declined ${discountRequest.requested_pct}% discount request by @${discountRequest.requested_by}`
+
     try {
       await api.projectUpdate(
         session.token,
         project.id,
         name,
         status,
-        cleanOverrides(wb, nextOverrides),
+        cleanedNext,
         formulaOverrides,
         finalSales,
         updatedSummary,
-        `Owner/Admin approved ${approvedPct}% discount requested by @${discountRequest.requested_by}`,
+        noteText,
       )
-      onProjectUpdated({ ...project, summary: updatedSummary, total: finalSales })
-
-      toast(`Approved ${approvedPct}% discount for @${discountRequest.requested_by}`)
-
+      if (freshServerRes) setServerQuote(freshServerRes)
+      setSystems(finalSystems)
+      onProjectUpdated({
+        ...project,
+        inputs: cleanedNext,
+        summary: updatedSummary,
+        total: finalSales,
+      })
+      toast(
+        isApprove
+          ? `Approved ${targetPct}% discount for @${discountRequest.requested_by}`
+          : `Declined ${discountRequest.requested_pct}% discount request`,
+      )
     } catch (e) {
-
       toast((e as Error).message, 'err')
-
     }
-
   }
 
-
-
-  const handleRejectDiscountRequest = async () => {
-
-    if (!discountRequest) return
-
-    const updatedRequest = {
-
-      ...discountRequest,
-
-      status: 'rejected' as const,
-
-      decided_by: session.username,
-
-      decided_at: new Date().toISOString(),
-
-    }
-
-    const fallbackPct = Math.min(10, discountPct)
-    const updatedSystems = systems.map((s) => ({
-      ...s,
-      discountPct: fallbackPct,
-      overrides: { ...(s.overrides || {}), __discount_pct: fallbackPct },
-    }))
-    const updatedSummary = {
-      ...project.summary,
-      ...summary,
-      discount_request: updatedRequest,
-      systems: updatedSystems,
-      quotation_sets: compiledSets,
-      profit_pct: profitPct,
-      discount_pct: fallbackPct,
-    }
-    const nextOverrides = { ...overrides, __discount_pct: fallbackPct }
-    setOverrides(nextOverrides)
-    setSystems(updatedSystems)
-    const finalSales = effectiveProjectSales
-    try {
-      await api.projectUpdate(
-        session.token,
-        project.id,
-        name,
-        status,
-        cleanOverrides(wb, nextOverrides),
-        formulaOverrides,
-        finalSales,
-        updatedSummary,
-        `Owner/Admin declined ${discountRequest.requested_pct}% discount request by @${discountRequest.requested_by}`,
-      )
-      onProjectUpdated({ ...project, summary: updatedSummary, total: finalSales })
-
-      toast(`Declined ${discountRequest.requested_pct}% discount request`)
-
-    } catch (e) {
-
-      toast((e as Error).message, 'err')
-
-    }
-
-  }
+  const handleApproveDiscountRequest = () => decideDiscountRequest('approved')
+  const handleRejectDiscountRequest = () => decideDiscountRequest('rejected')
 
 
 
@@ -4277,6 +4287,78 @@ export function CalculatorPage({
   const isApprovedLocked = isWonOrderStatus(status)
   const isSharedLocked = Boolean(project.summary?.shared_locked || project.summary?.locked_after_share || (status as string) === 'shared')
   const isStaffRateLocked = !isAdminOrOwner && isSharedLocked
+
+  const renderStaffDiscountApprovalBox = () => {
+    const liveTargetPct = Math.max(discountPct, summary.discountPct || 0)
+    const sameAsReq = discountRequest && Math.abs(Number(discountRequest.requested_pct) - liveTargetPct) < 0.01
+    const showPending = discountRequest?.status === 'pending' && (liveTargetPct <= MAX_STAFF_DISCOUNT_PCT || sameAsReq)
+    const showApproved = discountRequest?.status === 'approved' && (liveTargetPct <= MAX_STAFF_DISCOUNT_PCT || sameAsReq)
+    const showRejected = discountRequest?.status === 'rejected' && (liveTargetPct <= MAX_STAFF_DISCOUNT_PCT || sameAsReq)
+    const customReqNum = parseFloat(sharedReqPctInput)
+    if (!showPending && !showApproved && !showRejected && liveTargetPct <= MAX_STAFF_DISCOUNT_PCT && !isStaffRateLocked) {
+      return null
+    }
+    return (
+      <div style={{ marginTop: '8px', padding: '9px 12px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px' }}>
+        {showPending ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontSize: '12px' }}>
+            <span>⏳</span>
+            <div><strong>Request Sent ({discountRequest!.requested_pct}%)</strong> — Waiting for Owner/Admin approval.</div>
+          </div>
+        ) : showApproved ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#166534', fontSize: '12px' }}>
+            <span>✓</span>
+            <div><strong>{discountRequest!.requested_pct}% Discount Approved</strong> by @{discountRequest!.decided_by}</div>
+          </div>
+        ) : showRejected ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#991b1b', fontSize: '12px' }}>
+            <span>✕</span>
+            <div><strong>{discountRequest!.requested_pct}% Discount Declined</strong> by @{discountRequest!.decided_by}.</div>
+          </div>
+        ) : isStaffRateLocked && !isApprovedLocked ? (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '12px', color: '#92400e' }}>Ask Owner permission for &gt;10% discount:</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <input
+                type="number"
+                min={11}
+                max={99}
+                step={1}
+                placeholder="e.g. 15"
+                value={sharedReqPctInput}
+                onChange={(e) => setSharedReqPctInput(e.target.value)}
+                style={{ width: 68, height: 28, padding: '2px 6px', fontSize: 12 }}
+              />
+              <button
+                type="button"
+                className="btn primary sm"
+                style={{ background: '#d97706', borderColor: '#b45309', fontSize: '12px', padding: '4px 10px' }}
+                disabled={isSendingDiscountRequest || isNaN(customReqNum) || customReqNum <= MAX_STAFF_DISCOUNT_PCT || customReqNum >= 100}
+                onClick={() => handleSendDiscountRequest(customReqNum)}
+              >
+                {isSendingDiscountRequest ? 'Sending...' : 'Ask Owner'}
+              </button>
+            </div>
+          </div>
+        ) : liveTargetPct > MAX_STAFF_DISCOUNT_PCT ? (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ fontSize: '12px', color: '#92400e' }}>
+              ⚠️ <b>{liveTargetPct}%</b> exceeds standard 10% limit.
+            </div>
+            <button
+              type="button"
+              className="btn primary sm"
+              style={{ background: '#d97706', borderColor: '#b45309', fontSize: '12px', padding: '4px 10px' }}
+              onClick={() => handleSendDiscountRequest(liveTargetPct)}
+              disabled={isSendingDiscountRequest || isApprovedLocked}
+            >
+              {isSendingDiscountRequest ? 'Sending Request...' : `Send Request for ${liveTargetPct}% Discount`}
+            </button>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
   const [isEditingMode, setIsEditingMode] = useState<boolean>(() => {
     if (isNewlyCreated && isAdminOrOwner) return true
     if (isNewlyCreated && !isApprovedLocked && !isStaffRateLocked) return true
@@ -7551,7 +7633,7 @@ export function CalculatorPage({
                               type="number"
                               className="margin-num-input discount-text"
                               value={discountInput}
-                              disabled={isApprovedLocked}
+                              disabled={isApprovedLocked || isStaffRateLocked}
                               min={0}
                               max={100}
                               step={1}
@@ -7561,6 +7643,7 @@ export function CalculatorPage({
                             <span className="margin-pct-tag discount-tag">%</span>
                           </div>
                         </div>
+                        {renderStaffDiscountApprovalBox()}
                       </td>
                       <td className="r font-mono font-bold text-danger" style={{ verticalAlign: 'middle', fontSize: '13px' }}>
                         -{inr2(allSystemsTotals.discountAmount)}
@@ -7702,87 +7785,7 @@ export function CalculatorPage({
 
 
 
-                    {Math.max(discountPct, summary.discountPct) > MAX_STAFF_DISCOUNT_PCT && (
-
-                      <div style={{ marginTop: '8px', padding: '9px 12px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px' }}>
-
-                        {discountRequest?.status === 'pending' && discountRequest.requested_pct === Math.max(discountPct, summary.discountPct) ? (
-
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontSize: '12px' }}>
-
-                            <span>⏳</span>
-
-                            <div>
-
-                              <strong>Request Sent ({discountRequest.requested_pct}%)</strong> — Waiting for Owner/Admin approval.
-
-                            </div>
-
-                          </div>
-
-                        ) : discountRequest?.status === 'approved' && discountRequest.requested_pct === Math.max(discountPct, summary.discountPct) ? (
-
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#166534', fontSize: '12px' }}>
-
-                            <span>✓</span>
-
-                            <div>
-
-                              <strong>{discountRequest.requested_pct}% Discount Approved</strong> by @{discountRequest.decided_by}
-
-                            </div>
-
-                          </div>
-
-                        ) : discountRequest?.status === 'rejected' && discountRequest.requested_pct === Math.max(discountPct, summary.discountPct) ? (
-
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#991b1b', fontSize: '12px' }}>
-
-                            <span>✕</span>
-
-                            <div>
-
-                              <strong>{discountRequest.requested_pct}% Discount Declined</strong> by @{discountRequest.decided_by}.
-
-                            </div>
-
-                          </div>
-
-                        ) : (
-
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-
-                            <div style={{ fontSize: '12px', color: '#92400e' }}>
-
-                              ⚠️ <b>{discountPct}%</b> exceeds standard 10% limit.
-
-                            </div>
-
-                            <button
-
-                              type="button"
-
-                              className="btn primary sm"
-
-                              style={{ background: '#d97706', borderColor: '#b45309', fontSize: '12px', padding: '4px 10px' }}
-
-                              onClick={() => handleSendDiscountRequest(discountPct)}
-
-                              disabled={isSendingDiscountRequest || isApprovedLocked || isStaffRateLocked}
-
-                            >
-
-                              {isSendingDiscountRequest ? 'Sending Request...' : `Send Request for ${discountPct}% Discount`}
-
-                            </button>
-
-                          </div>
-
-                        )}
-
-                      </div>
-
-                    )}
+                    {renderStaffDiscountApprovalBox()}
 
                   </td>
 

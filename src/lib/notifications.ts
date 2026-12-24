@@ -142,6 +142,12 @@ export function getNotificationHeadline(item: OrgNotificationItem): string {
       return 'Recalculated pricing'
     case 'pdf_saved':
       return 'Saved Quotation PDF'
+    case 'discount_requested':
+      return 'Requested Discount Approval'
+    case 'discount_approved':
+      return 'Approved Discount Request'
+    case 'discount_rejected':
+      return 'Declined Discount Request'
     case 'pdf_downloaded':
       return det.what ? `Downloaded ${det.what}` : 'Downloaded Shearing Size PDF'
     case 'excel_downloaded':

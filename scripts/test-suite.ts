@@ -8369,7 +8369,8 @@ async function runAllTests() {
         !sqlTxt.includes('v_in_order_changes') ||
         !sqlTxt.includes('v_in_log_kind') ||
         !sqlTxt.includes("'actor_role', v_role") ||
-        !sqlTxt.includes("array['_order_transition_only', 'order_changes', 'log_kind']") ||
+        !(sqlTxt.includes("array['_order_transition_only', 'order_changes', 'log_kind']") ||
+          sqlTxt.includes("array['_order_transition_only', '_discount_request_only', 'order_changes', 'log_kind']")) ||
         !sqlTxt.includes("if clean_action not in ('pdf_downloaded', 'excel_downloaded')")
       ) {
         failures123.push(`${label} missing SQL support for Floor Operator / Order Pipeline activity & download audit`)
@@ -9164,6 +9165,60 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(136, 'Updates UI, Delete One/All, Staff Filter & Per-QTN Change Icon', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 137: Discount Approvals End-to-End (_discount_request_only + Server Calc)
+  // ============================================================================
+  try {
+    const failures137: string[] = []
+    const sql137 = fs.readFileSync('supabase/patch_discount_approvals.sql', 'utf8')
+    const schema137 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const cpSrc137 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const apSrc137 = fs.readFileSync('src/components/pages/ApprovalsPage.tsx', 'utf8')
+    const notifSrc137 = fs.readFileSync('src/lib/notifications.ts', 'utf8')
+
+    // 1. SQL atomic _discount_request_only & activity/notification logging
+    for (const [label, src] of [['patch_discount_approvals.sql', sql137], ['schema.sql', schema137]] as const) {
+      if (
+        !src.includes("v_is_discount_request_only boolean := coalesce((p_summary->>'_discount_request_only')::boolean, false)") ||
+        !src.includes("v_act_name := 'discount_requested'") ||
+        !src.includes("v_act_name := 'discount_approved'") ||
+        !src.includes("'discount_requested'")
+      ) {
+        failures137.push(`${label} missing atomic _discount_request_only or discount notification logging`)
+      }
+    }
+
+    // 2. CalculatorPage renders shared renderStaffDiscountApprovalBox in single & multi-system + recalculates on approve
+    const boxCallCount = (cpSrc137.match(/renderStaffDiscountApprovalBox\(\)/g) || []).length
+    if (
+      !cpSrc137.includes('const renderStaffDiscountApprovalBox') ||
+      boxCallCount < 2 || // 2 call sites: multi-system & single-system
+      !cpSrc137.includes('_discount_request_only: true') ||
+      !cpSrc137.includes('decideDiscountRequest') ||
+      !cpSrc137.includes('Ask Owner')
+    ) {
+      failures137.push('CalculatorPage missing unified Staff discount request box or server-recalculated approval')
+    }
+
+    // 3. ApprovalsPage loads full project and calls api.serverCalculate before saving decision
+    if (
+      !apSrc137.includes('api.projectGet(session.token, item.project.id)') ||
+      !apSrc137.includes('api.serverCalculate(session.token') ||
+      !notifSrc137.includes("case 'discount_requested':")
+    ) {
+      failures137.push('ApprovalsPage or notifications.ts missing full-project recalculation or discount headline')
+    }
+
+    if (failures137.length === 0) {
+      logResult(137, 'Discount Approvals End-to-End (_discount_request_only + Server Calc)', 'PASSED',
+        'Verified atomic _discount_request_only SQL path (own + shared quotes), multi-system & single-system Staff request boxes, live notifications, and server-recalculated Owner/Admin approvals.')
+    } else {
+      logResult(137, 'Discount Approvals End-to-End (_discount_request_only + Server Calc)', 'FAILED', failures137.join(' | '))
+    }
+  } catch (e) {
+    logResult(137, 'Discount Approvals End-to-End (_discount_request_only + Server Calc)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')
