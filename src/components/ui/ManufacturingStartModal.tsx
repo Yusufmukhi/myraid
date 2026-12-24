@@ -29,6 +29,7 @@ interface Props {
   wb?: Workbook | null
   members: Member[]
   vendors: OrderVendor[]
+  nextOrderNoPreview?: string
   saving?: boolean
   onVendorAdded: (vendor: OrderVendor) => void
   onVendorDeleted?: (vendorId: string) => void
@@ -45,6 +46,7 @@ export function ManufacturingStartModal({
   wb,
   members,
   vendors,
+  nextOrderNoPreview,
   saving = false,
   onVendorAdded,
   onVendorDeleted,
@@ -146,6 +148,8 @@ export function ManufacturingStartModal({
   }
 
   const busy = saving || submitting
+  const fallbackOrdLabel = nextOrderNoPreview || 'ORD-0240'
+  const effectiveOrdDisplay = draft.order_no?.trim() || `${fallbackOrdLabel} (Auto)`
 
   return (
     <div className="overlay" onMouseDown={() => !busy && onCancel()}>
@@ -158,9 +162,25 @@ export function ManufacturingStartModal({
       >
         <div className="dialog-header" style={{ paddingBottom: 10 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 16 }}>Start Manufacturing</h3>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>Start Manufacturing</h3>
+              <span
+                className="font-mono"
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: '#eff6ff',
+                  color: '#1d4ed8',
+                  border: '1px solid #bfdbfe',
+                }}
+              >
+                {effectiveOrdDisplay}
+              </span>
+            </div>
             <span className="tiny muted">
-              Enter a custom Order No or leave blank to auto-assign next ORD, then start production
+              Enter a custom Order No or leave blank to auto-assign {fallbackOrdLabel}, then start production
             </span>
           </div>
           <button type="button" className="btn ghost sm" disabled={busy} onClick={onCancel} aria-label="Close modal">
@@ -185,8 +205,8 @@ export function ManufacturingStartModal({
             >
               <div>
                 <div className="tiny muted">Order No</div>
-                <strong className="font-mono" style={{ color: '#0f172a' }}>
-                  {draft.order_no?.trim() || 'Auto (Next ORD)'}
+                <strong className="font-mono" style={{ color: draft.order_no?.trim() ? '#0f172a' : '#1d4ed8' }}>
+                  {effectiveOrdDisplay}
                 </strong>
               </div>
               <div>
@@ -227,11 +247,23 @@ export function ManufacturingStartModal({
             {/* Editable Fields Grid */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
-                Order No (Optional — Leave blank for auto ORD)
+                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <span>Order No (Optional — Leave blank for auto ORD)</span>
+                  {!draft.order_no?.trim() && (
+                    <button
+                      type="button"
+                      className="btn ghost xs font-mono"
+                      onClick={() => setDraft((d) => ({ ...d, order_no: fallbackOrdLabel }))}
+                      style={{ color: '#1d4ed8', fontWeight: 700, padding: '1px 6px' }}
+                    >
+                      Use {fallbackOrdLabel}
+                    </button>
+                  )}
+                </span>
                 <input
                   type="text"
                   className="input sm font-mono"
-                  placeholder="Auto (Next ORD) or enter custom Order No (e.g. ORD-0105)"
+                  placeholder={`Auto (${fallbackOrdLabel}) or enter custom Order No (e.g. ORD-0245)`}
                   value={draft.order_no || ''}
                   onChange={(e) => setDraft((d) => ({ ...d, order_no: e.target.value }))}
                   style={{ width: '100%', marginTop: 3 }}

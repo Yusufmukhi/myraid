@@ -737,6 +737,16 @@ export function getOrderNumberSeq(orderNo?: string | null): number {
   return m ? parseInt(m[1], 10) || 0 : 0
 }
 
+export function predictNextOrderNumber(projects?: Array<Partial<Project>> | null): string {
+  let maxSeq = 0
+  for (const p of projects || []) {
+    const seq = getOrderNumberSeq(p?.summary?.order_details?.order_no)
+    if (seq > maxSeq) maxSeq = seq
+  }
+  const nextSeq = Math.max(maxSeq + 1, 240)
+  return `ORD-${String(nextSeq).padStart(4, '0')}`
+}
+
 export function sortOrdersNewestFirst<T extends { project: Project; details: OrderDetails }>(
   rows: T[],
   stage: 'pending' | 'manufacturing' | 'dispatched' | 'completed',

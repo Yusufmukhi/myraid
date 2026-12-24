@@ -8849,6 +8849,56 @@ async function runAllTests() {
     logResult(131, 'Clean Start Mfg Form & Single-Line Color Combobox (Add + Delete)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 132: ORD Number Preview & Badge Display in Start Mfg & Pending Modals
+  // ============================================================================
+  try {
+    const failures132: string[] = []
+    const { predictNextOrderNumber } = await import('../src/lib/orderWorkflow')
+    const mfgSrc132 = fs.readFileSync('src/components/ui/ManufacturingStartModal.tsx', 'utf8')
+    const pendSrc132 = fs.readFileSync('src/components/ui/PendingOrderModal.tsx', 'utf8')
+    const opSrc132 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+
+    // 1. predictNextOrderNumber respects 240 floor & increments above existing highest ORD
+    if (
+      predictNextOrderNumber([]) !== 'ORD-0240' ||
+      predictNextOrderNumber([{ summary: { order_details: { order_no: 'ORD-0099' } } } as any]) !== 'ORD-0240' ||
+      predictNextOrderNumber([
+        { summary: { order_details: { order_no: 'ORD-0240' } } } as any,
+        { summary: { order_details: { order_no: 'ORD-0245' } } } as any,
+      ]) !== 'ORD-0246'
+    ) {
+      failures132.push('predictNextOrderNumber did not compute 240 floor / next increment accurately')
+    }
+
+    // 2. Both modals show ORD number badge, summary box ORD, and quick Use ORD button
+    for (const [label, src] of [
+      ['ManufacturingStartModal', mfgSrc132],
+      ['PendingOrderModal', pendSrc132],
+    ] as const) {
+      if (
+        !src.includes('effectiveOrdDisplay') ||
+        !src.includes('nextOrderNoPreview') ||
+        !src.includes('Use {fallbackOrdLabel}')
+      ) {
+        failures132.push(`${label} missing visible ORD number preview badge or quick-fill button`)
+      }
+    }
+
+    if (!opSrc132.includes('nextOrderNoPreview={nextOrderNoPreview}')) {
+      failures132.push('OrderPipelinePage missing nextOrderNoPreview wiring to modals')
+    }
+
+    if (failures132.length === 0) {
+      logResult(132, 'ORD Number Preview & Badge Display in Start Mfg & Pending Modals', 'PASSED',
+        'Verified predictNextOrderNumber (ORD-0240 floor + max+1) and live ORD badge, context bar display, placeholder, and Use ORD button in both ManufacturingStartModal & PendingOrderModal.')
+    } else {
+      logResult(132, 'ORD Number Preview & Badge Display in Start Mfg & Pending Modals', 'FAILED', failures132.join(' | '))
+    }
+  } catch (e) {
+    logResult(132, 'ORD Number Preview & Badge Display in Start Mfg & Pending Modals', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

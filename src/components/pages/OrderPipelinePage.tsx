@@ -27,6 +27,7 @@ import {
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
+  predictNextOrderNumber,
   recordOrderChange,
   removeFloorTask,
   removeOrderPayment,
@@ -305,6 +306,7 @@ export function OrderPipelinePage({
   const transporters = useMemo(() => vendors.filter((v) => v.kind === 'transporter'), [vendors])
   const [colorRevision, setColorRevision] = useState(0)
   const savedColorItems = useMemo(() => vendors.filter((v) => v.kind === 'color'), [vendors])
+  const nextOrderNoPreview = useMemo(() => predictNextOrderNumber(projects), [projects])
   const colorOptions = useMemo(
     () => mergeOrderColorOptions(vendors, org.id),
     [vendors, org.id, colorRevision],
@@ -4865,6 +4867,7 @@ export function OrderPipelinePage({
         actorUsername={session.username}
         wb={wb}
         vendors={vendors}
+        nextOrderNoPreview={nextOrderNoPreview}
         saving={savingId === pendingPopupProject?.id}
         onVendorAdded={(created) =>
           setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])
@@ -4886,6 +4889,7 @@ export function OrderPipelinePage({
         wb={wb}
         members={members}
         vendors={vendors}
+        nextOrderNoPreview={nextOrderNoPreview}
         saving={savingId === mfgStartPopupProject?.id}
         onVendorAdded={(created) =>
           setVendors((prev) => [...prev.filter((v) => v.id !== created.id), created])

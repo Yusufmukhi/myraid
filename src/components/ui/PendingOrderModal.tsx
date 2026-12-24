@@ -8,6 +8,7 @@ import {
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
+  predictNextOrderNumber,
   recordOrderChange,
 } from '../../lib/orderWorkflow'
 import {
@@ -27,6 +28,7 @@ interface Props {
   actorUsername?: string
   wb?: Workbook | null
   vendors?: OrderVendor[]
+  nextOrderNoPreview?: string
   saving?: boolean
   onVendorAdded?: (vendor: OrderVendor) => void
   onVendorDeleted?: (vendorId: string) => void
@@ -42,6 +44,7 @@ export function PendingOrderModal({
   actorUsername,
   wb,
   vendors: externalVendors,
+  nextOrderNoPreview,
   saving = false,
   onVendorAdded,
   onVendorDeleted,
@@ -51,6 +54,7 @@ export function PendingOrderModal({
   const { toast } = useUI()
   const [members, setMembers] = useState<Member[]>([])
   const [localVendors, setLocalVendors] = useState<OrderVendor[]>([])
+  const [fetchedNextOrd, setFetchedNextOrd] = useState<string>('')
   const [draft, setDraft] = useState<OrderDetails>({})
   const [remDate, setRemDate] = useState('')
   const [remNote, setRemNote] = useState('')
@@ -95,11 +99,18 @@ export function PendingOrderModal({
           })
           .catch(() => {})
       }
+      if (!nextOrderNoPreview) {
+        api.projectList(token, org.id, false)
+          .then((list) => {
+            if (mounted && Array.isArray(list)) setFetchedNextOrd(predictNextOrderNumber(list))
+          })
+          .catch(() => {})
+      }
     }
     return () => {
       mounted = false
     }
-  }, [open, project, org?.id, token, wb, externalVendors])
+  }, [open, project, org?.id, token, wb, externalVendors, nextOrderNoPreview])
 
   const effectiveVendors = useMemo(
     () => [...(externalVendors || []), ...localVendors],
@@ -198,6 +209,8 @@ export function PendingOrderModal({
   }
 
   const busy = saving || submitting
+  const fallbackOrdLabel = nextOrderNoPreview || fetchedNextOrd || 'ORD-0240'
+  const effectiveOrdDisplay = draft.order_no?.trim() || `${fallbackOrdLabel} (Auto)`
 
   return (
     <div className="overlay" onMouseDown={() => !busy && onCancel()}>
@@ -210,7 +223,23 @@ export function PendingOrderModal({
       >
         <div className="dialog-header" style={{ paddingBottom: 10 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 16 }}>Move to Pending Order</h3>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0, fontSize: 16 }}>Move to Pending Order</h3>
+              <span
+                className="font-mono"
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: '#eff6ff',
+                  color: '#1d4ed8',
+                  border: '1px solid #bfdbfe',
+                }}
+              >
+                {effectiveOrdDisplay}
+              </span>
+            </div>
             <span className="tiny muted">Fill / verify order details for production tracking</span>
           </div>
           <button
@@ -239,6 +268,12 @@ export function PendingOrderModal({
                 fontSize: 12,
               }}
             >
+              <div>
+                <div className="tiny muted">Order No</div>
+                <strong className="font-mono" style={{ color: draft.order_no?.trim() ? '#0f172a' : '#1d4ed8' }}>
+                  {effectiveOrdDisplay}
+                </strong>
+              </div>
               <div>
                 <div className="tiny muted">QTN No</div>
                 <strong style={{ color: '#0f172a', wordBreak: 'break-word' }}>{qtnNo}</strong>
@@ -270,11 +305,23 @@ export function PendingOrderModal({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               {isAdminOrOwner && (
                 <label className="tiny font-bold" style={{ gridColumn: '1 / -1' }}>
-                  Order No (Optional)
+                  <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <span>Order No (Optional)</span>
+                    {!draft.order_no?.trim() && (
+                      <button
+                        type="button"
+                        className="btn ghost xs font-mono"
+                        onClick={() => setDraft((d) => ({ ...d, order_no: fallbackOrdLabel }))}
+                        style={{ color: '#1d4ed8', fontWeight: 700, padding: '1px 6px' }}
+                      >
+                        Use {fallbackOrdLabel}
+                      </button>
+                    )}
+                  </span>
                   <input
                     type="text"
                     className="input sm font-mono"
-                    placeholder="Leave blank to auto-assign on Start Mfg, or enter Order No (e.g. ORD-0105)"
+                    placeholder={`Auto on Start Mfg (${fallbackOrdLabel}) or enter Order No (e.g. ORD-0245)`}
                     value={draft.order_no || ''}
                     onChange={(e) => setDraft((d) => ({ ...d, order_no: e.target.value }))}
                     style={{ width: '100%', marginTop: 3 }}
