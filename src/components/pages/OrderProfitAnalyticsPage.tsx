@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 // xlsx-js-style is loaded dynamically on export click to keep initial bundles small
 import { api, Member, Org, Project, Session } from '../../lib/api'
 import { Workbook } from '../../lib/engine'
-import { fetchClientsFromSupabase, getSavedClients } from '../../lib/clientDirectory'
+import { fetchClientsFromSupabase, getSavedClients, SavedClient } from '../../lib/clientDirectory'
 import { count, inr, kg, timeAgo } from '../../lib/format'
 import { getProjectFiscalYear } from '../../lib/revision'
 import {
@@ -10,10 +10,13 @@ import {
   aggregateOrderAnalytics,
   analyzeOrderMetrics,
   buildProfitSteelAnalyticsWorkbook,
+  ORDER_ANALYTICS_STAGE_OPTIONS,
+  OrderAnalyticsStage,
   OrderMetricRow,
 } from '../../lib/orderAnalytics'
 import { getOrderStageColors } from '../../lib/orderWorkflow'
 import { useOrgSync } from '../../lib/orgSync'
+import { MultiSelectFilter, MultiSelectOption } from '../MultiSelectFilter'
 import { Spinner, useUI } from '../ui'
 
 interface Props {
@@ -25,7 +28,7 @@ interface Props {
   onOpenProject: (projectId: string) => void
 }
 
-type StatusSlice = 'won' | 'loss' | 'won_loss' | 'active' | 'all'
+type StatusSlice = 'won' | 'loss' | 'won_loss' | 'active' | 'all' | 'custom'
 type TimeSlice = 'overall' | 'fy' | 'year' | 'month'
 type SortMode = 'newest' | 'c2c_profit_desc' | 'value_desc' | 'steel_desc' | 'ratio_desc'
 
@@ -44,14 +47,18 @@ export function OrderProfitAnalyticsPage({
   const [loading, setLoading] = useState(true)
   const [projects, setProjects] = useState<Project[]>([])
   const [members, setMembers] = useState<Member[]>([])
+  const [savedClients, setSavedClients] = useState<SavedClient[]>([])
   const [clientNameById, setClientNameById] = useState<Map<string, string>>(new Map())
 
   const [statusSlice, setStatusSlice] = useState<StatusSlice>('won')
+  const [selectedStages, setSelectedStages] = useState<OrderAnalyticsStage[]>([])
   const [timeSlice, setTimeSlice] = useState<TimeSlice>('overall')
   const [selectedFy, setSelectedFy] = useState<string>('')
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
   const [selectedMonth, setSelectedMonth] = useState<string>(() => new Date().toISOString().slice(0, 7))
-  const [staffFilter, setStaffFilter] = useState<string>('all')
+  const [selectedStaff, setSelectedStaff] = useState<string[]>([])
+  const [selectedClients, setSelectedClients] = useState<string[]>([])
+  const [selectedReferences, setSelectedReferences] = useState<string[]>([])
   const [search, setSearch] = useState<string>('')
   const [sortBy, setSortBy] = useState<SortMode>('newest')
   const [expandedOrderIds, setExpandedOrderIds] = useState<Set<string>>(new Set())
@@ -60,15 +67,19 @@ export function OrderProfitAnalyticsPage({
     const silent = silentArg === true
     try {
       if (!silent) setLoading(true)
-      const [projList, memberList] = await Promise.all([
+      const [projList, memberList, fetchedClients] = await Promise.all([
         api.projectList(session.token, org.id, true),
         api.orgMembers(session.token, org.id).catch(() => []),
         fetchClientsFromSupabase(session.token, org.id).catch(() => []),
       ])
       setProjects(Array.isArray(projList) ? projList : [])
       setMembers(Array.isArray(memberList) ? memberList : [])
+      const clientList = Array.isArray(fetchedClients) && fetchedClients.length > 0
+        ? fetchedClients
+        : getSavedClients(org.id)
+      setSavedClients(clientList)
       const map = new Map<string, string>()
-      for (const c of getSavedClients(org.id)) {
+      for (const c of clientList) {
         if (c.id && c.name) map.set(c.id, c.name)
       }
       setClientNameById(map)
@@ -140,12 +151,16 @@ export function OrderProfitAnalyticsPage({
   const analyzedOrders = useMemo<OrderMetricRow[]>(() => {
     const useActualWb = wb && wb.sheets.size > 1 ? wb : null
     const useC2cWb = c2cWb && c2cWb.sheets.size > 1 ? c2cWb : null
-    return (projects || []).map((p) => analyzeOrderMetrics(p, useActualWb, useC2cWb, clientNameById))
-  }, [projects, wb, c2cWb, worksheetsLoaded, clientNameById])
+    return (projects || []).map((p) => analyzeOrderMetrics(p, useActualWb, useC2cWb, clientNameById, savedClients))
+  }, [projects, wb, c2cWb, worksheetsLoaded, clientNameById, savedClients])
 
-  // Scope filter (Time + Staff + Search — BEFORE status filter so Won vs Lost comparison is exact for this scope)
+  // Scope filter (Time + Staff + Client + Reference + Search — BEFORE stage/status filter so Won vs Lost & stage counts match this scope)
   const scopedOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
+    const staffSet = new Set(selectedStaff.map((s) => s.toLowerCase()))
+    const clientSet = new Set(selectedClients.map((c) => c.toLowerCase()))
+    const refSet = new Set(selectedReferences.map((r) => r.toLowerCase()))
+
     return analyzedOrders.filter((row) => {
       if (timeSlice !== 'overall') {
         if (timeSlice === 'fy' && selectedFy) {
@@ -157,19 +172,31 @@ export function OrderProfitAnalyticsPage({
           if (timeSlice === 'month' && d.toISOString().slice(0, 7) !== selectedMonth) return false
         }
       }
-      if (staffFilter !== 'all' && row.createdBy.toLowerCase() !== staffFilter.toLowerCase()) {
+      if (staffSet.size > 0 && !staffSet.has(row.createdBy.toLowerCase())) {
         return false
       }
+      if (clientSet.size > 0 && !clientSet.has(row.clientName.trim().toLowerCase())) {
+        return false
+      }
+      if (refSet.size > 0) {
+        const refNorm = row.referralSource.trim().toLowerCase()
+        const wantsNone = refSet.has('__none__') && !refNorm
+        if (!wantsNone && (!refNorm || !refSet.has(refNorm))) {
+          return false
+        }
+      }
       if (q) {
-        const hay = `${row.name} ${row.qtnNo} ${row.clientName} ${row.createdBy}`.toLowerCase()
+        const hay = `${row.name} ${row.qtnNo} ${row.orderNo} ${row.clientName} ${row.referralSource} ${row.createdBy} ${row.statusLabel}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
     })
-  }, [analyzedOrders, timeSlice, selectedFy, selectedYear, selectedMonth, staffFilter, search])
+  }, [analyzedOrders, timeSlice, selectedFy, selectedYear, selectedMonth, selectedStaff, selectedClients, selectedReferences, search])
 
   const filteredOrders = useMemo(() => {
+    const stageSet = new Set(selectedStages)
     const list = scopedOrders.filter((r) => {
+      if (statusSlice === 'custom' && stageSet.size > 0) return stageSet.has(r.orderStage)
       if (statusSlice === 'won') return r.statusBucket === 'won'
       if (statusSlice === 'loss') return r.statusBucket === 'loss'
       if (statusSlice === 'won_loss') return r.statusBucket === 'won' || r.statusBucket === 'loss'
@@ -184,20 +211,127 @@ export function OrderProfitAnalyticsPage({
       if (sortBy === 'ratio_desc') return b.c2cRatio - a.c2cRatio
       return new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime()
     })
-  }, [scopedOrders, statusSlice, sortBy])
+  }, [scopedOrders, statusSlice, selectedStages, sortBy])
 
   const analytics: AggregatedOrderAnalytics = useMemo(
     () => aggregateOrderAnalytics(filteredOrders, scopedOrders),
     [filteredOrders, scopedOrders],
   )
 
-  const staffOptions = useMemo(() => {
-    const set = new Set<string>()
+  const stageFilterOptions = useMemo<MultiSelectOption[]>(() => {
+    return ORDER_ANALYTICS_STAGE_OPTIONS.map((opt) => ({
+      value: opt.key,
+      label: opt.label,
+      count: analytics.stageCounts[opt.key] || 0,
+    }))
+  }, [analytics.stageCounts])
+
+  const staffOptions = useMemo<MultiSelectOption[]>(() => {
+    const map = new Map<string, { label: string; count: number }>()
     for (const r of analyzedOrders) {
-      if (r.createdBy) set.add(r.createdBy)
+      const key = (r.createdBy || 'Unknown').trim()
+      const low = key.toLowerCase()
+      const prev = map.get(low)
+      if (prev) prev.count += 1
+      else map.set(low, { label: memberDisplayMap.get(low) || key, count: 1 })
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b))
-  }, [analyzedOrders])
+    return Array.from(map.entries())
+      .map(([low, info]) => ({
+        value: low,
+        label: info.label,
+        sub: `@${low}`,
+        count: info.count,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label))
+  }, [analyzedOrders, memberDisplayMap])
+
+  const clientOptions = useMemo<MultiSelectOption[]>(() => {
+    const map = new Map<string, { label: string; count: number }>()
+    const addClient = (name: string, incCount: number) => {
+      const clean = name.trim()
+      if (!clean) return
+      const low = clean.toLowerCase()
+      const prev = map.get(low)
+      if (prev) prev.count += incCount
+      else map.set(low, { label: clean, count: incCount })
+    }
+    for (const r of analyzedOrders) addClient(r.clientName, 1)
+    for (const c of savedClients) {
+      if (c?.name) addClient(c.name, 0)
+    }
+    return Array.from(map.entries())
+      .map(([low, info]) => ({ value: low, label: info.label, count: info.count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+  }, [analyzedOrders, savedClients])
+
+  const referenceOptions = useMemo<MultiSelectOption[]>(() => {
+    const map = new Map<string, { label: string; count: number }>()
+    let noRefCount = 0
+    const addRef = (val: string, incCount: number) => {
+      const clean = val.trim()
+      if (!clean) {
+        noRefCount += incCount
+        return
+      }
+      const low = clean.toLowerCase()
+      const prev = map.get(low)
+      if (prev) prev.count += incCount
+      else map.set(low, { label: clean, count: incCount })
+    }
+    for (const r of analyzedOrders) addRef(r.referralSource, 1)
+    for (const c of savedClients) {
+      if (c?.referral_source) addRef(c.referral_source, 0)
+    }
+    const sorted = Array.from(map.entries())
+      .map(([low, info]) => ({ value: low, label: info.label, count: info.count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    return [{ value: '__none__', label: 'No Reference', count: noRefCount }, ...sorted]
+  }, [analyzedOrders, savedClients])
+
+  const toggleStageOption = (stage: OrderAnalyticsStage) => {
+    if (statusSlice !== 'custom') {
+      setStatusSlice('custom')
+      setSelectedStages([stage])
+      return
+    }
+    const next = selectedStages.includes(stage)
+      ? selectedStages.filter((s) => s !== stage)
+      : [...selectedStages, stage]
+    if (next.length === 0) {
+      setStatusSlice('all')
+      setSelectedStages([])
+    } else {
+      setSelectedStages(next)
+    }
+  }
+
+  const handleStageMultiChange = (next: string[]) => {
+    if (next.length === 0) {
+      setStatusSlice('all')
+      setSelectedStages([])
+    } else {
+      setStatusSlice('custom')
+      setSelectedStages(next as OrderAnalyticsStage[])
+    }
+  }
+
+  const hasExtraFilters =
+    statusSlice === 'custom' ||
+    timeSlice !== 'overall' ||
+    selectedStaff.length > 0 ||
+    selectedClients.length > 0 ||
+    selectedReferences.length > 0 ||
+    search.trim().length > 0
+
+  const resetAllFilters = () => {
+    setStatusSlice('won')
+    setSelectedStages([])
+    setTimeSlice('overall')
+    setSelectedStaff([])
+    setSelectedClients([])
+    setSelectedReferences([])
+    setSearch('')
+  }
 
   const handleExportExcel = async () => {
     if (filteredOrders.length === 0) {
@@ -207,19 +341,24 @@ export function OrderProfitAnalyticsPage({
     try {
       const xlsxMod = await import('xlsx-js-style')
       const XLSX = xlsxMod.default || (xlsxMod as any)
-      const sliceLabel = statusSlice.toUpperCase()
+      const sliceLabel = statusSlice === 'custom' && selectedStages.length > 0
+        ? selectedStages.map((s) => ORDER_ANALYTICS_STAGE_OPTIONS.find((o) => o.key === s)?.shortLabel || s).join('+')
+        : statusSlice.toUpperCase()
       const timeLabel = timeSlice === 'fy' ? `FY ${selectedFy}` : timeSlice === 'year' ? String(selectedYear) : timeSlice === 'month' ? selectedMonth : 'Overall'
-      const staffLabel = staffFilter === 'all' ? 'All Staff' : `@${staffFilter}`
+      const staffLabel = selectedStaff.length === 0 ? 'All Staff' : selectedStaff.map((s) => `@${s}`).join(', ')
+      const clientLabel = selectedClients.length === 0 ? 'All Clients' : `${selectedClients.length} Client(s)`
+      const refLabel = selectedReferences.length === 0 ? 'All References' : `${selectedReferences.length} Ref(s)`
       const safeOrgName = (!org?.name || /^apollo(\s+storage\s+systems?)?$/i.test(org.name.trim()))
         ? 'Myriad Storage Systems'
         : org.name
       const wbOut = buildProfitSteelAnalyticsWorkbook({
         rows: filteredOrders,
         analytics,
-        filterLabel: `${sliceLabel} · ${timeLabel} · ${staffLabel}`,
+        filterLabel: `${sliceLabel} · ${timeLabel} · ${staffLabel} · ${clientLabel} · ${refLabel}`,
         orgName: safeOrgName,
       })
-      const fileName = `Myriad_${sliceLabel}_Profit_Steel_Analysis.xlsx`
+      const safeSliceSlug = sliceLabel.replace(/[^A-Za-z0-9_+-]/g, '_').slice(0, 40)
+      const fileName = `Myriad_${safeSliceSlug}_Profit_Steel_Analysis.xlsx`
       XLSX.writeFile(wbOut, fileName)
       toast(`Exported "${fileName}" with Executive Summary, Orders & System Details formulas!`, 'ok')
     } catch (e: any) {
@@ -279,8 +418,8 @@ export function OrderProfitAnalyticsPage({
         </div>
       </div>
 
-      {/* Filter Toolbar + Status Pills */}
-      <div className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      {/* Filter Toolbar + Presets + Multi-Select Order Stages */}
+      <div className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '11px' }}>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           {(
             [
@@ -297,7 +436,10 @@ export function OrderProfitAnalyticsPage({
                 key={tabItem.key}
                 type="button"
                 className="btn sm"
-                onClick={() => setStatusSlice(tabItem.key)}
+                onClick={() => {
+                  setStatusSlice(tabItem.key)
+                  setSelectedStages([])
+                }}
                 style={{
                   background: active ? tabItem.activeBg : '#f8fafc',
                   color: active ? '#ffffff' : '#334155',
@@ -311,14 +453,75 @@ export function OrderProfitAnalyticsPage({
           })}
         </div>
 
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+        {/* Granular Order & Pipeline Stage Multi-Select Chips */}
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', padding: '8px 10px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+          <span style={{ fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginRight: '4px' }}>
+            Order Stages (Multi-Select):
+          </span>
+          {ORDER_ANALYTICS_STAGE_OPTIONS.map((opt) => {
+            const cnt = analytics.stageCounts[opt.key] || 0
+            const isChecked = statusSlice === 'custom' && selectedStages.includes(opt.key)
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => toggleStageOption(opt.key)}
+                title={`Toggle ${opt.label} (click multiple stages to combine)`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '4px 9px',
+                  borderRadius: '999px',
+                  border: `1px solid ${isChecked ? opt.color : opt.border}`,
+                  background: isChecked ? opt.color : '#ffffff',
+                  color: isChecked ? '#ffffff' : opt.color,
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  boxShadow: isChecked ? '0 1px 4px rgba(15,23,42,0.16)' : 'none',
+                }}
+              >
+                <span>{isChecked ? '☑' : '☐'}</span>
+                <span>{opt.icon} {opt.label}</span>
+                <span
+                  className="font-mono"
+                  style={{
+                    fontSize: '10.5px',
+                    padding: '0 5px',
+                    borderRadius: '999px',
+                    background: isChecked ? 'rgba(255,255,255,0.22)' : opt.bg,
+                    color: isChecked ? '#ffffff' : opt.color,
+                  }}
+                >
+                  {cnt}
+                </span>
+              </button>
+            )
+          })}
+          {statusSlice === 'custom' && selectedStages.length > 0 && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => {
+                setStatusSlice('all')
+                setSelectedStages([])
+              }}
+              style={{ fontSize: '11px', padding: '3px 8px', color: '#b91c1c', marginLeft: 'auto' }}
+            >
+              Clear Stages ×
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <input
             type="text"
             className="input sm"
-            placeholder="Search order, QTN no, client, or staff…"
+            placeholder="Search order no, QTN no, client, ref, or staff…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ minWidth: '230px', flex: '1 1 220px' }}
+            style={{ minWidth: '210px', flex: '1 1 210px' }}
           />
 
           <select
@@ -369,19 +572,49 @@ export function OrderProfitAnalyticsPage({
             </select>
           )}
 
-          <select
-            className="select sm"
-            value={staffFilter}
-            onChange={(e) => setStaffFilter(e.target.value)}
-            title="Filter by Staff Creator"
-          >
-            <option value="all">All Staff Members</option>
-            {staffOptions.map((u) => (
-              <option key={u} value={u}>
-                {memberDisplayMap.get(u.toLowerCase()) || u} (@{u})
-              </option>
-            ))}
-          </select>
+          <MultiSelectFilter
+            label="Stages"
+            allLabel="Preset / All"
+            options={stageFilterOptions}
+            selected={statusSlice === 'custom' ? selectedStages : []}
+            onChange={handleStageMultiChange}
+            searchPlaceholder="Search stages…"
+            minWidth={165}
+            title="Select one or multiple order stages"
+          />
+
+          <MultiSelectFilter
+            label="Client"
+            allLabel="All Clients"
+            options={clientOptions}
+            selected={selectedClients}
+            onChange={setSelectedClients}
+            searchPlaceholder="Search clients…"
+            minWidth={175}
+            title="Select one or multiple clients"
+          />
+
+          <MultiSelectFilter
+            label="Reference"
+            allLabel="All References"
+            options={referenceOptions}
+            selected={selectedReferences}
+            onChange={setSelectedReferences}
+            searchPlaceholder="Search references…"
+            minWidth={175}
+            title="Select one or multiple references"
+          />
+
+          <MultiSelectFilter
+            label="Staff"
+            allLabel="All Staff"
+            options={staffOptions}
+            selected={selectedStaff}
+            onChange={setSelectedStaff}
+            searchPlaceholder="Search staff…"
+            minWidth={165}
+            title="Select one or multiple staff members"
+          />
 
           <select
             className="select sm"
@@ -395,6 +628,17 @@ export function OrderProfitAnalyticsPage({
             <option value="steel_desc">Sort: Highest Steel (kg)</option>
             <option value="ratio_desc">Sort: Highest C2C Ratio (₹/kg)</option>
           </select>
+
+          {hasExtraFilters && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={resetAllFilters}
+              style={{ color: '#b91c1c', fontWeight: 700, borderColor: '#fecaca', background: '#fef2f2' }}
+            >
+              Reset Filters
+            </button>
+          )}
         </div>
       </div>
 
@@ -652,11 +896,17 @@ export function OrderProfitAnalyticsPage({
                           <tr>
                             <td>
                               <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '12.5px' }}>{r.name}</div>
-                              <div className="tiny muted" style={{ fontSize: '11px' }}>
-                                {r.clientName} · @{r.createdBy}
+                              <div className="tiny muted" style={{ fontSize: '11px', display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
+                                <span>{r.clientName}</span>
+                                {r.referralSource && (
+                                  <span className="chip sm" style={{ fontSize: '10px', padding: '0 5px', background: '#f1f5f9', borderColor: '#cbd5e1', color: '#475569' }}>
+                                    Ref: {r.referralSource}
+                                  </span>
+                                )}
+                                <span>· @{r.createdBy}</span>
                               </div>
                               <div className="tiny muted font-mono" style={{ fontSize: '10px' }}>
-                                {r.qtnNo || r.id.slice(0, 8)} · {timeAgo(r.updatedAt || r.createdAt)}
+                                {r.orderNo ? `${r.orderNo} · ` : ''}{r.qtnNo || r.id.slice(0, 8)} · {timeAgo(r.updatedAt || r.createdAt)}
                               </div>
                             </td>
 

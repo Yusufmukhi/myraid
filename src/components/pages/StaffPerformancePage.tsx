@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { ActivityItem, api, Member, Org, Project, Session } from '../../lib/api'
+import { fetchClientsFromSupabase, getSavedClients, resolveProjectReferralSource, SavedClient } from '../../lib/clientDirectory'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
+import { ORDER_ANALYTICS_STAGE_OPTIONS, OrderAnalyticsStage, resolveOrderAnalyticsStage, resolveOrderClientName } from '../../lib/orderAnalytics'
 import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
 import { useOrgSync } from '../../lib/orgSync'
+import { MultiSelectFilter, MultiSelectOption } from '../MultiSelectFilter'
 import { Icon, Spinner, useUI } from '../ui'
 
 interface Props {
@@ -44,6 +47,7 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
   const [projects, setProjects] = useState<Project[]>([])
   const [members, setMembers] = useState<Member[]>([])
   const [activities, setActivities] = useState<ActivityItem[]>([])
+  const [savedClients, setSavedClients] = useState<SavedClient[]>([])
   const [timeRange, setTimeRange] = useState<TimeRange>('overall')
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear())
   const [selectedMonth, setSelectedMonth] = useState<string>(() => new Date().toISOString().slice(0, 7))
@@ -55,6 +59,9 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
   const [staffTab, setStaffTab] = useState<'quotations' | 'activity'>('quotations')
   const [staffQuotationSearch, setStaffQuotationSearch] = useState('')
   const [staffStatusFilter, setStaffStatusFilter] = useState<'all' | 'quoted' | 'negotiating' | 'won' | 'loss' | 'approved' | 'lost'>('all')
+  const [staffStageFilters, setStaffStageFilters] = useState<OrderAnalyticsStage[]>([])
+  const [staffClientFilters, setStaffClientFilters] = useState<string[]>([])
+  const [staffReferenceFilters, setStaffReferenceFilters] = useState<string[]>([])
 
   // Available years and months for selection
   const availableYears = useMemo(() => {
@@ -77,14 +84,16 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
   const loadData = async (silent = false) => {
     try {
       if (!silent) setLoading(true)
-      const [projList, memberList, actList] = await Promise.all([
+      const [projList, memberList, actList, fetchedClients] = await Promise.all([
         api.projectList(session.token, org.id, true),
         api.orgMembers(session.token, org.id),
         api.activityList(session.token, org.id, 200).catch(() => []),
+        fetchClientsFromSupabase(session.token, org.id).catch(() => []),
       ])
       setProjects(projList || [])
       setMembers(memberList || [])
       setActivities(actList || [])
+      setSavedClients(Array.isArray(fetchedClients) && fetchedClients.length > 0 ? fetchedClients : getSavedClients(org.id))
     } catch (e) {
       if (!silent) toast((e as Error).message, 'err')
     } finally {
@@ -96,9 +105,15 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
     loadData()
   }, [org.id])
 
-  useOrgSync(org.id, ['projects', 'members', 'activity'], () => {
+  useOrgSync(org.id, ['projects', 'members', 'activity', 'clients'], () => {
     void loadData(true)
   })
+
+  useEffect(() => {
+    setStaffStageFilters([])
+    setStaffClientFilters([])
+    setStaffReferenceFilters([])
+  }, [selectedStaffUsername])
 
   // Filter projects by the selected date range
   const filteredProjects = useMemo(() => {
@@ -342,22 +357,97 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
   if (selectedStaff) {
     const st = selectedStaff
     const rawProjects = st.projects
+    const staffStageSet = new Set(staffStageFilters)
+    const staffClientSet = new Set(staffClientFilters.map((c) => c.toLowerCase()))
+    const staffRefSet = new Set(staffReferenceFilters.map((r) => r.toLowerCase()))
+
+    const stageCountMap: Record<OrderAnalyticsStage, number> = {
+      pending_order: 0,
+      manufacturing: 0,
+      ready: 0,
+      on_hold: 0,
+      dispatched: 0,
+      completed: 0,
+      won: 0,
+      negotiating: 0,
+      quoted: 0,
+      cancelled: 0,
+      loss: 0,
+    }
+    const staffClientMap = new Map<string, { label: string; count: number }>()
+    const staffRefMap = new Map<string, { label: string; count: number }>()
+    let staffNoRefCount = 0
+
+    for (const p of rawProjects || []) {
+      const sg = resolveOrderAnalyticsStage(p)
+      stageCountMap[sg] = (stageCountMap[sg] || 0) + 1
+      const cName = resolveOrderClientName(p, undefined, savedClients).trim()
+      if (cName) {
+        const low = cName.toLowerCase()
+        const prev = staffClientMap.get(low)
+        if (prev) prev.count += 1
+        else staffClientMap.set(low, { label: cName, count: 1 })
+      }
+      const rSrc = resolveProjectReferralSource(p, savedClients).trim()
+      if (!rSrc) {
+        staffNoRefCount += 1
+      } else {
+        const low = rSrc.toLowerCase()
+        const prev = staffRefMap.get(low)
+        if (prev) prev.count += 1
+        else staffRefMap.set(low, { label: rSrc, count: 1 })
+      }
+    }
+
+    const staffStageMultiOpts: MultiSelectOption[] = ORDER_ANALYTICS_STAGE_OPTIONS.map((o) => ({
+      value: o.key,
+      label: o.label,
+      count: stageCountMap[o.key] || 0,
+    }))
+    const staffClientMultiOpts: MultiSelectOption[] = Array.from(staffClientMap.entries())
+      .map(([low, v]) => ({ value: low, label: v.label, count: v.count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    const staffRefMultiOpts: MultiSelectOption[] = [
+      { value: '__none__', label: 'No Reference', count: staffNoRefCount },
+      ...Array.from(staffRefMap.entries())
+        .map(([low, v]) => ({ value: low, label: v.label, count: v.count }))
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
+    ]
+
     const filteredStaffProjects = (rawProjects || []).filter((p) => {
       const q = staffQuotationSearch.trim().toLowerCase()
-      const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
+      const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost' || p.status === 'cancelled'
       const isWon = !p.is_archived && isWonOrderStatus(p.status)
       const isNegotiating = p.status === 'negotiating'
       const isQuoted = p.status === 'quoted' || (!isLoss && !isWon && !isNegotiating)
 
-      if ((staffStatusFilter === 'won' || staffStatusFilter === 'approved') && !isWon) return false
-      if ((staffStatusFilter === 'loss' || staffStatusFilter === 'lost') && !isLoss) return false
-      if (staffStatusFilter === 'negotiating' && !isNegotiating) return false
-      if (staffStatusFilter === 'quoted' && !isQuoted) return false
+      if (staffStageSet.size > 0) {
+        if (!staffStageSet.has(resolveOrderAnalyticsStage(p))) return false
+      } else {
+        if ((staffStatusFilter === 'won' || staffStatusFilter === 'approved') && !isWon) return false
+        if ((staffStatusFilter === 'loss' || staffStatusFilter === 'lost') && !isLoss) return false
+        if (staffStatusFilter === 'negotiating' && !isNegotiating) return false
+        if (staffStatusFilter === 'quoted' && !isQuoted) return false
+      }
+
+      const resolvedClient = resolveOrderClientName(p, undefined, savedClients).trim()
+      if (staffClientSet.size > 0 && !staffClientSet.has(resolvedClient.toLowerCase())) {
+        return false
+      }
+
+      const resolvedRef = resolveProjectReferralSource(p, savedClients).trim().toLowerCase()
+      if (staffRefSet.size > 0) {
+        const wantsNone = staffRefSet.has('__none__') && !resolvedRef
+        if (!wantsNone && (!resolvedRef || !staffRefSet.has(resolvedRef))) {
+          return false
+        }
+      }
 
       if (q) {
-        const nameMatch = p.name.toLowerCase().includes(q)
-        const buyerMatch = (p.summary?.client_info?.buyer_name || '').toLowerCase().includes(q)
-        return nameMatch || buyerMatch
+        const ordNo = String((p.summary as any)?.order_details?.order_no || '').toLowerCase()
+        const qtnNo = String(p.summary?.client_info?.qtn_no || '').toLowerCase()
+        const hay = `${p.name} ${resolvedClient} ${resolvedRef} ${ordNo} ${qtnNo}`.toLowerCase()
+        return hay.includes(q)
       }
       return true
     })
@@ -621,51 +711,102 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                   <div style={{ display: 'flex', gap: 3, background: '#f1f5f9', padding: 2, borderRadius: 4 }}>
                     <button
                       type="button"
-                      className={`btn sm ${staffStatusFilter === 'all' ? 'primary' : 'ghost'}`}
-                      onClick={() => setStaffStatusFilter('all')}
+                      className={`btn sm ${staffStageFilters.length === 0 && staffStatusFilter === 'all' ? 'primary' : 'ghost'}`}
+                      onClick={() => {
+                        setStaffStageFilters([])
+                        setStaffStatusFilter('all')
+                      }}
                       style={{ padding: '2px 8px', fontSize: 11, fontWeight: 600 }}
                     >
                       All ({rawProjects.length})
                     </button>
                     <button
                       type="button"
-                      className={`btn sm ${staffStatusFilter === 'quoted' ? 'primary' : 'ghost'}`}
-                      onClick={() => setStaffStatusFilter('quoted')}
+                      className={`btn sm ${staffStageFilters.length === 0 && staffStatusFilter === 'quoted' ? 'primary' : 'ghost'}`}
+                      onClick={() => {
+                        setStaffStageFilters([])
+                        setStaffStatusFilter('quoted')
+                      }}
                       style={{ padding: '2px 8px', fontSize: 11, fontWeight: 600 }}
                     >
                       Quoted ({st.quotedCount})
                     </button>
                     <button
                       type="button"
-                      className={`btn sm ${staffStatusFilter === 'negotiating' ? 'primary' : 'ghost'}`}
-                      onClick={() => setStaffStatusFilter('negotiating')}
+                      className={`btn sm ${staffStageFilters.length === 0 && staffStatusFilter === 'negotiating' ? 'primary' : 'ghost'}`}
+                      onClick={() => {
+                        setStaffStageFilters([])
+                        setStaffStatusFilter('negotiating')
+                      }}
                       style={{ padding: '2px 8px', fontSize: 11, fontWeight: 600 }}
                     >
                       Negotiating ({st.negotiatingCount})
                     </button>
                     <button
                       type="button"
-                      className={`btn sm ${staffStatusFilter === 'won' || staffStatusFilter === 'approved' ? 'primary' : 'ghost'}`}
-                      onClick={() => setStaffStatusFilter('won')}
+                      className={`btn sm ${staffStageFilters.length === 0 && (staffStatusFilter === 'won' || staffStatusFilter === 'approved') ? 'primary' : 'ghost'}`}
+                      onClick={() => {
+                        setStaffStageFilters([])
+                        setStaffStatusFilter('won')
+                      }}
                       style={{ padding: '2px 8px', fontSize: 11, fontWeight: 600 }}
                     >
                       Won ({st.approvedCount})
                     </button>
                     <button
                       type="button"
-                      className={`btn sm ${staffStatusFilter === 'loss' || staffStatusFilter === 'lost' ? 'primary' : 'ghost'}`}
-                      onClick={() => setStaffStatusFilter('loss')}
+                      className={`btn sm ${staffStageFilters.length === 0 && (staffStatusFilter === 'loss' || staffStatusFilter === 'lost') ? 'primary' : 'ghost'}`}
+                      onClick={() => {
+                        setStaffStageFilters([])
+                        setStaffStatusFilter('loss')
+                      }}
                       style={{ padding: '2px 8px', fontSize: 11, fontWeight: 600 }}
                     >
                       Loss ({st.lostCount})
                     </button>
                   </div>
 
+                  <MultiSelectFilter
+                    label="Stage"
+                    allLabel="All Stages"
+                    options={staffStageMultiOpts}
+                    selected={staffStageFilters}
+                    onChange={(next) => {
+                      setStaffStageFilters(next as OrderAnalyticsStage[])
+                      if (next.length > 0) setStaffStatusFilter('all')
+                    }}
+                    searchPlaceholder="Search stage…"
+                    minWidth={155}
+                    title="Filter by one or multiple stages (Pending Orders, Manufacturing, Dispatched, Completed, etc.)"
+                  />
+
+                  <MultiSelectFilter
+                    label="Client"
+                    allLabel="All Clients"
+                    options={staffClientMultiOpts}
+                    selected={staffClientFilters}
+                    onChange={setStaffClientFilters}
+                    searchPlaceholder="Search client…"
+                    minWidth={155}
+                    title="Filter by one or multiple clients"
+                  />
+
+                  <MultiSelectFilter
+                    label="Reference"
+                    allLabel="All References"
+                    options={staffRefMultiOpts}
+                    selected={staffReferenceFilters}
+                    onChange={setStaffReferenceFilters}
+                    searchPlaceholder="Search reference…"
+                    minWidth={155}
+                    title="Filter by one or multiple references"
+                  />
+
                   <div style={{ position: 'relative', width: 180 }}>
                     <input
                       type="text"
                       className="input sm"
-                      placeholder="Search quotations…"
+                      placeholder="Search QTN, Order, Client…"
                       value={staffQuotationSearch}
                       onChange={(e) => setStaffQuotationSearch(e.target.value)}
                       style={{ width: '100%', paddingLeft: 24, fontSize: 11.5, boxSizing: 'border-box', height: 28 }}
@@ -699,10 +840,11 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                       </thead>
                       <tbody>
                         {filteredStaffProjects.map((p) => {
-                          const buyer = p.summary?.client_info?.buyer_name || ''
-                          const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
+                          const buyer = resolveOrderClientName(p, undefined, savedClients)
+                          const refSrc = resolveProjectReferralSource(p, savedClients)
+                          const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost' || p.status === 'cancelled'
                           const isWon = !p.is_archived && isWonOrderStatus(p.status)
-                          const statusLabel = isWon ? getOrderStageLabel(p.status).toUpperCase() : isLoss ? 'LOST' : p.status === 'negotiating' ? 'NEGOTIATING' : 'QUOTED'
+                          const statusLabel = isWon || p.status === 'cancelled' ? getOrderStageLabel(p.status).toUpperCase() : isLoss ? 'LOST' : p.status === 'negotiating' ? 'NEGOTIATING' : 'QUOTED'
                           const statusClass = isWon ? 'approved' : isLoss ? 'lost' : 'quoted'
 
                           return (
@@ -717,11 +859,12 @@ export function StaffPerformancePage({ session, org, onOpenProject, onNavigate }
                                   >
                                     {p.name}
                                   </button>
-                                  {buyer && (
-                                    <div style={{ fontSize: 11.5, color: '#64748b' }}>
-                                      Client: <strong style={{ color: '#334155' }}>{buyer}</strong>
-                                    </div>
-                                  )}
+                                  <div style={{ fontSize: 11.5, color: '#64748b', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                                    <span>Client: <strong style={{ color: '#334155' }}>{buyer}</strong></span>
+                                    {refSrc && (
+                                      <span className="chip sm" style={{ fontSize: 10, padding: '0 5px' }}>Ref: {refSrc}</span>
+                                    )}
+                                  </div>
                                 </div>
                               </td>
                               <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, fontSize: 14 }}>

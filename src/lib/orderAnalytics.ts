@@ -1,6 +1,7 @@
 import XLSX from 'xlsx-js-style'
 import { Project } from './api'
 import { detectSystemBayCount } from './calculatorCore'
+import { resolveProjectReferralSource, SavedClient } from './clientDirectory'
 import { Workbook, Overrides } from './engine'
 import { resolveQuotationAmounts } from './format'
 import { getOrderStageLabel, isWonOrderStatus } from './orderWorkflow'
@@ -17,6 +18,42 @@ import {
 } from './model'
 
 export type OrderStatusBucket = 'won' | 'loss' | 'negotiating' | 'quoted'
+
+export type OrderAnalyticsStage =
+  | 'pending_order'
+  | 'manufacturing'
+  | 'ready'
+  | 'on_hold'
+  | 'dispatched'
+  | 'completed'
+  | 'won'
+  | 'negotiating'
+  | 'quoted'
+  | 'cancelled'
+  | 'loss'
+
+export const ORDER_ANALYTICS_STAGE_OPTIONS: Array<{
+  key: OrderAnalyticsStage
+  label: string
+  shortLabel: string
+  icon: string
+  bg: string
+  color: string
+  border: string
+  bucket: OrderStatusBucket
+}> = [
+  { key: 'pending_order', label: 'Pending Orders', shortLabel: 'Pending', icon: '⏳', bg: '#fef3c7', color: '#92400e', border: '#fcd34d', bucket: 'won' },
+  { key: 'manufacturing', label: 'Manufacturing', shortLabel: 'Mfg', icon: '🏭', bg: '#dbeafe', color: '#1e40af', border: '#93c5fd', bucket: 'won' },
+  { key: 'ready', label: 'Ready', shortLabel: 'Ready', icon: '✅', bg: '#dcfce7', color: '#166534', border: '#86efac', bucket: 'won' },
+  { key: 'on_hold', label: 'On Hold', shortLabel: 'On Hold', icon: '⏸️', bg: '#ffedd5', color: '#9a3412', border: '#fdba74', bucket: 'won' },
+  { key: 'dispatched', label: 'Dispatched', shortLabel: 'Dispatched', icon: '🚚', bg: '#e0e7ff', color: '#3730a3', border: '#a5b4fc', bucket: 'won' },
+  { key: 'completed', label: 'Completed', shortLabel: 'Completed', icon: '🏁', bg: '#d1fae5', color: '#065f46', border: '#6ee7b7', bucket: 'won' },
+  { key: 'won', label: 'Won / Approved', shortLabel: 'Won', icon: '★', bg: '#ecfdf5', color: '#15803d', border: '#86efac', bucket: 'won' },
+  { key: 'negotiating', label: 'Negotiating', shortLabel: 'Negotiating', icon: '💬', bg: '#ede9fe', color: '#5b21b6', border: '#c4b5fd', bucket: 'negotiating' },
+  { key: 'quoted', label: 'Quoted', shortLabel: 'Quoted', icon: '📄', bg: '#f1f5f9', color: '#334155', border: '#cbd5e1', bucket: 'quoted' },
+  { key: 'cancelled', label: 'Cancelled', shortLabel: 'Cancelled', icon: '🚫', bg: '#ffe4e6', color: '#9f1239', border: '#fda4af', bucket: 'loss' },
+  { key: 'loss', label: 'Lost', shortLabel: 'Lost', icon: '✕', bg: '#fee2e2', color: '#991b1b', border: '#fca5a5', bucket: 'loss' },
+]
 
 export interface ModelQtySummary {
   code: string
@@ -63,10 +100,14 @@ export interface OrderMetricRow {
   id: string
   name: string
   qtnNo: string
+  orderNo: string
+  clientId: string
   clientName: string
+  referralSource: string
   createdBy: string
   createdAt: string
   updatedAt: string
+  orderStage: OrderAnalyticsStage
   statusBucket: OrderStatusBucket
   statusLabel: string
   isManualGoods: boolean
@@ -126,6 +167,7 @@ export interface AggregatedOrderAnalytics {
   lossCount: number
   negotiatingCount: number
   quotedCount: number
+  stageCounts: Record<OrderAnalyticsStage, number>
   winRatePct: number
   // Won vs Loss comparison
   wonValueWithGst: number
@@ -188,6 +230,21 @@ export interface AggregatedOrderAnalytics {
   modelQuantities: Record<string, number>
 }
 
+export function resolveOrderAnalyticsStage(proj: Project): OrderAnalyticsStage {
+  const st = String(proj?.status || '').trim().toLowerCase()
+  if (proj?.is_archived || st === 'loss' || st === 'lost' || st === 'archived') return 'loss'
+  if (st === 'cancelled') return 'cancelled'
+  if (st === 'pending_order') return 'pending_order'
+  if (st === 'manufacturing') return 'manufacturing'
+  if (st === 'ready') return 'ready'
+  if (st === 'on_hold') return 'on_hold'
+  if (st === 'dispatched') return 'dispatched'
+  if (st === 'completed') return 'completed'
+  if (st === 'won' || st === 'approved') return 'won'
+  if (st === 'negotiating') return 'negotiating'
+  return 'quoted'
+}
+
 export function classifyOrderStatus(proj: Project): OrderStatusBucket {
   const st = String(proj?.status || '').trim().toLowerCase()
   if (proj?.is_archived || st === 'loss' || st === 'lost' || st === 'archived' || st === 'cancelled') return 'loss'
@@ -196,7 +253,11 @@ export function classifyOrderStatus(proj: Project): OrderStatusBucket {
   return 'quoted'
 }
 
-export function resolveOrderClientName(proj: Project, clientNameById?: Map<string, string>): string {
+export function resolveOrderClientName(
+  proj: Project,
+  clientNameById?: Map<string, string>,
+  savedClients?: SavedClient[],
+): string {
   const sum: any = proj?.summary || {}
   const ci = sum.client_info || {}
   if (ci.buyer_name && String(ci.buyer_name).trim() && ci.buyer_name !== 'Patil Group') {
@@ -205,6 +266,13 @@ export function resolveOrderClientName(proj: Project, clientNameById?: Map<strin
   const cId = sum.client_id || ci.client_id
   if (cId && clientNameById?.has(cId)) {
     return clientNameById.get(cId) || 'Walk-in / Direct'
+  }
+  if (cId && Array.isArray(savedClients)) {
+    const hit = savedClients.find((c) => c.id === cId)
+    if (hit?.name) return hit.name.trim()
+  }
+  if (sum.client_name && String(sum.client_name).trim() && sum.client_name !== 'Patil Group') {
+    return String(sum.client_name).trim()
   }
   return 'Walk-in / Direct'
 }
@@ -251,6 +319,7 @@ export function analyzeOrderMetrics(
   actualWb?: Workbook | null,
   c2cWbInstance?: Workbook | null,
   clientNameById?: Map<string, string>,
+  savedClients?: SavedClient[],
 ): OrderMetricRow {
   const sum: any = proj?.summary || {}
   const ci = sum.client_info || {}
@@ -258,8 +327,13 @@ export function analyzeOrderMetrics(
   const rootFO: Record<string, string> = proj?.formula_overrides || {}
   const { withGst, beforeGst, gstAmount } = resolveQuotationAmounts(proj)
 
+  const orderStage = resolveOrderAnalyticsStage(proj)
   const statusBucket = classifyOrderStatus(proj)
   const statusLabel = getOrderStageLabel(proj?.status).toUpperCase()
+  const orderNo = String(sum.order_details?.order_no || '').trim()
+  const clientId = String(sum.client_id || ci.client_id || '').trim()
+  const resolvedClientName = resolveOrderClientName(proj, clientNameById, savedClients)
+  const referralSource = resolveProjectReferralSource(proj, savedClients)
 
   const isBayZeroOrUnset = rootInputs['Total cal!A3'] === undefined || Number(rootInputs['Total cal!A3']) === 0
   const isManualGoods = Boolean(isBayZeroOrUnset && sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows))
@@ -298,10 +372,14 @@ export function analyzeOrderMetrics(
       id: proj.id,
       name: proj.name,
       qtnNo: ci.qtn_no || '',
-      clientName: resolveOrderClientName(proj, clientNameById),
+      orderNo,
+      clientId,
+      clientName: resolvedClientName,
+      referralSource,
       createdBy: proj.created_by || 'Unknown',
       createdAt: proj.created_at || '',
       updatedAt: proj.updated_at || proj.created_at || '',
+      orderStage,
       statusBucket,
       statusLabel,
       isManualGoods: true,
@@ -652,10 +730,14 @@ export function analyzeOrderMetrics(
     id: proj.id,
     name: proj.name,
     qtnNo: ci.qtn_no || '',
-    clientName: resolveOrderClientName(proj, clientNameById),
+    orderNo,
+    clientId,
+    clientName: resolvedClientName,
+    referralSource,
     createdBy: proj.created_by || 'Unknown',
     createdAt: proj.created_at || '',
     updatedAt: proj.updated_at || proj.created_at || '',
+    orderStage,
     statusBucket,
     statusLabel,
     isManualGoods: false,
@@ -724,7 +806,21 @@ export function aggregateOrderAnalytics(rows: OrderMetricRow[], allScopeRows?: O
   let lossActualProfit = 0
   let lossSteelKg = 0
 
+  const stageCounts: Record<OrderAnalyticsStage, number> = {
+    pending_order: 0,
+    manufacturing: 0,
+    ready: 0,
+    on_hold: 0,
+    dispatched: 0,
+    completed: 0,
+    won: 0,
+    negotiating: 0,
+    quoted: 0,
+    cancelled: 0,
+    loss: 0,
+  }
   for (const r of compareSource) {
+    stageCounts[r.orderStage] = (stageCounts[r.orderStage] || 0) + 1
     if (r.statusBucket === 'won') {
       wonCount += 1
       wonValueWithGst += r.withGst
@@ -864,6 +960,7 @@ export function aggregateOrderAnalytics(rows: OrderMetricRow[], allScopeRows?: O
     lossCount,
     negotiatingCount,
     quotedCount,
+    stageCounts,
     winRatePct,
     wonValueWithGst: Math.round(wonValueWithGst),
     wonValueBeforeGst: Math.round(wonValueBeforeGst),
@@ -1030,6 +1127,8 @@ export function buildProfitSteelAnalyticsWorkbook({
     'SFFU',                // 46 AU
     'DFFU',                // 47 AV
     'DFMU-D',              // 48 AW
+    'Order No',            // 49 AX
+    'Reference',           // 50 AY
   ]
 
   const lastOrderRow = rows.length + 1
@@ -1085,6 +1184,8 @@ export function buildProfitSteelAnalyticsWorkbook({
     r.modelTotals.SFFU || 0,
     r.modelTotals.DFFU || 0,
     r.modelTotals['DFMU-D'] || 0,
+    r.orderNo || '',
+    r.referralSource || '',
   ])
 
   const orderTotalsArr: any[] = [
@@ -1137,6 +1238,8 @@ export function buildProfitSteelAnalyticsWorkbook({
     analytics.modelQuantities.SFFU || 0,
     analytics.modelQuantities.DFFU || 0,
     analytics.modelQuantities['DFMU-D'] || 0,
+    '',
+    '',
   ]
 
   const ordersWs = XLSX.utils.aoa_to_sheet([ordersHeader, ...orderDataRows, orderTotalsArr])
@@ -1204,7 +1307,7 @@ export function buildProfitSteelAnalyticsWorkbook({
       const colL = colName(c)
       const ref = `${colL}${totalOrderRow}`
       setCell(ordersWs, ref, { fmt: colFormatsOrders[c], s: TOT_STYLE })
-      if (c >= 7 && ![21, 24, 25, 28, 36].includes(c)) {
+      if (c >= 7 && c <= 48 && ![21, 24, 25, 28, 36].includes(c)) {
         setCell(ordersWs, ref, { f: `SUM(${colL}2:${colL}${lastOrderRow})`, fmt: colFormatsOrders[c] })
       }
     }

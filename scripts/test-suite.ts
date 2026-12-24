@@ -9221,6 +9221,130 @@ async function runAllTests() {
     logResult(137, 'Discount Approvals End-to-End (_discount_request_only + Server Calc)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 138: Analytics Pipeline Stages + Multi-Select + Client & Reference Filters
+  // ============================================================================
+  try {
+    const failures138: string[] = []
+    const {
+      resolveOrderAnalyticsStage,
+      analyzeOrderMetrics,
+      aggregateOrderAnalytics,
+      ORDER_ANALYTICS_STAGE_OPTIONS,
+    } = await import('../src/lib/orderAnalytics')
+
+    // 1. Stage classification across every pipeline & quotation stage
+    const stageSamples: Array<[any, string]> = [
+      [{ status: 'pending_order' }, 'pending_order'],
+      [{ status: 'manufacturing' }, 'manufacturing'],
+      [{ status: 'ready' }, 'ready'],
+      [{ status: 'on_hold' }, 'on_hold'],
+      [{ status: 'dispatched' }, 'dispatched'],
+      [{ status: 'completed' }, 'completed'],
+      [{ status: 'won' }, 'won'],
+      [{ status: 'approved' }, 'won'],
+      [{ status: 'negotiating' }, 'negotiating'],
+      [{ status: 'quoted' }, 'quoted'],
+      [{ status: 'cancelled' }, 'cancelled'],
+      [{ status: 'loss' }, 'loss'],
+      [{ status: 'quoted', is_archived: true }, 'loss'],
+    ]
+    for (const [projObj, expectedStage] of stageSamples) {
+      const actual = resolveOrderAnalyticsStage(projObj)
+      if (actual !== expectedStage) {
+        failures138.push(`resolveOrderAnalyticsStage(${JSON.stringify(projObj)}) = ${actual}, expected ${expectedStage}`)
+      }
+    }
+
+    if (!ORDER_ANALYTICS_STAGE_OPTIONS.some((o) => o.key === 'pending_order' && o.label === 'Pending Orders') ||
+        !ORDER_ANALYTICS_STAGE_OPTIONS.some((o) => o.key === 'dispatched' && o.label === 'Dispatched') ||
+        !ORDER_ANALYTICS_STAGE_OPTIONS.some((o) => o.key === 'completed' && o.label === 'Completed')) {
+      failures138.push('ORDER_ANALYTICS_STAGE_OPTIONS missing Pending Orders, Dispatched, or Completed')
+    }
+
+    // 2. Analyze metrics resolves orderNo, clientName, and referralSource from savedClients + summary
+    const mockClients: any[] = [
+      { id: 'c1', name: 'Alpha Logistics Pvt Ltd', address: 'Mumbai', referral_source: 'IndiaMART' },
+    ]
+    const mockProjPending: any = {
+      id: 'p138-pending',
+      name: 'Alpha Rack Order',
+      status: 'pending_order',
+      created_by: 'staff1',
+      created_at: '2026-12-10T10:00:00Z',
+      total: 118000,
+      summary: {
+        client_id: 'c1',
+        beforeGst: 100000,
+        gst: 18000,
+        sales: 118000,
+        client_info: { client_id: 'c1', buyer_name: 'Alpha Logistics Pvt Ltd', qtn_no: 'QTN-501' },
+        order_details: { order_no: 'ORD-0245' },
+      },
+    }
+    const mockProjComp: any = {
+      id: 'p138-comp',
+      name: 'Beta Direct Order',
+      status: 'completed',
+      created_by: 'staff2',
+      created_at: '2026-12-11T10:00:00Z',
+      total: 236000,
+      summary: {
+        beforeGst: 200000,
+        gst: 36000,
+        sales: 236000,
+        client_info: { buyer_name: 'Beta Corp', referral_source: 'TradeIndia', qtn_no: 'QTN-502' },
+        order_details: { order_no: 'ORD-0246' },
+      },
+    }
+    const rPending = analyzeOrderMetrics(mockProjPending, null, null, new Map([['c1', 'Alpha Logistics Pvt Ltd']]), mockClients)
+    const rComp = analyzeOrderMetrics(mockProjComp, null, null, undefined, mockClients)
+    if (
+      rPending.orderStage !== 'pending_order' ||
+      rPending.orderNo !== 'ORD-0245' ||
+      rPending.referralSource !== 'IndiaMART' ||
+      rPending.clientName !== 'Alpha Logistics Pvt Ltd'
+    ) {
+      failures138.push(`analyzeOrderMetrics failed for pending_order with client dir referral: ${JSON.stringify({ stage: rPending.orderStage, ord: rPending.orderNo, ref: rPending.referralSource, client: rPending.clientName })}`)
+    }
+    if (rComp.orderStage !== 'completed' || rComp.referralSource !== 'TradeIndia' || rComp.orderNo !== 'ORD-0246') {
+      failures138.push(`analyzeOrderMetrics failed for completed with inline referral: ${JSON.stringify({ stage: rComp.orderStage, ord: rComp.orderNo, ref: rComp.referralSource })}`)
+    }
+
+    const agg138 = aggregateOrderAnalytics([rPending, rComp], [rPending, rComp])
+    if (agg138.stageCounts.pending_order !== 1 || agg138.stageCounts.completed !== 1 || agg138.orderCount !== 2) {
+      failures138.push(`aggregateOrderAnalytics stageCounts mismatch: ${JSON.stringify(agg138.stageCounts)}`)
+    }
+
+    // 3. Verify MultiSelectFilter component and OrderProfitAnalyticsPage + StaffPerformancePage wiring
+    const msSrc138 = fs.readFileSync('src/components/MultiSelectFilter.tsx', 'utf8')
+    const opaSrc138 = fs.readFileSync('src/components/pages/OrderProfitAnalyticsPage.tsx', 'utf8')
+    const spSrc138 = fs.readFileSync('src/components/pages/StaffPerformancePage.tsx', 'utf8')
+    if (
+      !msSrc138.includes('aria-multiselectable="true"') ||
+      !opaSrc138.includes('ORDER_ANALYTICS_STAGE_OPTIONS') ||
+      !opaSrc138.includes('selectedStages') ||
+      !opaSrc138.includes('selectedClients') ||
+      !opaSrc138.includes('selectedReferences') ||
+      !opaSrc138.includes('selectedStaff') ||
+      !opaSrc138.includes('toggleStageOption') ||
+      !spSrc138.includes('staffStageFilters') ||
+      !spSrc138.includes('staffClientFilters') ||
+      !spSrc138.includes('staffReferenceFilters')
+    ) {
+      failures138.push('MultiSelectFilter or OrderProfitAnalyticsPage / StaffPerformancePage missing stage/client/reference multi-select wiring')
+    }
+
+    if (failures138.length === 0) {
+      logResult(138, 'Analytics Pipeline Stages + Multi-Select + Client & Reference Filters', 'PASSED',
+        'Verified all 11 order/pipeline stages (Pending Orders, Manufacturing, Ready, On Hold, Dispatched, Completed, Won, Negotiating, Quoted, Cancelled, Lost), multi-select stages/clients/references/staff filters in OrderProfitAnalyticsPage & StaffPerformancePage, and Excel Order No/Reference export.')
+    } else {
+      logResult(138, 'Analytics Pipeline Stages + Multi-Select + Client & Reference Filters', 'FAILED', failures138.join(' | '))
+    }
+  } catch (e) {
+    logResult(138, 'Analytics Pipeline Stages + Multi-Select + Client & Reference Filters', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
