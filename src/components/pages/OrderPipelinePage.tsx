@@ -38,10 +38,13 @@ import {
 } from '../../lib/orderWorkflow'
 import { isFloorOperatorRole } from '../../lib/permissions'
 import {
+  fetchClientsFromSupabase,
   getEffectiveProjectSharedWith,
   getSavedClients,
+  invalidateClientsFetchCache,
   resolveProjectReferralSource,
   resolveSharedStaffNames,
+  SavedClient,
 } from '../../lib/clientDirectory'
 import { EmptyGuide, Spinner, useSavePulse, useUI } from '../ui'
 import { getViewState, setViewState } from '../../lib/viewState'
@@ -118,6 +121,7 @@ export function OrderPipelinePage({
     getViewState<'all' | 'manufacturing' | 'ready' | 'on_hold' | 'cancelled'>('order_pipeline:mfgFilter', 'all'),
   )
   const [projects, setProjects] = useState<Project[]>([])
+  const [savedClients, setSavedClients] = useState<SavedClient[]>(() => getSavedClients(org.id))
   const [members, setMembers] = useState<Member[]>([])
   const [vendors, setVendors] = useState<OrderVendor[]>([])
   const [loading, setLoading] = useState(true)
@@ -279,21 +283,42 @@ export function OrderPipelinePage({
     try {
       if (forceRefresh && !silent) {
         invalidateProjectListCache(org.id)
+        if (!isFloorOperator && !isOffice) {
+          invalidateClientsFetchCache(org.id)
+        }
       }
-      const [projList, memberList, vendorList] = await Promise.all([
+      const [projList, memberList, vendorList, clientList] = await Promise.all([
         api.projectList(session.token, org.id, true),
         isFloorOperator ? Promise.resolve([] as Member[]) : api.orgMembers(session.token, org.id).catch(() => [] as Member[]),
         isFloorOperator ? Promise.resolve([] as OrderVendor[]) : api.orderVendorList(session.token, org.id).catch(() => [] as OrderVendor[]),
+        isFloorOperator || isOffice
+          ? Promise.resolve([] as SavedClient[])
+          : fetchClientsFromSupabase(session.token, org.id).catch(() => getSavedClients(org.id)),
       ])
       setProjects(Array.isArray(projList) ? projList : [])
       setMembers(Array.isArray(memberList) ? memberList : [])
       setVendors(Array.isArray(vendorList) ? vendorList : [])
+      if (!isFloorOperator && !isOffice && Array.isArray(clientList)) {
+        setSavedClients(clientList)
+      }
     } catch (e: any) {
       if (!silent) toast(e?.message || 'Failed to load orders', 'err')
     } finally {
       if (!silent) setLoading(false)
     }
-  }, [canAccessOrderPipeline, isFloorOperator, session.token, org.id, toast])
+  }, [canAccessOrderPipeline, isFloorOperator, isOffice, session.token, org.id, toast])
+
+  useEffect(() => {
+    setSavedClients(getSavedClients(org.id))
+  }, [org.id])
+
+  useEffect(() => {
+    const onClientsUpdated = (e: any) => {
+      setSavedClients(e?.detail?.clients || getSavedClients(org.id))
+    }
+    window.addEventListener('examcalc:clients-updated', onClientsUpdated)
+    return () => window.removeEventListener('examcalc:clients-updated', onClientsUpdated)
+  }, [org.id])
 
   useEffect(() => {
     loadAll()
@@ -325,6 +350,9 @@ export function OrderPipelinePage({
   }, [isFloorOperator, isOffice])
 
   useOrgSync(org.id, ['projects', 'locks', 'clients', 'members', 'vendors'], (changed) => {
+    if (changed.includes('clients') && !isFloorOperator && !isOffice) {
+      invalidateClientsFetchCache(org.id)
+    }
     if (changed.includes('projects') || changed.includes('clients') || changed.includes('members') || changed.includes('vendors')) {
       void loadAll(false, true)
     } else if (changed.includes('locks')) {
@@ -359,14 +387,6 @@ export function OrderPipelinePage({
     setColorRevision((r) => r + 1)
     toast(`Deleted color: ${colorName.trim()}`)
   }
-
-  const savedClients = useMemo(() => {
-    try {
-      return getSavedClients(org.id)
-    } catch {
-      return []
-    }
-  }, [org.id, projects])
 
   const assignablePeople = useMemo(() => {
     const names = new Set<string>()

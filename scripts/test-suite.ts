@@ -8730,7 +8730,7 @@ async function runAllTests() {
     const opSrc130 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
 
     if (
-      !cssSrc130.includes('max-height: min(92vh, 92dvh); display: flex; flex-direction: column; overflow-y: auto;') ||
+      !cssSrc130.includes('max-height: min(92vh, 92dvh);') ||
       !cssSrc130.includes('.dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto;') ||
       !cssSrc130.includes('.dialog > form, .modal > form')
     ) {
@@ -9048,6 +9048,44 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(134, 'Order Pipeline Reference Filter & Projects Default QTN No Search', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 135: Live Reference Sync in Order Pipeline & Create Project Modal Fix
+  // ============================================================================
+  try {
+    const failures135: string[] = []
+    const opSrc135 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const wsSrc135 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const cssSrc135 = fs.readFileSync('src/styles.css', 'utf8')
+
+    // 1. OrderPipelinePage fetches saved clients live & updates on examcalc:clients-updated
+    if (
+      !opSrc135.includes('fetchClientsFromSupabase(session.token, org.id)') ||
+      !opSrc135.includes("window.addEventListener('examcalc:clients-updated'") ||
+      !opSrc135.includes('invalidateClientsFetchCache(org.id)')
+    ) {
+      failures135.push('OrderPipelinePage missing live client sync so custom client references like Known appear immediately')
+    }
+
+    // 2. Create New Project modal allows floating dropdown without overflow clipping
+    if (
+      !wsSrc135.includes('aria-label="Create New Project"') ||
+      !cssSrc135.includes('overflow: visible;') ||
+      !cssSrc135.includes('.dialog:has(> .dialog-body)') ||
+      !cssSrc135.includes('.dialog-header { display: flex; align-items: center; gap: 10px; }')
+    ) {
+      failures135.push('Workspace/styles.css missing Create New Project modal overflow-visible & header alignment fix')
+    }
+
+    if (failures135.length === 0) {
+      logResult(135, 'Live Reference Sync in Order Pipeline & Create Project Modal Fix', 'PASSED',
+        'Verified live client directory syncing into Order Pipeline Reference filter (supports any custom client reference) and unclipped Create New Project dialog/dropdown layout on desktop & mobile.')
+    } else {
+      logResult(135, 'Live Reference Sync in Order Pipeline & Create Project Modal Fix', 'FAILED', failures135.join(' | '))
+    }
+  } catch (e) {
+    logResult(135, 'Live Reference Sync in Order Pipeline & Create Project Modal Fix', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

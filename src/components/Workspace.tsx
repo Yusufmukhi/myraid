@@ -2595,12 +2595,28 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       {/* ---------------------------------------------------- Create Project Modal */}
       {showCreateModal && (
         <div className="overlay" onMouseDown={() => setShowCreateModal(false)}>
-          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()}>
-            <div className="dialog-header">
-              {Icon.plus}
-              <h3>Create New Project</h3>
+          <div
+            className="dialog"
+            role="dialog"
+            aria-label="Create New Project"
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ overflow: 'visible', maxWidth: 460 }}
+          >
+            <div className="dialog-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {Icon.plus}
+                <h3 style={{ margin: 0 }}>Create New Project</h3>
+              </div>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => setShowCreateModal(false)}
+                aria-label="Close create project modal"
+              >
+                ✕
+              </button>
             </div>
-            <div className="form mt-3">
+            <div className="form mt-3" style={{ overflow: 'visible' }}>
               <label>
                 <span>Project Name</span>
                 <input
@@ -2714,7 +2730,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 {clientDropdownOpen && (
                   <>
                     <div
-                      style={{ position: 'fixed', inset: 0, zIndex: 99 }}
+                      style={{ position: 'fixed', inset: 0, zIndex: 110 }}
                       onClick={() => {
                         setClientDropdownOpen(false)
                         setShowAllClients(false)
@@ -2728,11 +2744,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                         top: '100%',
                         left: 0,
                         right: 0,
-                        zIndex: 100,
+                        zIndex: 120,
                         background: '#ffffff',
                         border: '1px solid #cbd5e1',
                         borderRadius: '6px',
-                        boxShadow: '0 4px 14px rgba(0,0,0,0.12)',
+                        boxShadow: '0 8px 24px rgba(15,23,42,0.16)',
                         maxHeight: '220px',
                         overflowY: 'auto',
                         marginTop: '4px',
