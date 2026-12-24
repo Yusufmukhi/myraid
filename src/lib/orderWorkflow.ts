@@ -8,6 +8,7 @@ export const ORDER_PIPELINE_STATUSES = [
   'ready',
   'on_hold',
   'dispatched',
+  'completed',
 ] as const
 
 export const WON_ORDER_STATUSES = [
@@ -18,6 +19,7 @@ export const WON_ORDER_STATUSES = [
   'ready',
   'on_hold',
   'dispatched',
+  'completed',
 ] as const
 
 export type OrderPipelineStage = (typeof ORDER_PIPELINE_STATUSES)[number]
@@ -71,6 +73,8 @@ export interface OrderDetails {
   manufacturing_started_at?: string
   ready_at?: string
   dispatched_at?: string
+  completed_at?: string
+  completion_note?: string
   hold_at?: string
   hold_reason?: string
   cancelled_at?: string
@@ -124,6 +128,8 @@ export function getOrderStageLabel(status?: string | null): string {
       return 'Cancelled'
     case 'dispatched':
       return 'Dispatched'
+    case 'completed':
+      return 'Completed'
     case 'won':
     case 'approved':
       return 'Won / Order'
@@ -158,6 +164,8 @@ export function getOrderStageColors(status?: string | null): {
       return { bg: '#fee2e2', color: '#991b1b', border: '#fca5a5' }
     case 'dispatched':
       return { bg: '#f3e8ff', color: '#6b21a8', border: '#d8b4fe' }
+    case 'completed':
+      return { bg: '#ecfdf5', color: '#065f46', border: '#6ee7b7' }
     case 'won':
     case 'approved':
       return { bg: '#dcfce7', color: '#15803d', border: '#86efac' }
@@ -731,7 +739,7 @@ export function getOrderNumberSeq(orderNo?: string | null): number {
 
 export function sortOrdersNewestFirst<T extends { project: Project; details: OrderDetails }>(
   rows: T[],
-  stage: 'pending' | 'manufacturing' | 'dispatched',
+  stage: 'pending' | 'manufacturing' | 'dispatched' | 'completed',
 ): T[] {
   const toMs = (iso?: string | null) => {
     if (!iso) return 0
@@ -754,13 +762,19 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
         toMs(a.details.manufacturing_started_at || a.project.updated_at || a.project.created_at)
       return mfgDiff
     }
-    if (stage === 'dispatched') {
-      const dispDiff =
-        toMs(b.details.dispatched_at || b.project.updated_at) -
-        toMs(a.details.dispatched_at || a.project.updated_at)
-      if (dispDiff !== 0) return dispDiff
-      return getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+    if (stage === 'dispatched' || stage === 'completed') {
+      const seqDiff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+      if (seqDiff !== 0) return seqDiff
+      const timeB = stage === 'completed'
+        ? (b.details.completed_at || b.details.dispatched_at || b.project.updated_at)
+        : (b.details.dispatched_at || b.project.updated_at)
+      const timeA = stage === 'completed'
+        ? (a.details.completed_at || a.details.dispatched_at || a.project.updated_at)
+        : (a.details.dispatched_at || a.project.updated_at)
+      return toMs(timeB) - toMs(timeA)
     }
+    const pendingSeqDiff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+    if (pendingSeqDiff !== 0) return pendingSeqDiff
     const pendDiff =
       toMs(b.details.pending_at || b.details.order_date || b.project.updated_at || b.project.created_at) -
       toMs(a.details.pending_at || a.details.order_date || a.project.updated_at || a.project.created_at)
@@ -815,6 +829,14 @@ export function getAllowedQuoteSelectStatuses(
   if (st === 'dispatched') {
     return [
       { value: st, label: getOrderStageLabel(st) },
+      { value: 'completed', label: 'Completed' },
+      { value: 'loss', label: 'Loss' },
+    ]
+  }
+  if (st === 'completed') {
+    return [
+      { value: st, label: getOrderStageLabel(st) },
+      { value: 'dispatched', label: 'Dispatched' },
       { value: 'loss', label: 'Loss' },
     ]
   }

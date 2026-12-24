@@ -20,7 +20,7 @@ import {
 } from '../src/lib/calculatorCore'
 import { buildRevisionSummary } from '../src/lib/revision'
 import { isProjectSharedWithUser, resolveProjectClientName } from '../src/lib/clientDirectory'
-import { getAllowedQuoteSelectStatuses } from '../src/lib/orderWorkflow'
+import { getAllowedQuoteSelectStatuses, getOrderStageLabel, sortOrdersNewestFirst } from '../src/lib/orderWorkflow'
 import { computeUnitWiseBreakdown, generateDefaultBodyItems } from '../src/components/quotation/OfficialQuotationDocument'
 
 interface TestResult {
@@ -7943,7 +7943,7 @@ async function runAllTests() {
     for (const [label, sqlTxt] of [['schema.sql', schemaSrc117], ['patch_office_role.sql', patchSrc117]] as const) {
       if (
         !sqlTxt.includes("'last_updated_by', 'last_updated_at', 'last_change_note', 'change_history'") ||
-        !sqlTxt.includes("elsif not v_is_admin and lower(coalesce(p.status, '')) in ('pending_order', 'manufacturing', 'ready', 'on_hold', 'dispatched') then") ||
+        !/elsif not v_is_admin and lower\(coalesce\(p\.status, ''\)\) in \('pending_order', 'manufacturing', 'ready', 'on_hold', 'dispatched'(?:, 'completed')?\) then/.test(sqlTxt) ||
         !sqlTxt.includes("if u_role not in ('owner', 'admin', 'office', 'member') then")
       ) {
         failures117.push(`${label} missing Staff pipeline edit whitelist or change tracking keys`)
@@ -8100,7 +8100,7 @@ async function runAllTests() {
         !sqlTxt.includes("v_is_transition_only boolean") ||
         !sqlTxt.includes("v_pending_od_keys text[]") ||
         !sqlTxt.includes("v_clean_od := jsonb_set(v_clean_od, '{without_bill}', to_jsonb(v_is_no_bill))") ||
-        !sqlTxt.includes("if v_tgt_open_status in ('approved', 'won', 'manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched') then")
+        !/if v_tgt_open_status in \('approved', 'won', 'manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched'(?:, 'completed')?\) then/.test(sqlTxt)
       ) {
         failures119.push(`${label} missing secure staff pending_order transition or commercial lock preservation`)
       }
@@ -8143,10 +8143,9 @@ async function runAllTests() {
     }
     for (const [label, sqlTxt] of [['schema.sql', schemaSrc120], ['patch_office_remove_kpi_pending.sql', patchSrc120]] as const) {
       if (
-        !sqlTxt.includes("return lower(coalesce(p.status, '')) in ('manufacturing', 'ready', 'on_hold', 'dispatched');") ||
-        !sqlTxt.includes("if v_cur_status not in ('manufacturing', 'ready', 'on_hold', 'dispatched') then") ||
-        !sqlTxt.includes("u_role = 'office'\n          and lower(coalesce(p.status, '')) in ('manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched')") &&
-        !sqlTxt.includes("u_role = 'office'\r\n          and lower(coalesce(p.status, '')) in ('manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched')")
+        !/return lower\(coalesce\(p\.status, ''\)\) in \('manufacturing', 'ready', 'on_hold', 'dispatched'(?:, 'completed')?\);/.test(sqlTxt) ||
+        !/if v_cur_status not in \('manufacturing', 'ready', 'on_hold', 'dispatched'(?:, 'completed')?\) then/.test(sqlTxt) ||
+        !/u_role = 'office'\r?\n\s+and lower\(coalesce\(p\.status, ''\)\) in \('manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched'(?:, 'completed')?\)/.test(sqlTxt)
       ) {
         failures120.push(`${label} missing SQL removal of Pending Orders access for Office users`)
       }
@@ -8656,6 +8655,70 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(128, 'Admin Can Enter Custom Order No in Pending Order & Start Mfg Modals', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 129: ORD Sequence 240, Completed Stage After Dispatched, Descending Sort & Filters
+  // ============================================================================
+  try {
+    const failures129: string[] = []
+    const schemaSrc129 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc129 = fs.readFileSync('supabase/patch_order_seq_240_and_completed.sql', 'utf8')
+    const opSrc129 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const wfSrc129 = fs.readFileSync('src/lib/orderWorkflow.ts', 'utf8')
+
+    if (
+      !schemaSrc129.includes('next_seq   int not null default 240') ||
+      !schemaSrc129.includes('greatest(next_seq, v_max_existing + 1, 240) + 1') ||
+      !patchSrc129.includes('set next_seq = greatest(next_seq, 240)')
+    ) {
+      failures129.push('SQL order_assign_next_number or patch missing start-at-240 enforcement')
+    }
+
+    if (
+      !schemaSrc129.includes("'dispatched', 'completed'") ||
+      !patchSrc129.includes("'dispatched', 'completed'") ||
+      !wfSrc129.includes("'completed'") ||
+      getOrderStageLabel('completed') !== 'Completed'
+    ) {
+      failures129.push('SQL or orderWorkflow missing completed status support')
+    }
+
+    // Functional test: descending Order No sort on Dispatched & Completed regardless of timestamp
+    const sampleDispatched: any[] = [
+      { project: { id: 'p1', updated_at: '2026-12-24T10:00:00Z' }, details: { order_no: 'ORD-0004', dispatched_at: '2026-12-24T10:00:00Z' } },
+      { project: { id: 'p2', updated_at: '2026-12-20T10:00:00Z' }, details: { order_no: 'ORD-0245', dispatched_at: '2026-12-20T10:00:00Z' } },
+      { project: { id: 'p3', updated_at: '2026-12-22T10:00:00Z' }, details: { order_no: 'ORD-0240', dispatched_at: '2026-12-22T10:00:00Z' } },
+    ]
+    const sortedDisp = sortOrdersNewestFirst(sampleDispatched, 'dispatched')
+    if (sortedDisp.map((r) => r.details.order_no).join(',') !== 'ORD-0245,ORD-0240,ORD-0004') {
+      failures129.push(`Expected descending order numbers ORD-0245,ORD-0240,ORD-0004, got ${sortedDisp.map((r) => r.details.order_no).join(',')}`)
+    }
+    const sortedComp = sortOrdersNewestFirst(sampleDispatched, 'completed')
+    if (sortedComp.map((r) => r.details.order_no).join(',') !== 'ORD-0245,ORD-0240,ORD-0004') {
+      failures129.push(`Completed stage descending sort mismatch: ${sortedComp.map((r) => r.details.order_no).join(',')}`)
+    }
+
+    if (
+      !opSrc129.includes('handleConfirmCompleteOrder') ||
+      !opSrc129.includes('handleRevertCompletedToDispatched') ||
+      !opSrc129.includes("subTab === 'completed'") ||
+      !opSrc129.includes('Complete ✓') ||
+      !opSrc129.includes('matchesPipelineFilters') ||
+      !opSrc129.includes('applyPipelineSort') ||
+      !opSrc129.includes('resetPipelineFilters')
+    ) {
+      failures129.push('OrderPipelinePage missing Completed tab/actions or filter/sort controls')
+    }
+
+    if (failures129.length === 0) {
+      logResult(129, 'ORD Sequence 240, Completed Stage, Descending Order Sort & Order Pipeline Filters', 'PASSED',
+        'Verified ORD counter starting at ORD-0240 in schema & live SQL patch, Dispatched -> Completed stage with payment settlement check & note + revert, descending numeric Order No sorting, and Order Pipeline filters (payment/staff/fitter/transport/billing/dates/sort).')
+    } else {
+      logResult(129, 'ORD Sequence 240, Completed Stage, Descending Order Sort & Order Pipeline Filters', 'FAILED', failures129.join(' | '))
+    }
+  } catch (e) {
+    logResult(129, 'ORD Sequence 240, Completed Stage, Descending Order Sort & Order Pipeline Filters', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

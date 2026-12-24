@@ -67,6 +67,7 @@ export type ProjectStatus =
   | 'on_hold'
   | 'cancelled'
   | 'dispatched'
+  | 'completed'
   | 'loss'
   | 'approved'
   | 'lost'

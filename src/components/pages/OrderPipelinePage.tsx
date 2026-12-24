@@ -23,6 +23,7 @@ import {
   computeOrderFinancials,
   formatOrderColorSummary,
   getFloorTaskProgress,
+  getOrderNumberSeq,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
@@ -56,7 +57,8 @@ interface Props {
   onProjectsChanged?: () => void
 }
 
-type OrderSubTab = 'pending' | 'manufacturing' | 'dispatched' | 'vendors'
+type OrderSubTab = 'pending' | 'manufacturing' | 'dispatched' | 'completed' | 'vendors'
+type PipelineSortMode = 'default' | 'order_desc' | 'order_asc' | 'balance_desc' | 'amount_desc' | 'date_desc'
 
 function formatPipelineStageLabel(status?: string | null): string {
   const s = String(status || '').toLowerCase()
@@ -68,6 +70,7 @@ function formatPipelineStageLabel(status?: string | null): string {
   if (s === 'on_hold') return 'On Hold'
   if (s === 'cancelled') return 'Cancelled'
   if (s === 'dispatched') return 'Dispatched'
+  if (s === 'completed') return 'Completed'
   return status ? String(status) : 'Unknown'
 }
 
@@ -116,6 +119,61 @@ export function OrderPipelinePage({
   const [draggingOrderId, setDraggingOrderId] = useState<string | null>(null)
   const [dragOverOrderId, setDragOverOrderId] = useState<string | null>(null)
   const [search, setSearch] = useState<string>(() => getViewState<string>('order_pipeline:search', ''))
+  const [showFilters, setShowFilters] = useState<boolean>(() =>
+    getViewState<boolean>('order_pipeline:showFilters', false),
+  )
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'due' | 'settled'>(() =>
+    getViewState<'all' | 'due' | 'settled'>('order_pipeline:paymentFilter', 'all'),
+  )
+  const [assignedFilter, setAssignedFilter] = useState<string>(() =>
+    getViewState<string>('order_pipeline:assignedFilter', 'all'),
+  )
+  const [fitterFilter, setFitterFilter] = useState<string>(() =>
+    getViewState<string>('order_pipeline:fitterFilter', 'all'),
+  )
+  const [transporterFilter, setTransporterFilter] = useState<string>(() =>
+    getViewState<string>('order_pipeline:transporterFilter', 'all'),
+  )
+  const [billTypeFilter, setBillTypeFilter] = useState<'all' | 'gst' | 'no_bill'>(() =>
+    getViewState<'all' | 'gst' | 'no_bill'>('order_pipeline:billTypeFilter', 'all'),
+  )
+  const [dateFromFilter, setDateFromFilter] = useState<string>(() =>
+    getViewState<string>('order_pipeline:dateFrom', ''),
+  )
+  const [dateToFilter, setDateToFilter] = useState<string>(() =>
+    getViewState<string>('order_pipeline:dateTo', ''),
+  )
+  const [sortMode, setSortMode] = useState<PipelineSortMode>(() =>
+    getViewState<PipelineSortMode>('order_pipeline:sortMode', 'default'),
+  )
+
+  useEffect(() => {
+    setViewState('order_pipeline:showFilters', showFilters)
+  }, [showFilters])
+  useEffect(() => {
+    setViewState('order_pipeline:paymentFilter', paymentFilter)
+  }, [paymentFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:assignedFilter', assignedFilter)
+  }, [assignedFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:fitterFilter', fitterFilter)
+  }, [fitterFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:transporterFilter', transporterFilter)
+  }, [transporterFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:billTypeFilter', billTypeFilter)
+  }, [billTypeFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:dateFrom', dateFromFilter)
+  }, [dateFromFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:dateTo', dateToFilter)
+  }, [dateToFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:sortMode', sortMode)
+  }, [sortMode])
 
   useEffect(() => {
     if (isFloorOperator) {
@@ -177,6 +235,8 @@ export function OrderPipelinePage({
   const [mfgStartPopupProject, setMfgStartPopupProject] = useState<Project | null>(null)
   const [paymentModalProjectId, setPaymentModalProjectId] = useState<string | null>(null)
   const [historyModalProjectId, setHistoryModalProjectId] = useState<string | null>(null)
+  const [completeModalProjectId, setCompleteModalProjectId] = useState<string | null>(null)
+  const [completionNoteInput, setCompletionNoteInput] = useState('')
   const [payAmountInput, setPayAmountInput] = useState('')
   const [payDateInput, setPayDateInput] = useState(() => new Date().toISOString().slice(0, 10))
   const [payNoteInput, setPayNoteInput] = useState('')
@@ -336,6 +396,121 @@ export function OrderPipelinePage({
     return projects.filter((p) => canStaffSeeOrder(p, savedClients, session.username, session.user_id))
   }, [projects, isStaffMember, savedClients, session.username, session.user_id])
 
+  const activeFilterCount = useMemo(() => {
+    let n = 0
+    if (!isFloorOperator && paymentFilter !== 'all') n++
+    if (!isFloorOperator && assignedFilter !== 'all') n++
+    if (!isFloorOperator && fitterFilter !== 'all') n++
+    if (!isFloorOperator && transporterFilter !== 'all') n++
+    if (!isFloorOperator && !isOffice && billTypeFilter !== 'all') n++
+    if (!isFloorOperator && (dateFromFilter || dateToFilter)) n++
+    if (sortMode !== 'default') n++
+    return n
+  }, [isFloorOperator, isOffice, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, dateFromFilter, dateToFilter, sortMode])
+
+  const resetPipelineFilters = () => {
+    setPaymentFilter('all')
+    setAssignedFilter('all')
+    setFitterFilter('all')
+    setTransporterFilter('all')
+    setBillTypeFilter('all')
+    setDateFromFilter('')
+    setDateToFilter('')
+    setSortMode('default')
+  }
+
+  const matchesPipelineFilters = useCallback(
+    (row: ReturnType<typeof getEnrichedOrder>, stage: 'pending' | 'manufacturing' | 'dispatched' | 'completed'): boolean => {
+      if (isFloorOperator) return true
+      if (paymentFilter === 'due' && row.financials.balanceAmount <= 0) return false
+      if (paymentFilter === 'settled' && row.financials.balanceAmount > 0) return false
+      if (assignedFilter !== 'all') {
+        const assignedLower = String(row.details.assigned_to || '').trim().toLowerCase()
+        const targetLower = assignedFilter.trim().toLowerCase()
+        if (assignedFilter === '__unassigned__') {
+          if (assignedLower) return false
+        } else if (assignedLower !== targetLower && !row.sharedLabel.toLowerCase().includes(targetLower)) {
+          return false
+        }
+      }
+      if (fitterFilter !== 'all') {
+        if (fitterFilter === '__none__' ? Boolean(row.details.fitter_id) : row.details.fitter_id !== fitterFilter) {
+          return false
+        }
+      }
+      if (transporterFilter !== 'all') {
+        if (transporterFilter === '__none__' ? Boolean(row.details.transporter_id) : row.details.transporter_id !== transporterFilter) {
+          return false
+        }
+      }
+      if (!isOffice && billTypeFilter !== 'all') {
+        if (billTypeFilter === 'no_bill' && !row.isNoGst) return false
+        if (billTypeFilter === 'gst' && row.isNoGst) return false
+      }
+      if (dateFromFilter || dateToFilter) {
+        const rawDateStr =
+          stage === 'completed'
+            ? (row.details.completed_at || row.details.dispatched_at || row.details.order_date || row.project.updated_at)
+            : stage === 'dispatched'
+              ? (row.details.dispatched_at || row.details.order_date || row.project.updated_at)
+              : stage === 'manufacturing'
+                ? (row.details.manufacturing_started_at || row.details.order_date || row.project.updated_at)
+                : (row.details.order_date || row.details.pending_at || row.project.created_at)
+        const datePart = String(rawDateStr || '').slice(0, 10)
+        if (!datePart) return false
+        if (dateFromFilter && datePart < dateFromFilter) return false
+        if (dateToFilter && datePart > dateToFilter) return false
+      }
+      return true
+    },
+    [isFloorOperator, isOffice, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, dateFromFilter, dateToFilter],
+  )
+
+  const applyPipelineSort = useCallback(
+    (rows: ReturnType<typeof getEnrichedOrder>[], stage: 'pending' | 'manufacturing' | 'dispatched' | 'completed') => {
+      if (sortMode === 'default') return sortOrdersNewestFirst(rows, stage)
+      const toMs = (iso?: string | null) => {
+        if (!iso) return 0
+        const t = new Date(iso).getTime()
+        return Number.isNaN(t) ? 0 : t
+      }
+      const getRowDateMs = (r: ReturnType<typeof getEnrichedOrder>) =>
+        toMs(
+          stage === 'completed'
+            ? (r.details.completed_at || r.details.dispatched_at || r.project.updated_at)
+            : stage === 'dispatched'
+              ? (r.details.dispatched_at || r.project.updated_at)
+              : stage === 'manufacturing'
+                ? (r.details.manufacturing_started_at || r.project.updated_at)
+                : (r.details.pending_at || r.details.order_date || r.project.updated_at),
+        )
+      return [...rows].sort((a, b) => {
+        if (sortMode === 'order_desc') {
+          const diff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+          return diff !== 0 ? diff : getRowDateMs(b) - getRowDateMs(a)
+        }
+        if (sortMode === 'order_asc') {
+          const aSeq = getOrderNumberSeq(a.details.order_no)
+          const bSeq = getOrderNumberSeq(b.details.order_no)
+          if (aSeq === 0 && bSeq > 0) return 1
+          if (bSeq === 0 && aSeq > 0) return -1
+          const diff = aSeq - bSeq
+          return diff !== 0 ? diff : getRowDateMs(a) - getRowDateMs(b)
+        }
+        if (sortMode === 'balance_desc') {
+          const diff = (b.financials.balanceAmount || 0) - (a.financials.balanceAmount || 0)
+          return diff !== 0 ? diff : getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+        }
+        if (sortMode === 'amount_desc') {
+          const diff = (b.financials.totalAmount || 0) - (a.financials.totalAmount || 0)
+          return diff !== 0 ? diff : getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+        }
+        return getRowDateMs(b) - getRowDateMs(a)
+      })
+    },
+    [sortMode],
+  )
+
   const pendingOrders = useMemo(() => {
     if (isOffice || isFloorOperator) return []
     const q = search.trim().toLowerCase()
@@ -352,8 +527,9 @@ export function OrderPipelinePage({
           .includes(q)
       })
       .map(getEnrichedOrder)
-    return sortOrdersNewestFirst(rows, 'pending')
-  }, [isOffice, isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder])
+      .filter((row) => matchesPipelineFilters(row, 'pending'))
+    return applyPipelineSort(rows, 'pending')
+  }, [isOffice, isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort])
 
   const manufacturingOrders = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -378,8 +554,9 @@ export function OrderPipelinePage({
           .includes(q)
       })
       .map(getEnrichedOrder)
-    return sortOrdersNewestFirst(rows, 'manufacturing')
-  }, [scopedProjects, search, mfgFilter, isFloorOperator, savedClients, members, getEnrichedOrder])
+      .filter((row) => matchesPipelineFilters(row, 'manufacturing'))
+    return applyPipelineSort(rows, 'manufacturing')
+  }, [scopedProjects, search, mfgFilter, isFloorOperator, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort, wb])
 
   const mfgStatusCounts = useMemo(() => {
     let mfg = 0
@@ -414,13 +591,33 @@ export function OrderPipelinePage({
         if (!q) return true
         const od = p.summary?.order_details || {}
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
       .map(getEnrichedOrder)
-    return sortOrdersNewestFirst(rows, 'dispatched')
-  }, [isOffice, isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder])
+      .filter((row) => matchesPipelineFilters(row, 'dispatched'))
+    return applyPipelineSort(rows, 'dispatched')
+  }, [isOffice, isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort])
+
+  const completedOrders = useMemo(() => {
+    if (isFloorOperator) return []
+    const q = search.trim().toLowerCase()
+    const rows = scopedProjects
+      .filter((p) => {
+        if (p.is_archived) return false
+        if (String(p.status || '').toLowerCase() !== 'completed') return false
+        if (!q) return true
+        const od = p.summary?.order_details || {}
+        const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
+        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.completion_note || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+          .toLowerCase()
+          .includes(q)
+      })
+      .map(getEnrichedOrder)
+      .filter((row) => matchesPipelineFilters(row, 'completed'))
+    return applyPipelineSort(rows, 'completed')
+  }, [isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort])
 
   const openQuotedDeals = useMemo(() => {
     const q = quoteSearch.trim().toLowerCase()
@@ -454,8 +651,10 @@ export function OrderPipelinePage({
     const readyBal = sumBal(readyOnly)
     const dispatchedVal = sumVal(dispatchedOrders)
     const dispatchedBal = sumBal(dispatchedOrders)
-    const totalPipelineVal = pendingVal + mfgVal + readyVal + dispatchedVal
-    const totalBalToCollect = pendingBal + mfgBal + readyBal + dispatchedBal
+    const completedVal = sumVal(completedOrders)
+    const completedBal = sumBal(completedOrders)
+    const totalPipelineVal = pendingVal + mfgVal + readyVal + dispatchedVal + completedVal
+    const totalBalToCollect = pendingBal + mfgBal + readyBal + dispatchedBal + completedBal
     const totalCollected = totalPipelineVal - totalBalToCollect
     return {
       pendingCount: pendingOrders.length,
@@ -470,11 +669,14 @@ export function OrderPipelinePage({
       dispatchedCount: dispatchedOrders.length,
       dispatchedVal,
       dispatchedBal,
+      completedCount: completedOrders.length,
+      completedVal,
+      completedBal,
       totalPipelineVal,
       totalBalToCollect,
       totalCollected,
     }
-  }, [projects, pendingOrders, dispatchedOrders, getEnrichedOrder])
+  }, [scopedProjects, pendingOrders, dispatchedOrders, completedOrders, getEnrichedOrder])
 
   const persistOrderProject = async (
     proj: Project,
@@ -1387,6 +1589,81 @@ export function OrderPipelinePage({
     toast(`${proj.name} moved back to Quoted`)
   }
 
+  const openCompleteOrderModal = (proj: Project) => {
+    if (!isAdminOrOwner) return
+    if (proj.active_lock && !proj.active_lock.is_mine) {
+      toast(`"${proj.name}" is currently open by @${proj.active_lock.username}. Wait until they close it first.`, 'err')
+      return
+    }
+    const od = normalizeOrderDetails(proj, wb)
+    setCompleteModalProjectId(proj.id)
+    setCompletionNoteInput(od.completion_note || '')
+  }
+
+  const handleConfirmCompleteOrder = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!isAdminOrOwner || !completeModalProjectId) return
+    const proj = projects.find((p) => p.id === completeModalProjectId)
+    if (!proj) return
+    const od = normalizeOrderDetails(proj, wb)
+    const cleanNote = completionNoteInput.trim()
+    const nowIso = new Date().toISOString()
+    const nextDetails: OrderDetails = {
+      ...od,
+      completed_at: od.completed_at || nowIso,
+      completion_note: cleanNote,
+    }
+    const diffs: string[] = [
+      `[Order Stage] Status: ${formatPipelineStageLabel(proj.status)} → Completed`,
+    ]
+    if (cleanNote) {
+      diffs.push(`[Order] Completion Note: ${od.completion_note || '(none)'} → ${cleanNote}`)
+    }
+    await persistOrderProject(
+      proj,
+      'completed',
+      nextDetails,
+      `Order marked Completed (${od.order_no || proj.name})${cleanNote ? `: ${cleanNote}` : ''}`,
+      { _order_transition_only: true },
+      diffs,
+    )
+    setCompleteModalProjectId(null)
+    setCompletionNoteInput('')
+    toast(`${od.order_no || proj.name} moved to Completed`)
+  }
+
+  const handleRevertCompletedToDispatched = async (proj: Project) => {
+    if (!isAdminOrOwner) return
+    if (proj.active_lock && !proj.active_lock.is_mine) {
+      toast(`"${proj.name}" is currently open by @${proj.active_lock.username}. Wait until they close it first.`, 'err')
+      return
+    }
+    const od = normalizeOrderDetails(proj, wb)
+    const label = od.order_no || proj.name || 'this order'
+    const ok = await confirm({
+      title: `Move "${label}" back to Dispatched?`,
+      body: 'This returns the order from Completed back to Dispatched so you can update dispatch or payment settlement details.',
+      confirmLabel: 'Move to Dispatched',
+    })
+    if (!ok) return
+    const nextDetails: OrderDetails = {
+      ...od,
+      completed_at: '',
+    }
+    const diffs: string[] = [
+      `[Order Stage] Status: Completed → Dispatched`,
+    ]
+    await persistOrderProject(
+      proj,
+      'dispatched',
+      nextDetails,
+      `Moved from Completed back to Dispatched (${od.order_no || proj.name})`,
+      { _order_transition_only: true },
+      diffs,
+    )
+    toast(`${od.order_no || proj.name} moved back to Dispatched`)
+  }
+
   const handleQuickAddVendor = async () => {
     if (!quickVendorModal) return
     const clean = vendorNameInput.trim()
@@ -1491,6 +1768,8 @@ export function OrderPipelinePage({
   const paymentTargetEnriched = paymentTargetProject ? getEnrichedOrder(paymentTargetProject) : null
   const historyTargetProject = historyModalProjectId ? projects.find((p) => p.id === historyModalProjectId) : null
   const historyTargetEnriched = historyTargetProject ? getEnrichedOrder(historyTargetProject) : null
+  const completeTargetProject = completeModalProjectId ? projects.find((p) => p.id === completeModalProjectId) : null
+  const completeTargetEnriched = completeTargetProject ? getEnrichedOrder(completeTargetProject) : null
 
   const editTargetProject = editProjectId ? projects.find((p) => p.id === editProjectId) || null : null
   const editTargetStatus = String(editTargetProject?.status || '').toLowerCase()
@@ -1594,8 +1873,8 @@ export function OrderPipelinePage({
             {isFloorOperator
               ? 'Trolley Fab · Trolley Fitting · Laser · Bending · Spot · PC'
               : isOffice
-                ? 'Manufacturing → Ready → Dispatched'
-                : 'Pending Order → Manufacturing → Ready → Dispatched'}
+                ? 'Manufacturing → Ready → Dispatched → Completed'
+                : 'Pending Order → Manufacturing → Ready → Dispatched → Completed'}
           </div>
         </div>
         <div className="op-search-wrap" style={{ display: 'flex', alignItems: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
@@ -1610,6 +1889,26 @@ export function OrderPipelinePage({
               style={{ width: 220, fontSize: 12 }}
             />
           </label>
+          <button
+            type="button"
+            className={`btn sm ${showFilters || activeFilterCount > 0 ? 'primary' : 'ghost'}`}
+            onClick={() => setShowFilters((v) => !v)}
+            title="Filter and sort Order Pipeline"
+            style={{ fontSize: 12 }}
+          >
+            Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+          </button>
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={resetPipelineFilters}
+              title="Clear all Order Pipeline filters"
+              style={{ fontSize: 12, color: '#b91c1c' }}
+            >
+              Reset
+            </button>
+          )}
           <button
             type="button"
             className="btn ghost sm"
@@ -1633,6 +1932,144 @@ export function OrderPipelinePage({
         </div>
       </div>
 
+      {/* Clean Collapsible Filter & Sort Bar */}
+      {(showFilters || activeFilterCount > 0) && subTab !== 'vendors' && (
+        <div
+          className="card"
+          style={{
+            padding: '10px 12px',
+            marginBottom: 12,
+            border: '1px solid #e2e8f0',
+            background: '#f8fafc',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+            gap: 8,
+            alignItems: 'end',
+          }}
+        >
+          {!isFloorOperator && (
+            <>
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Payment</span>
+                <select
+                  className="select-input compact"
+                  value={paymentFilter}
+                  onChange={(e) => setPaymentFilter(e.target.value as 'all' | 'due' | 'settled')}
+                  style={{ width: '100%', fontSize: 12 }}
+                >
+                  <option value="all">All Payments</option>
+                  <option value="due">Balance Left (&gt; ₹0)</option>
+                  <option value="settled">Fully Settled (₹0)</option>
+                </select>
+              </label>
+
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Assigned Staff</span>
+                <select
+                  className="select-input compact"
+                  value={assignedFilter}
+                  onChange={(e) => setAssignedFilter(e.target.value)}
+                  style={{ width: '100%', fontSize: 12 }}
+                >
+                  <option value="all">All Staff</option>
+                  <option value="__unassigned__">Unassigned</option>
+                  {assignablePeople.map((u) => (
+                    <option key={u} value={u}>{u}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Fitter</span>
+                <select
+                  className="select-input compact"
+                  value={fitterFilter}
+                  onChange={(e) => setFitterFilter(e.target.value)}
+                  style={{ width: '100%', fontSize: 12 }}
+                >
+                  <option value="all">All Fitters</option>
+                  <option value="__none__">No Fitter</option>
+                  {fitters.map((f) => (
+                    <option key={f.id} value={f.id}>{f.name}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Transport</span>
+                <select
+                  className="select-input compact"
+                  value={transporterFilter}
+                  onChange={(e) => setTransporterFilter(e.target.value)}
+                  style={{ width: '100%', fontSize: 12 }}
+                >
+                  <option value="all">All Transporters</option>
+                  <option value="__none__">No Transporter</option>
+                  {transporters.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </label>
+
+              {!isOffice && (
+                <label className="field-stack" style={{ margin: 0 }}>
+                  <span className="field-stack-label">Category</span>
+                  <select
+                    className="select-input compact"
+                    value={billTypeFilter}
+                    onChange={(e) => setBillTypeFilter(e.target.value as 'all' | 'gst' | 'no_bill')}
+                    style={{ width: '100%', fontSize: 12 }}
+                  >
+                    <option value="all">All Orders</option>
+                    <option value="gst">Standard Orders</option>
+                    <option value="no_bill">Special Discount</option>
+                  </select>
+                </label>
+              )}
+
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Date From</span>
+                <input
+                  type="date"
+                  className="input sm"
+                  value={dateFromFilter}
+                  onChange={(e) => setDateFromFilter(e.target.value)}
+                  style={{ width: '100%', fontSize: 12 }}
+                />
+              </label>
+
+              <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Date To</span>
+                <input
+                  type="date"
+                  className="input sm"
+                  value={dateToFilter}
+                  onChange={(e) => setDateToFilter(e.target.value)}
+                  style={{ width: '100%', fontSize: 12 }}
+                />
+              </label>
+            </>
+          )}
+
+          <label className="field-stack" style={{ margin: 0 }}>
+            <span className="field-stack-label">Sort By</span>
+            <select
+              className="select-input compact"
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as PipelineSortMode)}
+              style={{ width: '100%', fontSize: 12 }}
+            >
+              <option value="default">Order No ↓ (Queue on Mfg)</option>
+              <option value="order_desc">Order No (High → Low)</option>
+              <option value="order_asc">Order No (Low → High)</option>
+              {!isFloorOperator && <option value="balance_desc">Balance Left (High → Low)</option>}
+              {!isFloorOperator && <option value="amount_desc">Amount (High → Low)</option>}
+              <option value="date_desc">Latest Date</option>
+            </select>
+          </label>
+        </div>
+      )}
+
       {/* Compact Minimal Summary Row */}
       {!isFloorOperator && !isOffice && (
       <div className="op-kpi-grid">
@@ -1641,6 +2078,7 @@ export function OrderPipelinePage({
           { tab: 'manufacturing' as OrderSubTab, label: 'Manufacturing', count: kpiStats.mfgCount, val: kpiStats.mfgVal, bal: kpiStats.mfgBal },
           { tab: 'manufacturing' as OrderSubTab, label: 'Ready to Dispatch', count: kpiStats.readyCount, val: kpiStats.readyVal, bal: kpiStats.readyBal },
           { tab: 'dispatched' as OrderSubTab, label: 'Dispatched', count: kpiStats.dispatchedCount, val: kpiStats.dispatchedVal, bal: kpiStats.dispatchedBal },
+          { tab: 'completed' as OrderSubTab, label: 'Completed', count: kpiStats.completedCount, val: kpiStats.completedVal, bal: kpiStats.completedBal },
         ].map((kpi) => (
           <button
             key={kpi.label}
@@ -1722,6 +2160,7 @@ export function OrderPipelinePage({
                 ...(!isOffice ? [{ id: 'pending' as OrderSubTab, label: 'Pending Orders', count: pendingOrders.length }] : []),
                 { id: 'manufacturing', label: 'Manufacturing & Ready', count: allManufacturingCount },
                 { id: 'dispatched', label: 'Dispatched', count: dispatchedOrders.length },
+                { id: 'completed', label: 'Completed', count: completedOrders.length },
                 ...(isAdminOrOwner ? [{ id: 'vendors', label: 'Fitters & Transporters', count: vendors.length }] : []),
               ] as Array<{ id: OrderSubTab; label: string; count: number }>
             ).map((t) => {
@@ -2203,6 +2642,7 @@ export function OrderPipelinePage({
                   const isReady = st === 'ready'
                   const isOnHold = st === 'on_hold'
                   const isCancelled = st === 'cancelled'
+                  const canDragMfg = isAdminOrOwner && sortMode === 'default' && activeFilterCount === 0
                   const pct = progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0
                   const statusLabel = isReady
                     ? '✓ Ready'
@@ -2327,10 +2767,10 @@ export function OrderPipelinePage({
                   return (
                     <tr
                       key={p.id}
-                      draggable={isAdminOrOwner}
-                      onDragStart={() => setDraggingOrderId(p.id)}
+                      draggable={canDragMfg}
+                      onDragStart={() => canDragMfg && setDraggingOrderId(p.id)}
                       onDragOver={(e) => {
-                        if (!isAdminOrOwner || !draggingOrderId) return
+                        if (!canDragMfg || !draggingOrderId) return
                         e.preventDefault()
                         if (dragOverOrderId !== p.id) setDragOverOrderId(p.id)
                       }}
@@ -2338,7 +2778,7 @@ export function OrderPipelinePage({
                         if (dragOverOrderId === p.id) setDragOverOrderId(null)
                       }}
                       onDrop={(e) => {
-                        if (!isAdminOrOwner || !draggingOrderId) return
+                        if (!canDragMfg || !draggingOrderId) return
                         e.preventDefault()
                         const srcId = draggingOrderId
                         setDraggingOrderId(null)
@@ -2357,7 +2797,7 @@ export function OrderPipelinePage({
                     >
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                          {isAdminOrOwner && (
+                          {canDragMfg && (
                             <span className="op-drag-handle" title="Drag row to reorder">⋮⋮</span>
                           )}
                           <div>
@@ -2365,7 +2805,7 @@ export function OrderPipelinePage({
                               <span className="font-mono" style={{ fontWeight: 700, color: '#0f172a', fontSize: 12.5 }}>
                                 {details.order_no || 'ORD-PENDING'}
                               </span>
-                              {isAdminOrOwner && rowIdx > 0 && (
+                              {canDragMfg && rowIdx > 0 && (
                                 <button
                                   type="button"
                                   className="btn ghost xs"
@@ -3008,10 +3448,24 @@ export function OrderPipelinePage({
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         {renderAmountCell(row, true)}
                       </td>
-                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right' }}>
-                        <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
-                          Edit
-                        </button>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
+                            Edit
+                          </button>
+                          {isAdminOrOwner && (
+                            <button
+                              type="button"
+                              className="btn primary sm"
+                              style={{ padding: '4px 9px', fontSize: 11.5, background: '#059669', borderColor: '#059669' }}
+                              disabled={savingId === p.id}
+                              title="Mark order as Completed after payments and handover are done"
+                              onClick={() => openCompleteOrderModal(p)}
+                            >
+                              Complete ✓
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   )
@@ -3087,6 +3541,274 @@ export function OrderPipelinePage({
                   </div>
                   <div className="op-mc-actions">
                     <button type="button" className="btn ghost sm" onClick={() => openEditModal(p)}>Edit</button>
+                    {isAdminOrOwner && (
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        style={{ background: '#059669', borderColor: '#059669' }}
+                        disabled={savingId === p.id}
+                        onClick={() => openCompleteOrderModal(p)}
+                      >
+                        Complete ✓
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </div>
+        </>
+      )}
+
+      {/* 3B. COMPLETED ORDERS — DESKTOP TABLE + MOBILE CARDS */}
+      {!isFloorOperator && subTab === 'completed' && (
+        <>
+        <div className="card op-desktop-table" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
+          <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+            <thead>
+              <tr style={{ background: '#ecfdf5', borderBottom: '1px solid #a7f3d0' }}>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>Order &amp; Bill No</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>QTN &amp; PI/PO</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>Client &amp; Specs</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>Fitter &amp; Transport</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>Completed &amp; Note</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#065f46' }}>Amount</th>
+                <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#065f46' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {completedOrders.length === 0 ? (
+                <tr>
+                  <td colSpan={7}>
+                    <EmptyGuide
+                      title={activeFilterCount > 0 || search ? 'No matching completed orders' : 'No completed orders yet'}
+                      nextStep={
+                        activeFilterCount > 0 || search
+                          ? 'Try clearing your search or filters to view all completed orders.'
+                          : 'Once a dispatched order has all payments and handover settled, click "Complete ✓" in the Dispatched tab to move it here.'
+                      }
+                      actionLabel={activeFilterCount > 0 || search ? 'Reset Filters' : 'Go to Dispatched'}
+                      onAction={activeFilterCount > 0 || search ? () => { setSearch(''); resetPipelineFilters() } : () => setSubTab('dispatched')}
+                    />
+                  </td>
+                </tr>
+              ) : (
+                completedOrders.map((row) => {
+                  const { project: p, details, financials, heightStr, bodyTotal, clientName, qtnNo, sharedLabel } = row
+                  const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
+                  return (
+                    <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
+                        <div className="font-mono" style={{ fontWeight: 700, color: '#065f46' }}>{details.order_no || '—'}</div>
+                        <div style={{ fontSize: 11, marginTop: 1 }}>
+                          {details.bill_no ? (
+                            <span className="font-mono" style={{ color: '#334155' }}>Bill: {details.bill_no}</span>
+                          ) : (
+                            <span style={{ color: '#94a3b8' }}>—</span>
+                          )}
+                        </div>
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            marginTop: 3,
+                            fontSize: 10,
+                            fontWeight: 700,
+                            padding: '1px 6px',
+                            borderRadius: 999,
+                            background: '#ecfdf5',
+                            color: '#065f46',
+                            border: '1px solid #6ee7b7',
+                          }}
+                        >
+                          ✓ Completed
+                        </span>
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
+                        {isOffice ? (
+                          <strong style={{ color: '#0f172a' }}>{qtnNo}</strong>
+                        ) : (
+                          <button
+                            type="button"
+                            className="proj-title-btn"
+                            onClick={() => onOpenProject(p.id)}
+                            style={{ fontWeight: 700, padding: 0, textAlign: 'left', color: '#0f172a' }}
+                          >
+                            {qtnNo}
+                          </button>
+                        )}
+                        <div style={{ color: '#64748b' }}>
+                          PI: {details.pi_no || '—'} · PO: {details.po_no || '—'}
+                        </div>
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
+                        <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
+                        <div style={{ fontSize: 11, color: '#64748b' }}>
+                          Ht: {heightStr} · Body: {bodyTotal || '—'}{' '}
+                          {formatOrderColorSummary(details) ? `· ${formatOrderColorSummary(details)}` : ''}
+                        </div>
+                        {details.special_notes && (
+                          <div style={{ fontSize: 11, color: '#475569' }}>Note: {details.special_notes}</div>
+                        )}
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
+                        <div><span style={{ color: '#64748b' }}>Fitter:</span> {details.fitter_name || '—'}</div>
+                        <div><span style={{ color: '#64748b' }}>Transport:</span> {details.transporter_name || '—'}</div>
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
+                        {isOffice ? (
+                          <>
+                            <div style={{ fontWeight: 600, color: '#334155' }}>{row.officeStaffLabel}</div>
+                            <div style={{ color: '#64748b', marginTop: 1 }}>{details.completed_at ? timeAgo(details.completed_at) : (details.dispatched_at ? timeAgo(details.dispatched_at) : '—')}</div>
+                            {details.completion_note && (
+                              <div style={{ fontSize: 11, color: '#065f46', marginTop: 2 }}>{details.completion_note}</div>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <div>{details.assigned_to || '—'}</div>
+                            {sharedLabel && (
+                              <div style={{ fontSize: 10.5, color: '#2563eb', marginTop: 1 }}>
+                                Shared: {sharedLabel}
+                              </div>
+                            )}
+                            <div style={{ color: '#64748b' }}>
+                              {details.completed_at ? `Done ${timeAgo(details.completed_at)}` : (details.dispatched_at ? timeAgo(details.dispatched_at) : '—')}
+                            </div>
+                            {details.completion_note && (
+                              <div style={{ fontSize: 11, color: '#065f46', marginTop: 2 }}>
+                                ✓ {details.completion_note}
+                              </div>
+                            )}
+                            {renderLastChangeBadge(row)}
+                          </>
+                        )}
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
+                        {renderAmountCell(row, true)}
+                        {isSettled && (
+                          <div style={{ textAlign: 'right', fontSize: 10, fontWeight: 700, color: '#15803d', marginTop: 2 }}>
+                            ✓ Settled
+                          </div>
+                        )}
+                      </td>
+                      <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
+                            Edit
+                          </button>
+                          {isAdminOrOwner && (
+                            <button
+                              type="button"
+                              className="btn ghost sm"
+                              style={{ padding: '4px 8px', fontSize: 11.5, color: '#475569' }}
+                              disabled={savingId === p.id}
+                              title="Move back to Dispatched"
+                              onClick={() => handleRevertCompletedToDispatched(p)}
+                            >
+                              ← Dispatched
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="op-mobile-cards">
+          {completedOrders.length === 0 ? (
+            <div className="card">
+              <EmptyGuide
+                title={activeFilterCount > 0 || search ? 'No matching completed orders' : 'No completed orders yet'}
+                nextStep="Click Complete ✓ on any Dispatched order once payments and handover are done."
+                actionLabel={activeFilterCount > 0 || search ? 'Reset Filters' : 'Go to Dispatched'}
+                onAction={activeFilterCount > 0 || search ? () => { setSearch(''); resetPipelineFilters() } : () => setSubTab('dispatched')}
+              />
+            </div>
+          ) : (
+            completedOrders.map((row) => {
+              const { project: p, details, financials, heightStr, bodyTotal, clientName, qtnNo, sharedLabel } = row
+              const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
+              return (
+                <div key={p.id} className="op-mobile-card" style={{ borderColor: '#a7f3d0' }}>
+                  <div className="op-mobile-card-head">
+                    <div>
+                      <div className="font-mono" style={{ fontWeight: 800, fontSize: 14, color: '#065f46' }}>
+                        {details.order_no || '—'} · ✓ Completed
+                      </div>
+                      <div className="tiny muted">
+                        {details.bill_no ? `Bill: ${details.bill_no}` : '—'} · {qtnNo}
+                      </div>
+                    </div>
+                    <div>
+                      {renderAmountCell(row, true)}
+                      {isSettled && (
+                        <div style={{ textAlign: 'right', fontSize: 10, fontWeight: 700, color: '#15803d', marginTop: 2 }}>
+                          ✓ Settled
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="op-mc-grid">
+                    <div>
+                      <div className="op-mc-label">Client</div>
+                      <div className="op-mc-val">{clientName}</div>
+                    </div>
+                    <div>
+                      <div className="op-mc-label">Height / Body</div>
+                      <div className="op-mc-val">{heightStr} · {bodyTotal || '—'}</div>
+                    </div>
+                    <div>
+                      <div className="op-mc-label">PI / PO</div>
+                      <div className="op-mc-val">{details.pi_no || '—'} / {details.po_no || '—'}</div>
+                    </div>
+                    <div>
+                      <div className="op-mc-label">Fitter / Transport</div>
+                      <div className="op-mc-val">{details.fitter_name || '—'} / {details.transporter_name || '—'}</div>
+                    </div>
+                    <div>
+                      <div className="op-mc-label">{isOffice ? 'Staff' : 'Assigned'}</div>
+                      <div className="op-mc-val">
+                        {isOffice ? (
+                          <div style={{ fontWeight: 600 }}>{row.officeStaffLabel}</div>
+                        ) : (
+                          <>
+                            <div>{details.assigned_to || '—'}</div>
+                            {sharedLabel && (
+                              <div style={{ fontSize: 11, color: '#2563eb', marginTop: 1 }}>Shared: {sharedLabel}</div>
+                            )}
+                            {renderLastChangeBadge(row)}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="op-mc-label">Completed</div>
+                      <div className="op-mc-val">{details.completed_at ? timeAgo(details.completed_at) : '—'}</div>
+                    </div>
+                    {details.completion_note && (
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <div className="op-mc-label">Completion Note</div>
+                        <div className="op-mc-val" style={{ color: '#065f46' }}>{details.completion_note}</div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="op-mc-actions">
+                    <button type="button" className="btn ghost sm" onClick={() => openEditModal(p)}>Edit</button>
+                    {isAdminOrOwner && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={savingId === p.id}
+                        onClick={() => handleRevertCompletedToDispatched(p)}
+                      >
+                        ← Dispatched
+                      </button>
+                    )}
                   </div>
                 </div>
               )
@@ -4021,6 +4743,89 @@ export function OrderPipelinePage({
             <div className="dialog-footer">
               <button type="button" className="btn primary sm" onClick={() => setHistoryModalProjectId(null)}>Close</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: MARK DISPATCHED ORDER AS COMPLETED */}
+      {completeTargetEnriched && (
+        <div className="overlay" onMouseDown={() => setCompleteModalProjectId(null)}>
+          <div className="dialog" role="dialog" aria-label="Mark Order Completed" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 460, width: '94vw' }}>
+            <div className="dialog-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15 }}>
+                  Mark Order Completed — {completeTargetEnriched.details.order_no || completeTargetEnriched.qtnNo}
+                </h3>
+                <div className="tiny muted">
+                  {completeTargetEnriched.clientName}
+                  {completeTargetEnriched.details.bill_no ? ` · Bill ${completeTargetEnriched.details.bill_no}` : ''}
+                </div>
+              </div>
+              <button type="button" className="btn ghost sm" onClick={() => setCompleteModalProjectId(null)}>✕</button>
+            </div>
+            <form onSubmit={handleConfirmCompleteOrder}>
+              <div className="dialog-body" style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 6,
+                    background: completeTargetEnriched.financials.balanceAmount <= 0 ? '#ecfdf5' : '#fffbeb',
+                    border: `1px solid ${completeTargetEnriched.financials.balanceAmount <= 0 ? '#a7f3d0' : '#fde68a'}`,
+                    fontSize: 12,
+                  }}
+                >
+                  <div className="row between" style={{ marginBottom: 4 }}>
+                    <span className="muted">Order Total: <strong className="font-mono">{inr(completeTargetEnriched.financials.totalAmount)}</strong></span>
+                    <span className="muted">Paid: <strong className="font-mono">{inr(completeTargetEnriched.financials.paidAmount)}</strong></span>
+                  </div>
+                  {completeTargetEnriched.financials.balanceAmount <= 0 ? (
+                    <div style={{ fontWeight: 700, color: '#065f46' }}>
+                      ✓ Full payment settled — ready to move to Completed.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 700, color: '#92400e' }}>
+                        ⚠ Balance remaining: {inr(completeTargetEnriched.financials.balanceAmount)}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        onClick={() => {
+                          const pid = completeTargetEnriched.project.id
+                          setCompleteModalProjectId(null)
+                          openPaymentModal(pid)
+                        }}
+                      >
+                        Record Payment
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <label className="tiny font-bold">
+                  Completion / Settlement Note (Optional)
+                  <textarea
+                    rows={2}
+                    className="input sm"
+                    placeholder="e.g. Final payment received, fitting & handover completed"
+                    value={completionNoteInput}
+                    onChange={(e) => setCompletionNoteInput(e.target.value)}
+                    style={{ width: '100%', marginTop: 4 }}
+                  />
+                </label>
+              </div>
+              <div className="dialog-footer">
+                <button type="button" className="btn ghost sm" onClick={() => setCompleteModalProjectId(null)}>Cancel</button>
+                <button
+                  type="submit"
+                  className="btn primary sm"
+                  style={{ background: '#059669', borderColor: '#059669' }}
+                  disabled={savingId === completeTargetEnriched.project.id}
+                >
+                  {savingId === completeTargetEnriched.project.id ? 'Saving…' : 'Mark Completed ✓'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
