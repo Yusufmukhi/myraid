@@ -9345,6 +9345,83 @@ async function runAllTests() {
     logResult(138, 'Analytics Pipeline Stages + Multi-Select + Client & Reference Filters', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 139: Shearing Size PDF Puts Trolley on Separate Page & Labels System A / B
+  // ============================================================================
+  try {
+    const failures139: string[] = []
+    const { prepareShearingSizeInputsFromWorkbook, buildShearingSizePDFDocument } = await import('../src/lib/shearingPdfExport')
+    const wb139 = new Workbook(rawWb, SERVER_CONSTANTS)
+    const baseOv139 = {
+      'Total cal!A3': 8,
+      'Total cal!B3': 1980,
+      'Total cal!F3': 915,
+      'Total cal!G3': 2440,
+      'Total cal!G4': 2,
+      'Total cal!G8': 1,
+      'Total cal!G12': 1,
+      'Total cal!G16': 0,
+      'Total cal!G20': 0,
+    }
+
+    // 1. Single system -> 2 pages (Body page + separate Trolley page)
+    const singleInputs = prepareShearingSizeInputsFromWorkbook(wb139, [
+      { name: 'SYSTEM A', quantity: 1, overrides: baseOv139 },
+    ])
+    const singlePdf = buildShearingSizePDFDocument(singleInputs, {
+      orderNo: 'ORD-0250',
+      bodyColor: 'RAL 7035',
+      trolleyColor: 'RAL 5010',
+      driveColor: 'BLACK',
+    })
+    const singlePageCount = singlePdf.getNumberOfPages()
+    if (singlePageCount !== 2) {
+      failures139.push(`Single-system Shearing PDF expected 2 pages (Body + Trolley), got ${singlePageCount}`)
+    }
+    const singleP1Text = ((singlePdf as any).internal?.pages?.[1] || []).join('\n')
+    const singleP2Text = ((singlePdf as any).internal?.pages?.[2] || []).join('\n')
+    if (!singleP1Text.includes('overlap') || singleP1Text.includes('L.C') || !singleP2Text.includes('TROLLY') || !singleP2Text.includes('L.C')) {
+      failures139.push('Single-system Body page and Trolley page content split mismatch')
+    }
+
+    // 2. Multi-system (System A + Custom-named System B) -> 4 pages with SYSTEM A / SYSTEM B on every page
+    const multiInputs = prepareShearingSizeInputsFromWorkbook(wb139, [
+      { name: 'SYSTEM A', quantity: 1, overrides: baseOv139 },
+      { name: 'Archive Hall', quantity: 2, overrides: baseOv139 },
+    ])
+    const multiPdf = buildShearingSizePDFDocument(multiInputs, {
+      orderNo: 'ORD-0251',
+      bodyColor: 'GREY',
+      trolleyColor: 'BLUE',
+      driveColor: 'ORANGE',
+    })
+    const multiPageCount = multiPdf.getNumberOfPages()
+    if (multiPageCount !== 4) {
+      failures139.push(`2-system Shearing PDF expected 4 pages (Sys A Body/Trolley + Sys B Body/Trolley), got ${multiPageCount}`)
+    }
+    for (const [pIdx, expectedSys] of [[1, 'SYSTEM A'], [2, 'SYSTEM A'], [3, 'SYSTEM B'], [4, 'SYSTEM B']] as const) {
+      const pTxt = ((multiPdf as any).internal?.pages?.[pIdx] || []).join('\n')
+      if (!pTxt.includes(expectedSys)) {
+        failures139.push(`Multi-system PDF page ${pIdx} missing "${expectedSys}" label`)
+      }
+      if ((pIdx === 2 || pIdx === 4) && !pTxt.includes('TROLLY')) {
+        failures139.push(`Multi-system Trolley page ${pIdx} missing TROLLY heading`)
+      }
+      if ((pIdx === 1 || pIdx === 3) && pTxt.includes('L.C')) {
+        failures139.push(`Multi-system Body page ${pIdx} leaked Trolley rows (L.C)`)
+      }
+    }
+
+    if (failures139.length === 0) {
+      logResult(139, 'Shearing Size PDF Puts Trolley on Separate Page & Labels System A / B', 'PASSED',
+        `Verified 1-system produces ${singlePageCount} pages (Body A1:H55 + Trolley A56:H80) and 2-system produces ${multiPageCount} pages with SYSTEM A / SYSTEM B on every Body and Trolley page.`)
+    } else {
+      logResult(139, 'Shearing Size PDF Puts Trolley on Separate Page & Labels System A / B', 'FAILED', failures139.join(' | '))
+    }
+  } catch (e) {
+    logResult(139, 'Shearing Size PDF Puts Trolley on Separate Page & Labels System A / B', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

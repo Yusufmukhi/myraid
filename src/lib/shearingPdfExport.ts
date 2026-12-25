@@ -1,4 +1,4 @@
-import jsPDF from 'jspdf'
+import { jsPDF } from 'jspdf'
 import { SheetData, Workbook } from './engine'
 import { withScaledWorkbookOverrides } from './excelExport'
 import { getSheetMeta } from './excelStyles'
@@ -47,11 +47,41 @@ function hexToRgb(hex?: string | null): [number, number, number] | null {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
 }
 
+const TROLLEY_START_ROW = 55
+
+type ShearingPageSection = 'body' | 'trolley'
+
+function resolveSystemDisplay(entryName: string | undefined, sysIdx: number, totalSystems: number) {
+  const letter = String.fromCharCode(65 + sysIdx)
+  const raw = String(entryName || '').trim()
+  const defaultTag = `SYSTEM ${letter}`
+  if (!raw) {
+    return { shortCell: totalSystems > 1 ? defaultTag : 'SYSTEM', badge: totalSystems > 1 ? defaultTag : '' }
+  }
+  const upper = raw.toUpperCase()
+  if (/^SYSTEM\s+[A-Z0-9]+(\b|$)/.test(upper)) {
+    return { shortCell: defaultTag, badge: upper }
+  }
+  if (totalSystems > 1) {
+    return {
+      shortCell: defaultTag,
+      badge: /^system$/i.test(raw) ? defaultTag : `${defaultTag} — ${raw}`,
+    }
+  }
+  return {
+    shortCell: upper.length <= 14 ? upper : 'SYSTEM',
+    badge: raw,
+  }
+}
+
 function renderExactShearingGridPage(
   pdf: jsPDF,
   entry: EvaluatedShearingSystemInput,
   meta: ShearingPdfMeta | undefined,
   pageIndex: number,
+  section: ShearingPageSection,
+  sysIdx: number,
+  totalSystems: number,
 ) {
   if (pageIndex > 0) pdf.addPage()
 
@@ -77,6 +107,8 @@ function renderExactShearingGridPage(
   const bodyColor = String(meta?.bodyColor ?? fmtCell(getRaw(3, 7))).trim()
   const trolleyColor = String(meta?.trolleyColor ?? fmtCell(getRaw(4, 7))).trim()
   const driveColor = String(meta?.driveColor ?? fmtCell(getRaw(5, 7))).trim()
+  const sysDisplay = resolveSystemDisplay(entry.name, sysIdx, totalSystems)
+  const isMultiSys = totalSystems > 1
 
   const boxVal = Number(getRaw(31, 7) ?? 0)
   const hasBox = entry.hasBoxStiffener ?? (Boolean(getRaw(31, 0)) && Number.isFinite(boxVal) && boxVal > 0)
@@ -113,13 +145,20 @@ function renderExactShearingGridPage(
     accX += colWidthsMm[c]
   }
 
-  // Exact cell value resolver matching Excel Shearing Size (A1:H80)
+  // Exact cell value resolver matching Excel grid (Body A1:H55 on page 1, Trolley A56:H80 on page 2)
   const getDisplay = (r: number, c: number): string => {
     if ((r === 0 || r === 55) && c === 7) return orderNo
     if ((r === 1 || r === 56) && c === 7) return dateStr
     if (r === 3 && c === 7) return bodyColor
     if (r === 4 && c === 7) return trolleyColor
     if (r === 5 && c === 7) return driveColor
+    if (r === 58 && c === 6 && trolleyColor) return fmtCell(getRaw(r, c)) || 'TROLLY'
+    if (r === 58 && c === 7 && trolleyColor) return fmtCell(getRaw(r, c)) || trolleyColor
+    if ((r === 5 || r === 61) && c === 0) return sysDisplay.shortCell
+    if (r === 60 && c === 0) {
+      const baseTrolleyTitle = fmtCell(getRaw(60, 0)) || 'TROLLY'
+      return isMultiSys ? `${baseTrolleyTitle} — ${sysDisplay.shortCell}` : baseTrolleyTitle
+    }
     if ((r === 5 || r === 61) && c === 1) return modelSummaryStr
     if ((r === 5 || r === 61) && (c === 2 || c === 3)) return ''
     if ((r === 5 || r === 61) && c === 4) return String(setsQty)
@@ -129,22 +168,50 @@ function renderExactShearingGridPage(
     return fmtCell(getRaw(r, c))
   }
 
-  // Build visible row list preserving exact Excel rows 0..79, hiding ONLY absent stiffener rows
+  // Render Body/Sheets (rows 0..54) on first page and Trolley (rows 55..79) on separate page
   const totalSheetRows = Math.min(80, Number(entry.sheet?.rows) || 80)
+  const startRow = section === 'body' ? 0 : TROLLEY_START_ROW
+  const endRow = section === 'body' ? Math.min(TROLLEY_START_ROW, totalSheetRows) : totalSheetRows
   const visibleRows: Array<{ r: number; isDivider: boolean; hMm: number }> = []
-  for (let r = 0; r < totalSheetRows; r++) {
+  for (let r = startRow; r < endRow; r++) {
     if (r === 31 && !hasBox) continue
     if (r === 44 && !hasShelf) continue
     if (r === 53 && !hasDoor) continue
     const rawA = getRaw(r, 0)
     const isDivider = typeof rawA === 'string' && /^-{5,}$/.test(rawA.trim())
-    const hMm = isDivider ? 1.8 : r === 55 || r === 56 ? 4.7 : r === 60 ? 4.4 : 3.45
+    const hMm = isDivider
+      ? 2.0
+      : section === 'trolley'
+        ? (r === 60 ? 5.8 : r === 55 || r === 56 ? 5.2 : 4.9)
+        : 4.35
     visibleRows.push({ r, isDivider, hMm })
   }
 
-  // Scale row heights smoothly if total exceeds single A4 height
+  let curY = marginY
+  // Show unmistakable System A / B / C banner at top whenever an order has multiple systems
+  if (isMultiSys || section === 'trolley') {
+    const bannerH = 5.4
+    pdf.setFillColor(15, 23, 42)
+    pdf.roundedRect(marginX, curY, usableW, bannerH, 1, 1, 'F')
+    pdf.setTextColor(255, 255, 255)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(8.2)
+    const sectionLabel = section === 'trolley' ? 'Trolley' : 'Body & Sheet'
+    const leftText = isMultiSys
+      ? `${sysDisplay.badge || sysDisplay.shortCell}  (${sysIdx + 1} of ${totalSystems})  —  ${sectionLabel}`
+      : `${sysDisplay.badge || sysDisplay.shortCell}  —  ${sectionLabel}`
+    pdf.text(leftText, marginX + 2.5, curY + 3.7)
+    if (orderNo) {
+      pdf.setFont('helvetica', 'normal')
+      pdf.setFontSize(7.6)
+      pdf.text(`Order: ${orderNo}`, marginX + usableW - 2.5, curY + 3.7, { align: 'right' })
+    }
+    curY += bannerH + 1.8
+  }
+
+  // Scale row heights smoothly if total exceeds remaining A4 height
   const totalH = visibleRows.reduce((s, x) => s + x.hMm, 0)
-  const maxUsableH = pageH - marginY * 2
+  const maxUsableH = pageH - curY - marginY
   const scaleY = totalH > maxUsableH ? maxUsableH / totalH : 1
 
   // Exact horizontal merges from Excel sheet: B6:D6 (r=5,c=1..3), A61:H61 (r=60,c=0..7), B62:D62 (r=61,c=1..3)
@@ -154,7 +221,6 @@ function renderExactShearingGridPage(
     61: [{ startC: 1, endC: 3 }],
   }
 
-  let curY = marginY
   visibleRows.forEach(({ r, isDivider, hMm }) => {
     const rowH = hMm * scaleY
     if (isDivider) {
@@ -183,9 +249,9 @@ function renderExactShearingGridPage(
       const ref = `${String.fromCharCode(65 + c)}${r + 1}`
       const st = sheetStyles[ref] || {}
 
-      // Background fill (yellow on E6, or any template fill)
+      // Background fill (yellow on E6 & E62 sets qty, or any template fill)
       let fillRgb = hexToRgb(st?.fill?.fgColor?.rgb)
-      if (r === 5 && c === 4) fillRgb = [255, 255, 0]
+      if ((r === 5 || r === 61) && c === 4) fillRgb = [255, 255, 0]
       if (fillRgb && !(fillRgb[0] === 0 && fillRgb[1] === 0 && fillRgb[2] === 0)) {
         pdf.setFillColor(fillRgb[0], fillRgb[1], fillRgb[2])
         pdf.rect(x, curY, cellW, rowH, 'F')
@@ -226,17 +292,16 @@ function renderExactShearingGridPage(
         pdf.setTextColor(fontRgb[0], fontRgb[1], fontRgb[2])
         const isBold =
           Boolean(st?.font?.bold) ||
-          (r === 5 && (c === 1 || c === 4 || c === 5)) ||
-          (r === 61 && (c === 1 || c === 4 || c === 5)) ||
+          ((r === 5 || r === 61) && (c === 0 || c === 1 || c === 4 || c === 5)) ||
           r === 60 ||
           ((r === 1 || r === 56) && c === 7)
         pdf.setFont('helvetica', isBold ? 'bold' : 'normal')
 
         const rawSz = Number(st?.font?.sz) || 10
-        let ptSz = rawSz * 0.68
-        if (r === 5 || r === 61) ptSz = c === 1 ? 6.8 : 7.2
-        if (r === 60) ptSz = 8.8
-        ptSz = Math.max(5.5, Math.min(10, ptSz))
+        let ptSz = rawSz * (section === 'trolley' ? 0.8 : 0.74)
+        if (r === 5 || r === 61) ptSz = c === 1 ? 7.6 : 8.0
+        if (r === 60) ptSz = 9.5
+        ptSz = Math.max(6.2, Math.min(10.5, ptSz))
         pdf.setFontSize(ptSz)
 
         // Shrink slightly if single-line string is wider than column
@@ -252,7 +317,7 @@ function renderExactShearingGridPage(
               ? 'right'
               : 'left'
         const tx = horiz === 'center' ? x + cellW / 2 : horiz === 'right' ? x + cellW - 1 : x + 1
-        const ty = curY + rowH * 0.7
+        const ty = curY + rowH * 0.69
         pdf.text(txt, tx, ty, { align: horiz })
       }
     }
@@ -261,22 +326,36 @@ function renderExactShearingGridPage(
   })
 }
 
+export function buildShearingSizePDFDocument(
+  systemsPayload: EvaluatedShearingSystemInput[],
+  meta?: ShearingPdfMeta,
+): jsPDF {
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
+  let pageIndex = 0
+  const totalSystems = systemsPayload.length
+  systemsPayload.forEach((entry, sysIdx) => {
+    renderExactShearingGridPage(pdf, entry, meta, pageIndex++, 'body', sysIdx, totalSystems)
+    const totalSheetRows = Math.min(80, Number(entry.sheet?.rows) || 80)
+    if (totalSheetRows > TROLLEY_START_ROW) {
+      renderExactShearingGridPage(pdf, entry, meta, pageIndex++, 'trolley', sysIdx, totalSystems)
+    }
+  })
+  return pdf
+}
+
 /**
- * Generates an A4 PDF Blob for the evaluated Shearing Size sheet(s).
+ * Generates an A4 PDF Blob for the evaluated Shearing Size sheet(s) (Body & Trolley on separate pages).
  */
 export function buildShearingSizePDFBlob(
   systemsPayload: EvaluatedShearingSystemInput[],
   meta?: ShearingPdfMeta,
 ): Blob {
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
-  systemsPayload.forEach((entry, idx) => {
-    renderExactShearingGridPage(pdf, entry, meta, idx)
-  })
+  const pdf = buildShearingSizePDFDocument(systemsPayload, meta)
   return pdf.output('blob')
 }
 
 /**
- * Exports evaluated Shearing Size sheet(s) as an A4 PDF matching the exact Excel sheet grid (A1:H80).
+ * Exports evaluated Shearing Size sheet(s) as an A4 PDF matching the exact Excel sheet grid (Body A1:H55 & Trolley A56:H80 on separate pages).
  */
 export function exportShearingSizePDF(
   systemsPayload: EvaluatedShearingSystemInput[],
@@ -297,10 +376,7 @@ export function exportShearingSizePDF(
     setTimeout(() => URL.revokeObjectURL(url), 15000)
     return
   }
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
-  systemsPayload.forEach((entry, idx) => {
-    renderExactShearingGridPage(pdf, entry, meta, idx)
-  })
+  const pdf = buildShearingSizePDFDocument(systemsPayload, meta)
   pdf.save(filename)
 }
 
