@@ -12,6 +12,14 @@ import {
   Session,
 } from '../../lib/api'
 import { Workbook } from '../../lib/engine'
+import {
+  extractC2CTemplateDefaults,
+  extractC2CTemplateFormulaOverrides,
+  extractTemplateDefaults,
+  extractTemplateFormulaOverrides,
+  filterCutToCutOverrides,
+  filterCutToCutTemplateDefaults,
+} from '../../lib/model'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import {
   addCustomFloorTask,
@@ -63,6 +71,7 @@ interface Props {
   session: Session
   org: Org
   wb?: Workbook | null
+  c2cWb?: Workbook | null
   onOpenProject: (projectId: string) => void
   onProjectsChanged?: () => void
 }
@@ -101,6 +110,7 @@ export function OrderPipelinePage({
   session,
   org,
   wb,
+  c2cWb,
   onOpenProject,
   onProjectsChanged,
 }: Props) {
@@ -1075,10 +1085,45 @@ export function OrderPipelinePage({
       const orderTag = (od.order_no || resolveQtnNo(proj) || 'Order').replace(/[^a-zA-Z0-9_-]+/g, '_')
       const pdfName = `${orderTag}_SHEARING_SIZE.pdf`
       const hwName = `${orderTag}_HARDWARE_LIST.xlsx`
-      const fallbackSystems =
-        Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
-          ? proj.summary.systems
-          : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
+      const fallbackC2cWb = c2cWb && c2cWb.sheets.size > 1 ? c2cWb : wb
+      const buildC2cFallbackArgs = () => {
+        const tplDef = proj.template_snapshot?.definition
+        const c2cDefaults = tplDef ? extractC2CTemplateDefaults(tplDef) : {}
+        const tplDefs = tplDef ? filterCutToCutTemplateDefaults(extractTemplateDefaults(tplDef), c2cDefaults) : {}
+        const c2cTplFormulas = tplDef ? { ...extractTemplateFormulaOverrides(tplDef), ...extractC2CTemplateFormulaOverrides(tplDef) } : {}
+        const projC2cOv = (proj.summary?.c2c_overrides && typeof proj.summary.c2c_overrides === 'object') ? proj.summary.c2c_overrides : {}
+        const projC2cFo = (proj.summary?.c2c_formula_overrides && typeof proj.summary.c2c_formula_overrides === 'object') ? proj.summary.c2c_formula_overrides : {}
+        const rawList =
+          Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
+            ? proj.summary.systems
+            : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
+        const c2cSystems = rawList.map((sys: any, idx: number) => ({
+          ...sys,
+          overrides: {
+            ...filterCutToCutOverrides((sys?.overrides && Object.keys(sys.overrides).length > 0 ? sys.overrides : (idx === 0 ? proj.inputs : {})) || {}, c2cDefaults),
+            ...projC2cOv,
+            ...(sys?.c2c_overrides || {}),
+          },
+          formulaOverrides: {
+            ...c2cTplFormulas,
+            ...(sys?.formulaOverrides || proj.formula_overrides || {}),
+            ...projC2cFo,
+            ...(sys?.c2c_formula_overrides || {}),
+          },
+        }))
+        return { tplDefs, c2cSystems }
+      }
+      const runWithFallbackC2cWb = (fn: (targetWb: Workbook, systemsList: any[]) => void) => {
+        if (!fallbackC2cWb) return
+        const { tplDefs, c2cSystems } = buildC2cFallbackArgs()
+        const origDefs = fallbackC2cWb.getTemplateDefaults()
+        try {
+          if (Object.keys(tplDefs).length > 0) fallbackC2cWb.setTemplateDefaults(tplDefs)
+          fn(fallbackC2cWb, c2cSystems)
+        } finally {
+          fallbackC2cWb.setTemplateDefaults(origDefs)
+        }
+      }
 
       const runBothDownloads = (
         triggerPdf: () => void,
@@ -1156,15 +1201,15 @@ export function OrderPipelinePage({
         const triggerPdf = () => exportShearingSizePDF(res.systems, pdfName, resolvedMeta)
         const triggerHw = hasEdgeHw
           ? () => exportHardwareListOnlyXLSX(res.systems, hwName, { orderNo: resolvedMeta.orderNo })
-          : (isAdminOrOwner && wb && wb.sheets.size > 1
-              ? () => exportHardwareListFromWorkbook(wb, fallbackSystems, hwName, { orderNo: resolvedMeta.orderNo })
+          : (isAdminOrOwner && fallbackC2cWb && fallbackC2cWb.sheets.size > 1
+              ? () => runWithFallbackC2cWb((targetWb, c2cSystems) => exportHardwareListFromWorkbook(targetWb, c2cSystems, hwName, { orderNo: resolvedMeta.orderNo }))
               : null)
         runBothDownloads(triggerPdf, triggerHw)
         return
       } catch (edgeErr: any) {
-        if (isAdminOrOwner && wb && wb.sheets.size > 1) {
-          const triggerPdf = () => exportShearingSizePDFFromWorkbook(wb, fallbackSystems, pdfName, exportOpts)
-          const triggerHw = () => exportHardwareListFromWorkbook(wb, fallbackSystems, hwName, { orderNo: exportOpts.orderNo })
+        if (isAdminOrOwner && fallbackC2cWb && fallbackC2cWb.sheets.size > 1) {
+          const triggerPdf = () => runWithFallbackC2cWb((targetWb, c2cSystems) => exportShearingSizePDFFromWorkbook(targetWb, c2cSystems, pdfName, exportOpts))
+          const triggerHw = () => runWithFallbackC2cWb((targetWb, c2cSystems) => exportHardwareListFromWorkbook(targetWb, c2cSystems, hwName, { orderNo: exportOpts.orderNo }))
           runBothDownloads(triggerPdf, triggerHw)
           return
         }

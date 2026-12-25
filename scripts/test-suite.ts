@@ -9422,6 +9422,68 @@ async function runAllTests() {
     logResult(139, 'Shearing Size PDF Puts Trolley on Separate Page & Labels System A / B', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 140: Shearing Size Uses C2C Workbook & Hides Absent Stiffeners Completely
+  // ============================================================================
+  try {
+    const failures140: string[] = []
+    const { prepareShearingSizeInputsFromWorkbook, buildShearingSizePDFDocument } = await import('../src/lib/shearingPdfExport')
+    const c2cRaw140 = JSON.parse(fs.readFileSync('supabase/functions/calculate/workbook_c2c.json', 'utf8'))
+    const c2cWb140 = new Workbook(c2cRaw140, SERVER_CONSTANTS)
+
+    // 1. DFMU-only C2C quotation: NO box stiffener, NO shelf stiffener, NO door stiffener
+    const dfmuOnlyOv = filterCutToCutOverrides({
+      'Total cal!A3': 8,
+      'Total cal!B3': 1980,
+      'Total cal!F3': 915,
+      'Total cal!G3': 2440,
+      'Total cal!G4': 2,
+      'Total cal!G8': 0,
+      'Total cal!G12': 0,
+      'Total cal!G16': 0,
+      'Total cal!G20': 0,
+      'Total cal!J3': 0.8, // Actual stiffener MUST NOT bleed into C2C Shearing Size
+    })
+    const c2cInputsNoStiff = prepareShearingSizeInputsFromWorkbook(c2cWb140, [
+      { name: 'SYSTEM A', quantity: 1, overrides: dfmuOnlyOv },
+    ])
+    const entryNoStiff = c2cInputsNoStiff[0]
+    if (entryNoStiff.hasBoxStiffener || entryNoStiff.hasShelfStiffener || entryNoStiff.hasDoorStiffener) {
+      failures140.push(`C2C DFMU-only expected all 3 stiffeners false, got box=${entryNoStiff.hasBoxStiffener}, shelf=${entryNoStiff.hasShelfStiffener}, door=${entryNoStiff.hasDoorStiffener}`)
+    }
+    if ((entryNoStiff.sheet.cells as any)?.[31]?.[0] || (entryNoStiff.sheet.cells as any)?.[44]?.[0] || (entryNoStiff.sheet.cells as any)?.[53]?.[1]) {
+      failures140.push('Evaluated C2C cells did not clear absent stiffener rows (31, 44, 53)')
+    }
+    const noStiffPdf = buildShearingSizePDFDocument(c2cInputsNoStiff, { orderNo: 'ORD-0260' })
+    const noStiffP1 = ((noStiffPdf as any).internal?.pages?.[1] || []).join('\n')
+    if (noStiffP1.includes('box stiffner') || noStiffP1.includes('self stiffner') || noStiffP1.includes('STIFFNER')) {
+      failures140.push('Generated C2C PDF Body page still contains stiffener text when no stiffener exists')
+    }
+
+    // 2. Verify calculate Edge function + Workspace + OrderPipelinePage all wire C2C workbook
+    const edgeSrc140 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    const wsSrc140 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const opSrc140 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    if (
+      !edgeSrc140.includes('const shWb = new Workbook(workbookC2CData') ||
+      !edgeSrc140.includes('filterCutToCutTemplateDefaults(shActDefaults, shC2CDefaults)') ||
+      !edgeSrc140.includes('modelStiffPairs') ||
+      !wsSrc140.includes('c2cWb={c2cWb}') ||
+      !opSrc140.includes('fallbackC2cWb')
+    ) {
+      failures140.push('Edge calculate/index.ts or Workspace/OrderPipelinePage missing C2C Shearing Size wiring')
+    }
+
+    if (failures140.length === 0) {
+      logResult(140, 'Shearing Size Uses C2C Workbook & Hides Absent Stiffeners Completely', 'PASSED',
+        'Verified get_shearing_sheet & client fallback evaluate workbook_c2c.json with C2C overrides (ignoring Actual J3=0.8), null out rows 31/44/53 when absent, and omit stiffener text from PDF.')
+    } else {
+      logResult(140, 'Shearing Size Uses C2C Workbook & Hides Absent Stiffeners Completely', 'FAILED', failures140.join(' | '))
+    }
+  } catch (e) {
+    logResult(140, 'Shearing Size Uses C2C Workbook & Hides Absent Stiffeners Completely', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

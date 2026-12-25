@@ -2566,6 +2566,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               session={session}
               org={org}
               wb={baseWb}
+              c2cWb={c2cWb}
               onOpenProject={handleOpenProject}
               onProjectsChanged={() => loadProjects()}
             />

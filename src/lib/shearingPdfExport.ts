@@ -419,14 +419,28 @@ export function prepareShearingSizeInputsFromWorkbook(
       const modelSummaryStr = parts.length > 0 ? parts.join(' + ') : '1 SYSTEM'
 
       withScaledWorkbookOverrides(wb, setsQty, undefined, 0, 0, () => {
-        const rawShelf = Number(wb.value('Total cal', 2, 9) ?? 0)
-        const hasShelf = Number.isFinite(rawShelf) && rawShelf > 0
-        const hasBox = Number(wb.value(shKey, 31, 7) ?? 0) > 0
-        const hasDoor = Number(wb.value(shKey, 53, 7) ?? 0) > 0
+        const modelStiffPairs: Array<[number, number]> = [[3, 2], [7, 6], [11, 10], [15, 14], [19, 18]]
+        const anyQtyPositive = modelStiffPairs.some(([qRow]) => Number(wb.value('Total cal', qRow, 6) ?? 0) > 0)
+        const hasShelf = anyQtyPositive
+          ? modelStiffPairs.some(([qRow, sRow]) => {
+              const mQty = Number(wb.value('Total cal', qRow, 6) ?? 0)
+              const mStiff = Number(wb.value('Total cal', sRow, 9) ?? 0)
+              return mQty > 0 && Number.isFinite(mStiff) && mStiff > 0
+            })
+          : Number(wb.value('Total cal', 2, 9) ?? 0) > 0
+        const boxQty = Number(wb.value(shKey, 31, 7) ?? 0)
+        const boxGauge = Number(wb.value(shKey, 31, 5) ?? 1)
+        const hasBox = Number.isFinite(boxQty) && boxQty > 0 && (!Number.isFinite(boxGauge) || boxGauge > 0)
+        const doorQty = Number(wb.value(shKey, 53, 7) ?? 0)
+        const doorGauge = Number(wb.value(shKey, 53, 5) ?? 1)
+        const hasDoor = Number.isFinite(doorQty) && doorQty > 0 && (!Number.isFinite(doorGauge) || doorGauge > 0)
         const cells: Array<Array<string | number | null>> = []
         for (let r = 0; r < shSheet.rows; r++) {
           const rowArr: Array<string | number | null> = []
           for (let c = 0; c < shSheet.cols; c++) {
+            if (r === 31 && c <= 7 && !hasBox) { rowArr.push(null); continue }
+            if (r === 44 && c <= 7 && !hasShelf) { rowArr.push(null); continue }
+            if (r === 53 && c <= 7 && !hasDoor) { rowArr.push(null); continue }
             const v = wb.value(shKey, r, c)
             if (typeof v === 'number' || typeof v === 'string') rowArr.push(v)
             else if (typeof v === 'boolean') rowArr.push(String(v))
