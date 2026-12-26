@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityItem, api, Member, Org, Session } from '../../lib/api'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { cleanDiffText } from '../../lib/revision'
@@ -26,6 +26,23 @@ function getPageNumbers(current: number, total: number): (number | string)[] {
   return [1, '...', current - 1, current, current + 1, '...', total]
 }
 
+const ACTIVITY_BATCH_SIZE = 1000
+const ACTIVITY_MAX_BATCHES = 100
+
+function mergeActivityLogs(existing: ActivityItem[], incoming: ActivityItem[]): ActivityItem[] {
+  const map = new Map<string, ActivityItem>()
+  for (const item of existing) {
+    if (item?.id) map.set(item.id, item)
+  }
+  for (const item of incoming) {
+    if (item?.id) map.set(item.id, item)
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const dt = new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    return dt !== 0 ? dt : String(b.id).localeCompare(String(a.id))
+  })
+}
+
 export function ActivityPage({ session, org, onOpenProject }: Props) {
   const { toast } = useUI()
   const [logs, setLogs] = useState<ActivityItem[]>([])
@@ -46,18 +63,30 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
   const [summaryTimeframe, setSummaryTimeframe] = useState<'all' | 'today' | 'week' | 'month'>('all')
   const [staffSummaryOpen, setStaffSummaryOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false)
+  const loadGenRef = useRef(0)
   const PAGE_SIZE = 20
 
   const loadActivity = async (silentArg: boolean | unknown = false) => {
     const silent = silentArg === true
+    const runGen = silent ? loadGenRef.current : ++loadGenRef.current
     try {
-      if (!silent) setLoading(true)
-      const [data, projs, members] = await Promise.all([
-        api.activityList(session.token, org.id, 1000),
+      if (!silent) {
+        setLoading(true)
+        setLoadingMoreHistory(false)
+      }
+      const [firstBatch, projs, members] = await Promise.all([
+        api.activityList(session.token, org.id, ACTIVITY_BATCH_SIZE, 0),
         api.projectList(session.token, org.id, true).catch(() => []),
         api.orgMembers(session.token, org.id).catch(() => []),
       ])
-      setLogs(Array.isArray(data) ? data : [])
+      if (!silent && runGen !== loadGenRef.current) return
+      const cleanFirst = Array.isArray(firstBatch) ? firstBatch : []
+      if (silent) {
+        setLogs((prev) => mergeActivityLogs(prev, cleanFirst))
+      } else {
+        setLogs(cleanFirst)
+      }
       setOrgMembers(Array.isArray(members) ? members : [])
       const pMap = new Map<string, any>()
       for (const p of projs) {
@@ -67,7 +96,7 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
 
       // Fetch revisions for projects referenced in the audit logs (optimized slice for fast loading)
       const uniqueProjectIds = Array.from(
-        new Set(data.map((l) => l.project_id).filter(Boolean))
+        new Set(cleanFirst.map((l) => l.project_id).filter(Boolean))
       ) as string[]
 
       const revMap = new Map<string, any[]>()
@@ -92,6 +121,33 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
 
       setProjectMap(pMap)
       if (!silent || revMap.size > 0) setProjectRevisionsMap(revMap)
+
+      if (!silent) {
+        setLoading(false)
+        // Stream remaining older history in 1,000-row batches so EVERY record loads without blocking first paint
+        if (cleanFirst.length >= ACTIVITY_BATCH_SIZE) {
+          setLoadingMoreHistory(true)
+          try {
+            let offset = ACTIVITY_BATCH_SIZE
+            for (let b = 1; b < ACTIVITY_MAX_BATCHES; b++) {
+              if (runGen !== loadGenRef.current) return
+              const nextBatch = await api.activityList(session.token, org.id, ACTIVITY_BATCH_SIZE, offset)
+              if (runGen !== loadGenRef.current) return
+              const cleanBatch = Array.isArray(nextBatch) ? nextBatch : []
+              if (cleanBatch.length === 0) break
+              setLogs((prev) => mergeActivityLogs(prev, cleanBatch))
+              if (cleanBatch.length < ACTIVITY_BATCH_SIZE) break
+              offset += ACTIVITY_BATCH_SIZE
+            }
+          } catch {
+            // Keep already-loaded records visible if a later history batch fails
+          } finally {
+            if (runGen === loadGenRef.current) {
+              setLoadingMoreHistory(false)
+            }
+          }
+        }
+      }
     } catch (e) {
       if (!silent) toast((e as Error).message, 'err')
     } finally {
@@ -102,6 +158,9 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
   useEffect(() => {
     loadActivity()
     fetchClientIp().then(setClientIp).catch(() => {})
+    return () => {
+      loadGenRef.current++
+    }
   }, [org.id])
 
   useOrgSync(org.id, ['activity', 'projects', 'members'], () => {
@@ -396,7 +455,10 @@ export function ActivityPage({ session, org, onOpenProject }: Props) {
       <div className="row between" style={{ flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
         <div className="row gap" style={{ alignItems: 'baseline', gap: 10 }}>
           <h2 style={{ fontSize: '16px', margin: 0, fontWeight: 700, color: '#0f172a' }}>Activity Log</h2>
-          <span className="tiny muted">{filteredLogs.length} events</span>
+          <span className="tiny muted">
+            {filteredLogs.length} events
+            {loadingMoreHistory ? ` · Loading older history…` : ''}
+          </span>
         </div>
         <div className="row gap" style={{ alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button

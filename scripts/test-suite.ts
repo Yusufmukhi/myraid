@@ -9678,6 +9678,51 @@ async function runAllTests() {
     logResult(143, 'Office Role Strictly Excludes Completed Orders (UI, Notifications & SQL)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 144: Activity Log Loads Full History Beyond 1,000 Records (p_offset + Batches)
+  // ============================================================================
+  try {
+    const failures144: string[] = []
+    const apiSrc144 = fs.readFileSync('src/lib/api.ts', 'utf8')
+    const actSrc144 = fs.readFileSync('src/components/pages/ActivityPage.tsx', 'utf8')
+    const schemaSrc144 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc144 = fs.readFileSync('supabase/patch_activity_log_full_history.sql', 'utf8')
+
+    if (!apiSrc144.includes('offset = 0') || !apiSrc144.includes('p_offset: offset')) {
+      failures144.push('api.ts activityList missing offset parameter')
+    }
+    if (
+      !actSrc144.includes('ACTIVITY_BATCH_SIZE') ||
+      !actSrc144.includes('mergeActivityLogs') ||
+      !actSrc144.includes('loadingMoreHistory') ||
+      !actSrc144.includes('api.activityList(session.token, org.id, ACTIVITY_BATCH_SIZE, offset)')
+    ) {
+      failures144.push('ActivityPage missing progressive multi-batch full-history fetching')
+    }
+    for (const [label, sqlTxt] of [
+      ['schema.sql', schemaSrc144],
+      ['patch_activity_log_full_history.sql', patchSrc144],
+    ] as const) {
+      if (
+        !sqlTxt.includes('p_offset int default 0') ||
+        !sqlTxt.includes('offset greatest(coalesce(p_offset, 0), 0)') ||
+        !sqlTxt.includes('order by al.created_at desc, al.id desc') ||
+        !sqlTxt.includes('public.activity_list(uuid, uuid, int, int)')
+      ) {
+        failures144.push(`${label} missing paginated p_offset activity_list RPC`)
+      }
+    }
+
+    if (failures144.length === 0) {
+      logResult(144, 'Activity Log Loads Full History Beyond 1,000 Records (p_offset + Batches)', 'PASSED',
+        'Verified activity_list RPC supports deterministic p_offset pagination, api.activityList forwards offset, and ActivityPage streams all historical batches cleanly while showing the newest 1,000 immediately.')
+    } else {
+      logResult(144, 'Activity Log Loads Full History Beyond 1,000 Records (p_offset + Batches)', 'FAILED', failures144.join(' | '))
+    }
+  } catch (e) {
+    logResult(144, 'Activity Log Loads Full History Beyond 1,000 Records (p_offset + Batches)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

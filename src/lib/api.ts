@@ -1191,8 +1191,8 @@ export const api = {
       })
       .catch(() => ({ success: false }))
   },
-  activityList: (token: string, org: string, limit = 50) =>
-    rpc<ActivityItem[]>('activity_list', { p_token: token, p_org: org, p_limit: limit }),
+  activityList: (token: string, org: string, limit = 50, offset = 0) =>
+    rpc<ActivityItem[]>('activity_list', { p_token: token, p_org: org, p_limit: limit, ...(offset > 0 ? { p_offset: offset } : {}) }),
   notificationsList: (token: string, org: string, limit = 50) =>
     rpc<OrgNotificationsResponse>('org_notifications_list', { p_token: token, p_org: org, p_limit: limit }),
   notificationsMarkRead: (
