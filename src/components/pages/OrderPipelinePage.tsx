@@ -211,6 +211,9 @@ export function OrderPipelinePage({
     if (isOffice && (subTab === 'vendors' || subTab === 'pending')) {
       setSubTab('manufacturing')
     }
+    if (isOffice && subTab === 'completed') {
+      setSubTab('manufacturing')
+    }
   }, [isOffice, isFloorOperator, subTab, mfgFilter])
 
   useEffect(() => {
@@ -345,7 +348,7 @@ export function OrderPipelinePage({
         } else if (st === 'dispatched') {
           setSubTab('dispatched')
         } else if (st === 'completed') {
-          setSubTab('completed')
+          if (!isOffice) setSubTab('completed')
         } else if (st === 'manufacturing' || st === 'ready' || st === 'on_hold' || st === 'cancelled') {
           setSubTab('manufacturing')
         }
@@ -477,10 +480,11 @@ export function OrderPipelinePage({
   const scopedProjects = useMemo(() => {
     return (projects || []).filter((p) => {
       if (!isAdminOrOwner && isSpecialDiscountProject(p)) return false
+      if (isOffice && String(p.status || '').toLowerCase() === 'completed') return false
       if (!isStaffMember) return true
       return canStaffSeeOrder(p, savedClients, session.username, session.user_id)
     })
-  }, [projects, isAdminOrOwner, isStaffMember, savedClients, session.username, session.user_id])
+  }, [projects, isAdminOrOwner, isOffice, isStaffMember, savedClients, session.username, session.user_id])
 
   const referenceOptions = useMemo(() => {
     const map = new Map<string, string>()
@@ -715,7 +719,7 @@ export function OrderPipelinePage({
   }, [isOffice, isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort])
 
   const completedOrders = useMemo(() => {
-    if (isFloorOperator) return []
+    if (isFloorOperator || isOffice) return []
     const q = search.trim().toLowerCase()
     const rows = scopedProjects
       .filter((p) => {
@@ -731,7 +735,7 @@ export function OrderPipelinePage({
       .map(getEnrichedOrder)
       .filter((row) => matchesPipelineFilters(row, 'completed'))
     return applyPipelineSort(rows, 'completed')
-  }, [isFloorOperator, scopedProjects, search, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort])
+  }, [isFloorOperator, isOffice, scopedProjects, search, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort])
 
   const openQuotedDeals = useMemo(() => {
     const q = quoteSearch.trim().toLowerCase()
@@ -2027,7 +2031,7 @@ export function OrderPipelinePage({
             {isFloorOperator
               ? 'Trolley Fab · Trolley Fitting · Laser · Bending · Spot · PC'
               : isOffice
-                ? 'Manufacturing → Ready → Dispatched → Completed'
+                ? 'Manufacturing → Ready → Dispatched'
                 : 'Pending Order → Manufacturing → Ready → Dispatched → Completed'}
           </div>
         </div>
@@ -2332,7 +2336,7 @@ export function OrderPipelinePage({
                 ...(!isOffice ? [{ id: 'pending' as OrderSubTab, label: 'Pending Orders', count: pendingOrders.length }] : []),
                 { id: 'manufacturing', label: 'Manufacturing & Ready', count: allManufacturingCount },
                 { id: 'dispatched', label: 'Dispatched', count: dispatchedOrders.length },
-                { id: 'completed', label: 'Completed', count: completedOrders.length },
+                ...(!isOffice ? [{ id: 'completed' as OrderSubTab, label: 'Completed', count: completedOrders.length }] : []),
                 ...(isAdminOrOwner ? [{ id: 'vendors', label: 'Fitters & Transporters', count: vendors.length }] : []),
               ] as Array<{ id: OrderSubTab; label: string; count: number }>
             ).map((t) => {
@@ -3734,7 +3738,7 @@ export function OrderPipelinePage({
       )}
 
       {/* 3B. COMPLETED ORDERS — DESKTOP TABLE + MOBILE CARDS */}
-      {!isFloorOperator && subTab === 'completed' && (
+      {!isFloorOperator && !isOffice && subTab === 'completed' && (
         <>
         <div className="card op-desktop-table" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
           <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>

@@ -9618,6 +9618,66 @@ async function runAllTests() {
     logResult(142, 'Special Discount Shows Non-Added GST + Strict Admin/Owner Visibility', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 143: Office Role Strictly Excludes Completed Orders (UI, Notifications & SQL)
+  // ============================================================================
+  try {
+    const failures143: string[] = []
+    const opSrc143 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const wsSrc143 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const schemaSrc143 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patch143 = fs.readFileSync('supabase/patch_office_hide_completed.sql', 'utf8')
+    const sdPatch143 = fs.readFileSync('supabase/patch_special_discount_visibility.sql', 'utf8')
+
+    if (
+      !opSrc143.includes("if (isOffice && subTab === 'completed')") ||
+      !opSrc143.includes("if (isOffice && String(p.status || '').toLowerCase() === 'completed') return false") ||
+      !opSrc143.includes('if (isFloorOperator || isOffice) return []') ||
+      !opSrc143.includes("...(!isOffice ? [{ id: 'completed' as OrderSubTab, label: 'Completed', count: completedOrders.length }] : [])") ||
+      !opSrc143.includes("{!isFloorOperator && !isOffice && subTab === 'completed' && (")
+    ) {
+      failures143.push('OrderPipelinePage missing Completed tab/filter/view exclusion for Office role')
+    }
+
+    if (
+      !wsSrc143.includes("String(it.project_status || '').toLowerCase() !== 'completed'") ||
+      !wsSrc143.includes("if (isOffice && st === 'completed') return")
+    ) {
+      failures143.push('Workspace notifications missing Completed exclusion for Office role')
+    }
+
+    for (const [label, sqlTxt] of [
+      ['schema.sql', schemaSrc143],
+      ['patch_office_hide_completed.sql', patch143],
+      ['patch_special_discount_visibility.sql', sdPatch143],
+    ] as const) {
+      if (
+        !sqlTxt.includes("and lower(coalesce(p.status, '')) in ('manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched')") ||
+        !sqlTxt.includes("return lower(coalesce(p.status, '')) in ('manufacturing', 'ready', 'on_hold', 'dispatched');") ||
+        !sqlTxt.includes("and lower(coalesce(al.details->>'status', '')) <> 'completed'") ||
+        /u_role = 'office'[\s\S]{0,160}'dispatched', 'completed'/.test(sqlTxt)
+      ) {
+        failures143.push(`${label} still allows Office access to Completed status in RPCs`)
+      }
+    }
+
+    if (
+      !schemaSrc143.includes("if v_cur_status not in ('manufacturing', 'ready', 'on_hold', 'dispatched') then") ||
+      !patch143.includes("if v_cur_status not in ('manufacturing', 'ready', 'on_hold', 'dispatched') then")
+    ) {
+      failures143.push('project_update missing Office exclusion for Completed orders')
+    }
+
+    if (failures143.length === 0) {
+      logResult(143, 'Office Role Strictly Excludes Completed Orders (UI, Notifications & SQL)', 'PASSED',
+        'Verified Office cannot view Completed tab, Completed orders, or Completed notifications in OrderPipelinePage/Workspace and is blocked from reading/updating/notifying Completed orders in project_list/_can_touch_project/project_update/org_notifications_list.')
+    } else {
+      logResult(143, 'Office Role Strictly Excludes Completed Orders (UI, Notifications & SQL)', 'FAILED', failures143.join(' | '))
+    }
+  } catch (e) {
+    logResult(143, 'Office Role Strictly Excludes Completed Orders (UI, Notifications & SQL)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -252,13 +252,20 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setNotifDismissedIds(merged.dismissedIds)
       setNotifDeletedIds(merged.deletedIds)
       const rawItems = Array.isArray(res?.items) ? res.items : []
-      setNotifications(filterVisibleNotifications(rawItems, merged.clearedBefore, merged.deletedIds))
+      const roleFilteredItems = isOffice
+        ? rawItems.filter(
+            (it) =>
+              String(it.project_status || '').toLowerCase() !== 'completed' &&
+              String(it.details?.status || '').toLowerCase() !== 'completed',
+          )
+        : rawItems
+      setNotifications(filterVisibleNotifications(roleFilteredItems, merged.clearedBefore, merged.deletedIds))
     } catch {
       /* ignore transient notification fetch failure */
     } finally {
       if (showSpinner) setNotifLoading(false)
     }
-  }, [session?.token, session?.user_id, session?.username, org?.id])
+  }, [session?.token, session?.user_id, session?.username, org?.id, isOffice])
 
   const handleMarkAllNotificationsRead = async () => {
     const nowIso = new Date().toISOString()
@@ -352,6 +359,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     setShowNotificationsModal(false)
     if (!item.project_id || item.action === 'project_deleted') return
     const st = String(item.project_status || '').toLowerCase()
+    if (isOffice && st === 'completed') return
     const isOrderEvent =
       isRestrictedPortalRole ||
       item.details?.log_kind === 'order_pipeline' ||
