@@ -32,6 +32,7 @@ import {
   formatOrderColorSummary,
   getFloorTaskProgress,
   getOrderNumberSeq,
+  getOrderStageColors,
   isSpecialDiscountProject,
   normalizeOrderDetails,
   OrderDetails,
@@ -76,7 +77,7 @@ interface Props {
   onProjectsChanged?: () => void
 }
 
-type OrderSubTab = 'pending' | 'manufacturing' | 'dispatched' | 'completed' | 'vendors'
+type OrderSubTab = 'pending' | 'manufacturing' | 'dispatched' | 'completed' | 'payments' | 'vendors'
 type PipelineSortMode = 'default' | 'order_desc' | 'order_asc' | 'balance_desc' | 'amount_desc' | 'date_desc'
 
 function formatPipelineStageLabel(status?: string | null): string {
@@ -170,6 +171,9 @@ export function OrderPipelinePage({
   const [sortMode, setSortMode] = useState<PipelineSortMode>(() =>
     getViewState<PipelineSortMode>('order_pipeline:sortMode', 'default'),
   )
+  const [payTypeFilter, setPayTypeFilter] = useState<'all' | 'received' | 'adjustments'>('all')
+  const [payStageFilter, setPayStageFilter] = useState<'all' | 'pending' | 'manufacturing' | 'dispatched' | 'completed' | 'hold_cancel'>('all')
+  const [exportingPayments, setExportingPayments] = useState(false)
 
   useEffect(() => {
     setViewState('order_pipeline:showFilters', showFilters)
@@ -525,7 +529,7 @@ export function OrderPipelinePage({
   }
 
   const matchesPipelineFilters = useCallback(
-    (row: ReturnType<typeof getEnrichedOrder>, stage: 'pending' | 'manufacturing' | 'dispatched' | 'completed'): boolean => {
+    (row: ReturnType<typeof getEnrichedOrder>, stage: 'pending' | 'manufacturing' | 'dispatched' | 'completed' | 'payments'): boolean => {
       if (isFloorOperator) return true
       if (paymentFilter === 'due' && row.financials.balanceAmount <= 0) return false
       if (paymentFilter === 'settled' && row.financials.balanceAmount > 0) return false
@@ -565,7 +569,7 @@ export function OrderPipelinePage({
           return false
         }
       }
-      if (dateFromFilter || dateToFilter) {
+      if ((dateFromFilter || dateToFilter) && stage !== 'payments') {
         const rawDateStr =
           stage === 'completed'
             ? (row.details.completed_at || row.details.dispatched_at || row.details.order_date || row.project.updated_at)
@@ -736,6 +740,183 @@ export function OrderPipelinePage({
       .filter((row) => matchesPipelineFilters(row, 'completed'))
     return applyPipelineSort(rows, 'completed')
   }, [isFloorOperator, isOffice, scopedProjects, search, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort])
+
+  const paymentLedgerRows = useMemo(() => {
+    if (isFloorOperator) return []
+    const q = search.trim().toLowerCase()
+    const pipelineStatuses = new Set([
+      'pending_order',
+      'won',
+      'approved',
+      'manufacturing',
+      'ready',
+      'on_hold',
+      'cancelled',
+      'dispatched',
+      'completed',
+    ])
+    type PaymentLedgerEntry = {
+      key: string
+      entry: { id: string; amount: number; date: string; note?: string; recorded_by?: string | null }
+      entryOrderIdx: number
+      row: ReturnType<typeof getEnrichedOrder>
+      stageStatus: string
+    }
+    const items: PaymentLedgerEntry[] = []
+
+    for (const p of scopedProjects) {
+      if (p.is_archived) continue
+      const st = String(p.status || '').toLowerCase()
+      if (!pipelineStatuses.has(st)) continue
+      if (isOffice && st === 'completed') continue
+      if (payStageFilter === 'pending' && st !== 'pending_order' && st !== 'won' && st !== 'approved') continue
+      if (payStageFilter === 'manufacturing' && st !== 'manufacturing' && st !== 'ready') continue
+      if (payStageFilter === 'dispatched' && st !== 'dispatched') continue
+      if (payStageFilter === 'completed' && st !== 'completed') continue
+      if (payStageFilter === 'hold_cancel' && st !== 'on_hold' && st !== 'cancelled') continue
+
+      const row = getEnrichedOrder(p)
+      if (!matchesPipelineFilters(row, 'payments')) continue
+
+      const rawPayments = Array.isArray(row.details.payments) ? row.details.payments : []
+      const entries =
+        rawPayments.length > 0
+          ? rawPayments
+          : row.financials.paidAmount !== 0
+            ? [
+                {
+                  id: `legacy-${p.id}`,
+                  amount: row.financials.paidAmount,
+                  date: row.details.order_date || String(p.updated_at || p.created_at || '').slice(0, 10),
+                  note: 'Recorded paid balance',
+                  recorded_by: row.details.assigned_to || p.updated_by || null,
+                },
+              ]
+            : []
+
+      entries.forEach((pm, idx) => {
+        const amt = Math.round(Number(pm.amount) || 0)
+        if (payTypeFilter === 'received' && amt <= 0) return
+        if (payTypeFilter === 'adjustments' && amt > 0) return
+
+        const pmDate = String(pm.date || row.details.order_date || p.updated_at || '').slice(0, 10)
+        if (dateFromFilter && (!pmDate || pmDate < dateFromFilter)) return
+        if (dateToFilter && (!pmDate || pmDate > dateToFilter)) return
+
+        if (q) {
+          const hay = `${row.details.order_no || ''} ${row.details.bill_no || ''} ${row.qtnNo} ${row.clientName} ${row.details.pi_no || ''} ${row.details.po_no || ''} ${row.referralSource} ${pm.note || ''} ${pm.recorded_by || ''} ${pmDate} ${amt}`.toLowerCase()
+          if (!hay.includes(q)) return
+        }
+
+        items.push({
+          key: `${p.id}:${pm.id}:${idx}`,
+          entry: { ...pm, amount: amt, date: pmDate },
+          entryOrderIdx: idx,
+          row,
+          stageStatus: st,
+        })
+      })
+    }
+
+    items.sort((a, b) => {
+      if (sortMode === 'amount_desc') {
+        const diff = b.entry.amount - a.entry.amount
+        if (diff !== 0) return diff
+      } else if (sortMode === 'balance_desc') {
+        const diff = b.row.financials.balanceAmount - a.row.financials.balanceAmount
+        if (diff !== 0) return diff
+      } else if (sortMode === 'order_desc') {
+        return getOrderNumberSeq(b.row.details.order_no) - getOrderNumberSeq(a.row.details.order_no)
+      } else if (sortMode === 'order_asc') {
+        return getOrderNumberSeq(a.row.details.order_no) - getOrderNumberSeq(b.row.details.order_no)
+      }
+      const dateCmp = String(b.entry.date || '').localeCompare(String(a.entry.date || ''))
+      if (dateCmp !== 0) return dateCmp
+      if (a.row.project.id === b.row.project.id) return b.entryOrderIdx - a.entryOrderIdx
+      return String(b.row.project.updated_at || '').localeCompare(String(a.row.project.updated_at || ''))
+    })
+
+    return items
+  }, [
+    isFloorOperator,
+    isOffice,
+    scopedProjects,
+    search,
+    payStageFilter,
+    payTypeFilter,
+    dateFromFilter,
+    dateToFilter,
+    sortMode,
+    getEnrichedOrder,
+    matchesPipelineFilters,
+  ])
+
+  const paymentLedgerSummary = useMemo(() => {
+    let totalReceived = 0
+    let totalAdjustments = 0
+    let receivedCount = 0
+    const seenOrders = new Map<string, number>()
+    for (const item of paymentLedgerRows) {
+      if (item.entry.amount > 0) {
+        totalReceived += item.entry.amount
+        receivedCount++
+      } else if (item.entry.amount < 0) {
+        totalAdjustments += Math.abs(item.entry.amount)
+      }
+      if (!seenOrders.has(item.row.project.id)) {
+        seenOrders.set(item.row.project.id, item.row.financials.balanceAmount)
+      }
+    }
+    let totalBalanceLeft = 0
+    for (const bal of seenOrders.values()) totalBalanceLeft += bal
+    return {
+      totalReceived,
+      totalAdjustments,
+      netReceived: totalReceived - totalAdjustments,
+      receivedCount,
+      entryCount: paymentLedgerRows.length,
+      orderCount: seenOrders.size,
+      totalBalanceLeft,
+    }
+  }, [paymentLedgerRows])
+
+  const handleExportPaymentsExcel = async () => {
+    if (paymentLedgerRows.length === 0) {
+      toast('No payment entries match the current view', 'err')
+      return
+    }
+    setExportingPayments(true)
+    try {
+      const mod = await import('xlsx-js-style')
+      const XLSX = (mod as any).default || mod
+      const rows = paymentLedgerRows.map(({ entry, row, stageStatus }) => ({
+        Date: entry.date || '—',
+        'Order No': row.details.order_no || '—',
+        'QTN No': row.qtnNo,
+        Client: row.clientName,
+        Stage: formatPipelineStageLabel(stageStatus),
+        'Bill No': row.details.bill_no || '—',
+        'PI No': row.details.pi_no || '—',
+        'PO No': row.details.po_no || '—',
+        Type: entry.amount > 0 ? 'Payment Received' : entry.amount < 0 ? 'Added Back' : 'Note',
+        'Amount (INR)': entry.amount,
+        Note: entry.note || '',
+        'Recorded By': entry.recorded_by || '—',
+        ...(isOffice ? {} : { 'Order Total (INR)': row.financials.totalAmount }),
+        'Balance Left (INR)': row.financials.balanceAmount,
+      }))
+      const ws = XLSX.utils.json_to_sheet(rows)
+      const wbOut = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wbOut, ws, 'Payments')
+      const today = new Date().toISOString().slice(0, 10)
+      XLSX.writeFile(wbOut, `Order_Payments_${today}.xlsx`)
+      toast(`Exported ${rows.length} payment entries`)
+    } catch (e) {
+      toast((e as Error).message || 'Failed to export payments', 'err')
+    } finally {
+      setExportingPayments(false)
+    }
+  }
 
   const openQuotedDeals = useMemo(() => {
     const q = quoteSearch.trim().toLowerCase()
@@ -2337,6 +2518,7 @@ export function OrderPipelinePage({
                 { id: 'manufacturing', label: 'Manufacturing & Ready', count: allManufacturingCount },
                 { id: 'dispatched', label: 'Dispatched', count: dispatchedOrders.length },
                 ...(!isOffice ? [{ id: 'completed' as OrderSubTab, label: 'Completed', count: completedOrders.length }] : []),
+                { id: 'payments', label: 'Payments', count: paymentLedgerRows.length },
                 ...(isAdminOrOwner ? [{ id: 'vendors', label: 'Fitters & Transporters', count: vendors.length }] : []),
               ] as Array<{ id: OrderSubTab; label: string; count: number }>
             ).map((t) => {
@@ -3992,6 +4174,319 @@ export function OrderPipelinePage({
           )}
         </div>
         </>
+      )}
+
+      {/* 3C. ALL PAYMENTS RECEIVED LEDGER — DESKTOP TABLE + MOBILE CARDS */}
+      {!isFloorOperator && subTab === 'payments' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 8 }}>
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '10px 12px' }}>
+              <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>Payments Received</div>
+              <div className="font-mono" style={{ fontSize: 17, fontWeight: 800, color: '#15803d', marginTop: 2 }}>
+                +{inr(paymentLedgerSummary.totalReceived)}
+              </div>
+              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                {paymentLedgerSummary.receivedCount} receipt{paymentLedgerSummary.receivedCount === 1 ? '' : 's'} · {paymentLedgerSummary.orderCount} order{paymentLedgerSummary.orderCount === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '10px 12px' }}>
+              <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>Net Collected</div>
+              <div className="font-mono" style={{ fontSize: 17, fontWeight: 800, color: '#0f172a', marginTop: 2 }}>
+                {inr(paymentLedgerSummary.netReceived)}
+              </div>
+              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                {paymentLedgerSummary.totalAdjustments > 0
+                  ? `Adjusted back: +${inr(paymentLedgerSummary.totalAdjustments)}`
+                  : `${paymentLedgerSummary.entryCount} total log entr${paymentLedgerSummary.entryCount === 1 ? 'y' : 'ies'}`}
+              </div>
+            </div>
+
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '10px 12px' }}>
+              <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>Balance Left (Matching Orders)</div>
+              <div className="font-mono" style={{ fontSize: 17, fontWeight: 800, color: paymentLedgerSummary.totalBalanceLeft > 0 ? '#b45309' : '#15803d', marginTop: 2 }}>
+                {inr(paymentLedgerSummary.totalBalanceLeft)}
+              </div>
+              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                Across {paymentLedgerSummary.orderCount} order{paymentLedgerSummary.orderCount === 1 ? '' : 's'} in current view
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ display: 'inline-flex', background: '#f1f5f9', borderRadius: 7, padding: 3, gap: 2 }}>
+              {(
+                [
+                  { id: 'all', label: 'All Entries' },
+                  { id: 'received', label: 'Received Only' },
+                  { id: 'adjustments', label: 'Adjustments & Notes' },
+                ] as const
+              ).map((opt) => {
+                const active = payTypeFilter === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPayTypeFilter(opt.id)}
+                    style={{
+                      border: 'none',
+                      borderRadius: 5,
+                      padding: '4px 10px',
+                      fontSize: 11.5,
+                      fontWeight: active ? 700 : 500,
+                      background: active ? '#ffffff' : 'transparent',
+                      color: active ? '#0f172a' : '#475569',
+                      boxShadow: active ? '0 1px 2px rgba(15,23,42,0.06)' : 'none',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <select
+                className="select-input compact"
+                value={payStageFilter}
+                onChange={(e) => setPayStageFilter(e.target.value as any)}
+                aria-label="Filter payments by order stage"
+                style={{ fontSize: 12 }}
+              >
+                <option value="all">All Order Stages</option>
+                {!isOffice && <option value="pending">Pending Order</option>}
+                <option value="manufacturing">Manufacturing &amp; Ready</option>
+                <option value="dispatched">Dispatched</option>
+                {!isOffice && <option value="completed">Completed</option>}
+                <option value="hold_cancel">On Hold &amp; Cancelled</option>
+              </select>
+
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={handleExportPaymentsExcel}
+                disabled={exportingPayments || paymentLedgerRows.length === 0}
+                style={{ fontSize: 12 }}
+              >
+                {exportingPayments ? 'Exporting…' : 'Export Excel (.xlsx)'}
+              </button>
+            </div>
+          </div>
+
+          <div className="card op-desktop-table" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
+            <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+              <thead>
+                <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Date &amp; Recorded By</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Order &amp; Stage</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; QTN</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Payment</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Note</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Order Balance</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paymentLedgerRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7}>
+                      <EmptyGuide
+                        title={activeFilterCount > 0 || search || payTypeFilter !== 'all' || payStageFilter !== 'all' ? 'No matching payment entries' : 'No payments recorded yet'}
+                        nextStep={
+                          activeFilterCount > 0 || search || payTypeFilter !== 'all' || payStageFilter !== 'all'
+                            ? 'Clear your search or filters to see all received payments across orders.'
+                            : 'Click any order balance in Pending, Manufacturing, or Dispatched to record a received payment or note.'
+                        }
+                        actionLabel={activeFilterCount > 0 || search || payTypeFilter !== 'all' || payStageFilter !== 'all' ? 'Clear Filters' : 'Go to Manufacturing'}
+                        onAction={() => {
+                          if (activeFilterCount > 0 || search || payTypeFilter !== 'all' || payStageFilter !== 'all') {
+                            setSearch('')
+                            resetPipelineFilters()
+                            setPayTypeFilter('all')
+                            setPayStageFilter('all')
+                          } else {
+                            setSubTab('manufacturing')
+                          }
+                        }}
+                      />
+                    </td>
+                  </tr>
+                ) : (
+                  paymentLedgerRows.map(({ key, entry, row, stageStatus }) => {
+                    const { project: p, details, financials, clientName, qtnNo } = row
+                    const stageColors = getOrderStageColors(stageStatus)
+                    const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
+                    return (
+                      <tr key={key} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                          <div className="font-mono" style={{ fontWeight: 600, color: '#0f172a' }}>{entry.date || '—'}</div>
+                          <div style={{ fontSize: 11, color: '#64748b' }}>{entry.recorded_by ? `@${entry.recorded_by}` : '—'}</div>
+                        </td>
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                          <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>{details.order_no || '—'}</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2, flexWrap: 'wrap' }}>
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 700,
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                background: stageColors.bg,
+                                color: stageColors.color,
+                                border: `1px solid ${stageColors.border}`,
+                              }}
+                            >
+                              {formatPipelineStageLabel(stageStatus)}
+                            </span>
+                            {details.bill_no && <span className="font-mono" style={{ fontSize: 10.5, color: '#475569' }}>Bill: {details.bill_no}</span>}
+                          </div>
+                        </td>
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 230 }}>
+                          <div style={{ fontWeight: 600, color: '#0f172a' }}>{clientName}</div>
+                          <div style={{ fontSize: 11, color: '#64748b' }}>
+                            {isOffice ? (
+                              <span>{qtnNo}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="proj-title-btn"
+                                onClick={() => onOpenProject(p.id)}
+                                style={{ fontSize: 11, fontWeight: 600, padding: 0, textAlign: 'left', color: '#2563eb' }}
+                              >
+                                {qtnNo}
+                              </button>
+                            )}
+                            {details.pi_no ? ` · PI: ${details.pi_no}` : ''}
+                            {details.po_no ? ` · PO: ${details.po_no}` : ''}
+                          </div>
+                        </td>
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {entry.amount > 0 ? (
+                            <span className="font-mono" style={{ fontWeight: 800, color: '#15803d', fontSize: 12.5 }}>
+                              +{inr(entry.amount)}
+                            </span>
+                          ) : entry.amount < 0 ? (
+                            <span className="font-mono" style={{ fontWeight: 700, color: '#b45309', fontSize: 12 }}>
+                              Adj +{inr(Math.abs(entry.amount))}
+                            </span>
+                          ) : (
+                            <span className="chip sm" style={{ background: '#f1f5f9', color: '#475569', fontSize: 10.5, padding: '1px 6px' }}>
+                              Note
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', maxWidth: 240, color: '#334155' }}>
+                          {entry.note || <span style={{ color: '#94a3b8' }}>—</span>}
+                        </td>
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <div className="font-mono" style={{ fontWeight: 700, color: isSettled ? '#15803d' : '#0f172a' }}>
+                            Bal: {inr(financials.balanceAmount)}
+                          </div>
+                          {(!isOffice || stageStatus === 'dispatched') && (
+                            <div className="font-mono" style={{ fontSize: 10.5, color: '#64748b' }}>
+                              Total: {inr(financials.totalAmount)}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            style={{ padding: '4px 8px', fontSize: 11.5 }}
+                            onClick={() => openPaymentModal(p.id)}
+                          >
+                            + Payment / Log
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="op-mobile-cards">
+            {paymentLedgerRows.length === 0 ? (
+              <div className="card">
+                <EmptyGuide
+                  title="No matching payment entries"
+                  nextStep="Clear filters or open any order balance to record a payment."
+                  actionLabel="Clear Filters"
+                  onAction={() => {
+                    setSearch('')
+                    resetPipelineFilters()
+                    setPayTypeFilter('all')
+                    setPayStageFilter('all')
+                  }}
+                />
+              </div>
+            ) : (
+              paymentLedgerRows.map(({ key, entry, row, stageStatus }) => {
+                const { project: p, details, financials, clientName, qtnNo } = row
+                const stageColors = getOrderStageColors(stageStatus)
+                return (
+                  <div key={key} className="op-mobile-card">
+                    <div className="op-mobile-card-head">
+                      <div>
+                        <div className="font-mono" style={{ fontWeight: 800, fontSize: 13.5, color: '#0f172a' }}>
+                          {details.order_no || qtnNo} · {entry.date || '—'}
+                        </div>
+                        <div className="tiny muted">{clientName}</div>
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        {entry.amount > 0 ? (
+                          <div className="font-mono" style={{ fontWeight: 800, color: '#15803d', fontSize: 14 }}>
+                            +{inr(entry.amount)}
+                          </div>
+                        ) : entry.amount < 0 ? (
+                          <div className="font-mono" style={{ fontWeight: 700, color: '#b45309', fontSize: 13 }}>
+                            Adj +{inr(Math.abs(entry.amount))}
+                          </div>
+                        ) : (
+                          <span className="chip sm" style={{ background: '#f1f5f9', color: '#475569', fontSize: 10.5, padding: '1px 6px' }}>Note</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="op-mc-grid">
+                      <div>
+                        <div className="op-mc-label">Stage / Bill</div>
+                        <div className="op-mc-val">
+                          <span style={{ color: stageColors.color, fontWeight: 700 }}>{formatPipelineStageLabel(stageStatus)}</span>
+                          {details.bill_no ? ` · Bill ${details.bill_no}` : ''}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="op-mc-label">Recorded By</div>
+                        <div className="op-mc-val">{entry.recorded_by ? `@${entry.recorded_by}` : '—'}</div>
+                      </div>
+                      <div>
+                        <div className="op-mc-label">QTN / PI</div>
+                        <div className="op-mc-val">{qtnNo}{details.pi_no ? ` · ${details.pi_no}` : ''}</div>
+                      </div>
+                      <div>
+                        <div className="op-mc-label">Balance Left</div>
+                        <div className="op-mc-val font-mono">{inr(financials.balanceAmount)}</div>
+                      </div>
+                      {entry.note && (
+                        <div style={{ gridColumn: '1 / -1' }}>
+                          <div className="op-mc-label">Note</div>
+                          <div className="op-mc-val">{entry.note}</div>
+                        </div>
+                      )}
+                    </div>
+                    <div className="op-mc-actions">
+                      <button type="button" className="btn ghost sm" onClick={() => openPaymentModal(p.id)}>
+                        + Payment / Log
+                      </button>
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        </div>
       )}
 
       {/* 4. FITTERS & TRANSPORTERS MASTER */}

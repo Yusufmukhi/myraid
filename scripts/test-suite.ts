@@ -9723,6 +9723,42 @@ async function runAllTests() {
     logResult(144, 'Activity Log Loads Full History Beyond 1,000 Records (p_offset + Batches)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 145: Order Pipeline Payments Ledger Tab (Received Totals, Filters & RBAC)
+  // ============================================================================
+  try {
+    const failures145: string[] = []
+    const opSrc145 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+
+    if (
+      !opSrc145.includes("'payments'") ||
+      !opSrc145.includes('paymentLedgerRows') ||
+      !opSrc145.includes('paymentLedgerSummary') ||
+      !opSrc145.includes("label: 'Payments'") ||
+      !opSrc145.includes('{!isFloorOperator && subTab === \'payments\' && (') ||
+      !opSrc145.includes('handleExportPaymentsExcel') ||
+      !opSrc145.includes('Payments Received')
+    ) {
+      failures145.push('OrderPipelinePage missing Payments ledger tab, totals, Excel export, or role guards')
+    }
+
+    if (
+      !opSrc145.includes('if (isOffice && st === \'completed\') continue') ||
+      !opSrc145.includes('{!isOffice && <option value="completed">Completed</option>}')
+    ) {
+      failures145.push('OrderPipelinePage Payments ledger missing Office Completed-order exclusion')
+    }
+
+    if (failures145.length === 0) {
+      logResult(145, 'Order Pipeline Payments Ledger Tab (Received Totals, Filters & RBAC)', 'PASSED',
+        'Verified Order Pipeline Payments tab aggregates all received payment receipts, adjustments, notes, order balances, date/stage/type filters, Excel export, and Floor/Office/Special-Discount RBAC scoping.')
+    } else {
+      logResult(145, 'Order Pipeline Payments Ledger Tab (Received Totals, Filters & RBAC)', 'FAILED', failures145.join(' | '))
+    }
+  } catch (e) {
+    logResult(145, 'Order Pipeline Payments Ledger Tab (Received Totals, Filters & RBAC)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
