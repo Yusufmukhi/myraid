@@ -174,6 +174,7 @@ export function OrderPipelinePage({
   const [payTypeFilter, setPayTypeFilter] = useState<'all' | 'received' | 'adjustments'>('all')
   const [payStageFilter, setPayStageFilter] = useState<'all' | 'pending' | 'manufacturing' | 'dispatched' | 'completed' | 'hold_cancel'>('all')
   const [exportingPayments, setExportingPayments] = useState(false)
+  const [exportingCompleted, setExportingCompleted] = useState(false)
 
   useEffect(() => {
     setViewState('order_pipeline:showFilters', showFilters)
@@ -918,6 +919,63 @@ export function OrderPipelinePage({
     }
   }
 
+  const handleExportCompletedExcel = async () => {
+    if (completedOrders.length === 0) {
+      toast('No completed orders match the current filter', 'err')
+      return
+    }
+    setExportingCompleted(true)
+    try {
+      const mod = await import('xlsx-js-style')
+      const XLSX = (mod as any).default || mod
+      const rows = completedOrders.map((row) => {
+        const { project: p, details, financials, heightStr, bodyTotal, clientName, referralSource, qtnNo, sharedLabel, isNoGst } = row
+        const colorParts = resolveOrderColorParts(details)
+        const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
+        return {
+          'Order No': details.order_no || '—',
+          'Order Date': details.order_date || '—',
+          'Dispatched Date': details.dispatched_at ? String(details.dispatched_at).slice(0, 10) : '—',
+          'Completed Date': details.completed_at ? String(details.completed_at).slice(0, 10) : '—',
+          'QTN No': qtnNo,
+          'Quotation Name': p.name || qtnNo,
+          Client: clientName,
+          Reference: referralSource || '—',
+          'PI No': details.pi_no || '—',
+          'PO No': details.po_no || '—',
+          'Bill No': details.bill_no || '—',
+          'Bill Type': isNoGst ? 'Special Discount' : 'GST',
+          Height: heightStr || '—',
+          'Body Total': bodyTotal || 0,
+          Color: formatOrderColorSummary(details) || '—',
+          'Body Color': colorParts.bodyColor || '—',
+          'Trolley Color': colorParts.trolleyColor || '—',
+          'Drive Color': colorParts.driveColor || '—',
+          Fitter: details.fitter_name || '—',
+          Transportation: details.transporter_name || '—',
+          'Assigned Staff': details.assigned_to || '—',
+          'Shared With': sharedLabel || '—',
+          'Total Amount (INR)': financials.totalAmount,
+          'Paid Amount (INR)': financials.paidAmount,
+          'Balance Left (INR)': financials.balanceAmount,
+          'Payment Status': isSettled ? 'Settled' : financials.balanceAmount > 0 ? 'Due' : 'Settled',
+          'Special Notes': details.special_notes || '',
+          'Completion Note': details.completion_note || '',
+        }
+      })
+      const ws = XLSX.utils.json_to_sheet(rows)
+      const wbOut = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wbOut, ws, 'Completed Orders')
+      const today = new Date().toISOString().slice(0, 10)
+      XLSX.writeFile(wbOut, `Completed_Orders_${today}.xlsx`)
+      toast(`Exported ${rows.length} completed order${rows.length === 1 ? '' : 's'}`)
+    } catch (e) {
+      toast((e as Error).message || 'Failed to export completed orders', 'err')
+    } finally {
+      setExportingCompleted(false)
+    }
+  }
+
   const openQuotedDeals = useMemo(() => {
     const q = quoteSearch.trim().toLowerCase()
     return scopedProjects.filter((p) => {
@@ -934,6 +992,8 @@ export function OrderPipelinePage({
       arr.reduce((acc, item) => acc + (item.financials.totalAmount || 0), 0)
     const sumBal = (arr: ReturnType<typeof getEnrichedOrder>[]) =>
       arr.reduce((acc, item) => acc + (item.financials.balanceAmount || 0), 0)
+    const sumBodies = (arr: ReturnType<typeof getEnrichedOrder>[]) =>
+      arr.reduce((acc, item) => acc + (item.bodyTotal || 0), 0)
     const allMfgReady = sortOrdersNewestFirst(
       scopedProjects
         .filter((p) => !p.is_archived && (p.status === 'manufacturing' || p.status === 'ready'))
@@ -944,38 +1004,55 @@ export function OrderPipelinePage({
     const readyOnly = allMfgReady.filter((o) => String(o.project.status) === 'ready')
     const pendingVal = sumVal(pendingOrders)
     const pendingBal = sumBal(pendingOrders)
+    const pendingBodies = sumBodies(pendingOrders)
     const mfgVal = sumVal(mfgOnly)
     const mfgBal = sumBal(mfgOnly)
+    const mfgBodies = sumBodies(mfgOnly)
     const readyVal = sumVal(readyOnly)
     const readyBal = sumBal(readyOnly)
+    const readyBodies = sumBodies(readyOnly)
     const dispatchedVal = sumVal(dispatchedOrders)
     const dispatchedBal = sumBal(dispatchedOrders)
+    const dispatchedBodies = sumBodies(dispatchedOrders)
     const completedVal = sumVal(completedOrders)
     const completedBal = sumBal(completedOrders)
+    const completedBodies = sumBodies(completedOrders)
     const totalPipelineVal = pendingVal + mfgVal + readyVal + dispatchedVal + completedVal
     const totalBalToCollect = pendingBal + mfgBal + readyBal + dispatchedBal + completedBal
     const totalCollected = totalPipelineVal - totalBalToCollect
+    const totalBodies = pendingBodies + mfgBodies + readyBodies + dispatchedBodies + completedBodies
     return {
       pendingCount: pendingOrders.length,
       pendingVal,
       pendingBal,
+      pendingBodies,
       mfgCount: mfgOnly.length,
       mfgVal,
       mfgBal,
+      mfgBodies,
       readyCount: readyOnly.length,
       readyVal,
       readyBal,
+      readyBodies,
       dispatchedCount: dispatchedOrders.length,
       dispatchedVal,
       dispatchedBal,
+      dispatchedBodies,
       completedCount: completedOrders.length,
       completedVal,
       completedBal,
+      completedBodies,
       totalPipelineVal,
       totalBalToCollect,
       totalCollected,
+      totalBodies,
     }
   }, [scopedProjects, pendingOrders, dispatchedOrders, completedOrders, getEnrichedOrder])
+
+  const mfgTotalBodies = useMemo(
+    () => manufacturingOrders.reduce((acc, row) => acc + (row.bodyTotal || 0), 0),
+    [manufacturingOrders],
+  )
 
   const persistOrderProject = async (
     proj: Project,
@@ -2431,11 +2508,11 @@ export function OrderPipelinePage({
       {!isFloorOperator && !isOffice && (
       <div className="op-kpi-grid">
         {[
-          { tab: 'pending' as OrderSubTab, label: 'Pending Orders', count: kpiStats.pendingCount, val: kpiStats.pendingVal, bal: kpiStats.pendingBal },
-          { tab: 'manufacturing' as OrderSubTab, label: 'Manufacturing', count: kpiStats.mfgCount, val: kpiStats.mfgVal, bal: kpiStats.mfgBal },
-          { tab: 'manufacturing' as OrderSubTab, label: 'Ready to Dispatch', count: kpiStats.readyCount, val: kpiStats.readyVal, bal: kpiStats.readyBal },
-          { tab: 'dispatched' as OrderSubTab, label: 'Dispatched', count: kpiStats.dispatchedCount, val: kpiStats.dispatchedVal, bal: kpiStats.dispatchedBal },
-          { tab: 'completed' as OrderSubTab, label: 'Completed', count: kpiStats.completedCount, val: kpiStats.completedVal, bal: kpiStats.completedBal },
+          { tab: 'pending' as OrderSubTab, label: 'Pending Orders', count: kpiStats.pendingCount, val: kpiStats.pendingVal, bal: kpiStats.pendingBal, bodies: kpiStats.pendingBodies },
+          { tab: 'manufacturing' as OrderSubTab, label: 'Manufacturing', count: kpiStats.mfgCount, val: kpiStats.mfgVal, bal: kpiStats.mfgBal, bodies: kpiStats.mfgBodies },
+          { tab: 'manufacturing' as OrderSubTab, label: 'Ready to Dispatch', count: kpiStats.readyCount, val: kpiStats.readyVal, bal: kpiStats.readyBal, bodies: kpiStats.readyBodies },
+          { tab: 'dispatched' as OrderSubTab, label: 'Dispatched', count: kpiStats.dispatchedCount, val: kpiStats.dispatchedVal, bal: kpiStats.dispatchedBal, bodies: kpiStats.dispatchedBodies },
+          { tab: 'completed' as OrderSubTab, label: 'Completed', count: kpiStats.completedCount, val: kpiStats.completedVal, bal: kpiStats.completedBal, bodies: kpiStats.completedBodies },
         ].map((kpi) => (
           <button
             key={kpi.label}
@@ -2467,19 +2544,25 @@ export function OrderPipelinePage({
                 </>
               )}
             </div>
-            <span
-              style={{
-                fontSize: 16,
-                fontWeight: 700,
-                color: '#0f172a',
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: 6,
-                padding: '3px 9px',
-              }}
-            >
-              {kpi.count}
-            </span>
+            <div style={{ textAlign: 'right', flexShrink: 0 }}>
+              <span
+                style={{
+                  display: 'inline-block',
+                  fontSize: 16,
+                  fontWeight: 700,
+                  color: '#0f172a',
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: 6,
+                  padding: '3px 9px',
+                }}
+              >
+                {kpi.count}
+              </span>
+              <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 3, fontWeight: 600 }}>
+                {kpi.bodies} {kpi.bodies === 1 ? 'body' : 'bodies'}
+              </div>
+            </div>
           </button>
         ))}
 
@@ -2503,6 +2586,9 @@ export function OrderPipelinePage({
             </div>
             <div style={{ fontSize: 10.5, color: '#64748b', fontFamily: 'monospace' }}>
               Coll: {inr(kpiStats.totalCollected)} / {inr(kpiStats.totalPipelineVal)}
+            </div>
+            <div style={{ fontSize: 10.5, color: '#334155', fontWeight: 700, marginTop: 1 }}>
+              Total Bodies: {kpiStats.totalBodies}
             </div>
           </div>
         )}
@@ -2564,6 +2650,11 @@ export function OrderPipelinePage({
       {/* 1. PENDING ORDERS — DESKTOP TABLE + MOBILE CARDS */}
       {!isFloorOperator && !isOffice && subTab === 'pending' && (
         <>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, fontSize: 12, color: '#475569' }}>
+          <span>
+            <strong>{pendingOrders.length}</strong> pending order{pendingOrders.length === 1 ? '' : 's'} · Total Bodies: <strong>{kpiStats.pendingBodies}</strong>
+          </span>
+        </div>
         <div className="card op-desktop-table" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
           <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
             <thead>
@@ -2876,8 +2967,12 @@ export function OrderPipelinePage({
                 </button>
               ))}
             </div>
-            <span style={{ fontSize: 11, color: '#64748b' }}>
-              {isAdminOrOwner ? 'Drag rows (⋮⋮) or click ⤒ to bring an order to top' : 'Active manufacturing sequence'}
+            <span style={{ fontSize: 11.5, color: '#475569' }}>
+              Total Bodies: <strong style={{ color: '#0f172a' }}>{mfgTotalBodies}</strong>
+              {' · '}
+              <span style={{ color: '#64748b' }}>
+                {isAdminOrOwner ? 'Drag rows (⋮⋮) or click ⤒ to bring an order to top' : 'Active manufacturing sequence'}
+              </span>
             </span>
           </div>
 
@@ -3713,6 +3808,11 @@ export function OrderPipelinePage({
       {/* 3. DISPATCHED ORDERS — DESKTOP TABLE + MOBILE CARDS */}
       {!isFloorOperator && subTab === 'dispatched' && (
         <>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, fontSize: 12, color: '#475569' }}>
+          <span>
+            <strong>{dispatchedOrders.length}</strong> dispatched order{dispatchedOrders.length === 1 ? '' : 's'} · Total Bodies: <strong>{kpiStats.dispatchedBodies}</strong>
+          </span>
+        </div>
         <div className="card op-desktop-table" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
           <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
             <thead>
@@ -3922,6 +4022,20 @@ export function OrderPipelinePage({
       {/* 3B. COMPLETED ORDERS — DESKTOP TABLE + MOBILE CARDS */}
       {!isFloorOperator && !isOffice && subTab === 'completed' && (
         <>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+          <span style={{ fontSize: 12, color: '#475569' }}>
+            <strong>{completedOrders.length}</strong> completed order{completedOrders.length === 1 ? '' : 's'} · Total Bodies: <strong>{kpiStats.completedBodies}</strong>
+          </span>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={handleExportCompletedExcel}
+            disabled={exportingCompleted || completedOrders.length === 0}
+            style={{ fontSize: 12 }}
+          >
+            {exportingCompleted ? 'Exporting…' : 'Export Completed (.xlsx)'}
+          </button>
+        </div>
         <div className="card op-desktop-table" style={{ padding: 0, overflowX: 'auto', border: '1px solid #e2e8f0' }}>
           <table className="tbl" style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
             <thead>

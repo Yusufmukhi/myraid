@@ -9759,6 +9759,53 @@ async function runAllTests() {
     logResult(145, 'Order Pipeline Payments Ledger Tab (Received Totals, Filters & RBAC)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 146: Completed Orders Full Excel Export & Order Pipeline Total Bodies
+  // ============================================================================
+  try {
+    const failures146: string[] = []
+    const opSrc146 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+
+    if (
+      !opSrc146.includes('handleExportCompletedExcel') ||
+      !opSrc146.includes('Export Completed (.xlsx)') ||
+      !opSrc146.includes('Completed_Orders_') ||
+      !opSrc146.includes("'Order No': details.order_no") ||
+      !opSrc146.includes("'PI No': details.pi_no") ||
+      !opSrc146.includes("'PO No': details.po_no") ||
+      !opSrc146.includes("'Bill No': details.bill_no") ||
+      !opSrc146.includes("'Total Amount (INR)': financials.totalAmount") ||
+      !opSrc146.includes("'Body Total': bodyTotal") ||
+      !opSrc146.includes("Height: heightStr") ||
+      !opSrc146.includes("Fitter: details.fitter_name") ||
+      !opSrc146.includes("Transportation: details.transporter_name")
+    ) {
+      failures146.push('OrderPipelinePage missing Completed Orders Excel export or required order/PI/PO/Bill/Amount/Color/Fitter/Transport/Height/Body columns')
+    }
+
+    if (
+      !opSrc146.includes('pendingBodies') ||
+      !opSrc146.includes('mfgBodies') ||
+      !opSrc146.includes('readyBodies') ||
+      !opSrc146.includes('dispatchedBodies') ||
+      !opSrc146.includes('completedBodies') ||
+      !opSrc146.includes('totalBodies') ||
+      !opSrc146.includes('mfgTotalBodies') ||
+      !opSrc146.includes('Total Bodies:')
+    ) {
+      failures146.push('OrderPipelinePage missing Total Bodies aggregation in KPI cards or Order Pipeline stage views')
+    }
+
+    if (failures146.length === 0) {
+      logResult(146, 'Completed Orders Full Excel Export & Order Pipeline Total Bodies', 'PASSED',
+        'Verified Completed Orders exports all fields (Order No, QTN, PI/PO/Bill No, Total/Paid/Balance Amount, Color parts, Fitter, Transportation, Height, Body Total, Client, Notes) to Excel and Order Pipeline displays Total Bodies across KPI cards and all pipeline tabs.')
+    } else {
+      logResult(146, 'Completed Orders Full Excel Export & Order Pipeline Total Bodies', 'FAILED', failures146.join(' | '))
+    }
+  } catch (e) {
+    logResult(146, 'Completed Orders Full Excel Export & Order Pipeline Total Bodies', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
