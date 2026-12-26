@@ -26,6 +26,30 @@ export function canAccessOrderPipeline(role: OrgRole | string): boolean {
   return isAdminOrOwner(role) || isOfficeRole(role) || isFloorOperatorRole(role) || role === 'member'
 }
 
+/**
+ * Returns true ONLY for standard Staff accounts (`role === 'member'`) eligible to receive shared
+ * quotations or clients. Explicitly excludes Owners, Admins, Office, and Floor Operators / Viewers.
+ */
+export function isShareableStaffRole(role: OrgRole | string | undefined | null): boolean {
+  return String(role || '').trim().toLowerCase() === 'member'
+}
+
+/**
+ * Filters org members down to eligible Staff accounts (excluding current user, Owners, Admins,
+ * Office users, and Floor Operators / Viewers) for quotation & client sharing UIs.
+ */
+export function filterShareableStaffMembers<T extends { username?: string | null; role?: string | null }>(
+  members: T[] | null | undefined,
+  currentUsername?: string | null,
+): T[] {
+  const cur = String(currentUsername || '').trim().toLowerCase()
+  return (members || []).filter((m) => {
+    const uname = String(m?.username || '').trim().toLowerCase()
+    if (!uname || (cur && uname === cur)) return false
+    return isShareableStaffRole(m?.role)
+  })
+}
+
 export function canManageTemplates(role: OrgRole | string): boolean {
   return isAdminOrOwner(role)
 }

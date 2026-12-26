@@ -25,6 +25,7 @@ import { detectMultiSystemChanges } from '../../lib/auditDiff'
 import { fetchClientIp, getCachedClientIp } from '../../lib/clientInfo'
 
 import { getSavedClients, mergeClientSharedWith, resolveProjectClientName } from '../../lib/clientDirectory'
+import { filterShareableStaffMembers, isShareableStaffRole } from '../../lib/permissions'
 
 import { Icon, Spinner, useSavePulse, useUI } from '../ui'
 import { QuotationActivityModal } from '../ui/QuotationActivityModal'
@@ -1018,7 +1019,11 @@ export function CalculatorPage({
       updated = currentShared.filter((u) => u !== targetUsername)
 
     } else {
-
+      const targetMember = (shareMembers || []).find((m) => m.username === targetUsername)
+      if (targetMember && !isShareableStaffRole(targetMember.role)) {
+        toast('Quotations can only be shared with Staff members.', 'err')
+        return
+      }
       updated = [...currentShared, targetUsername]
 
     }
@@ -8615,7 +8620,7 @@ export function CalculatorPage({
 
                 </div>
 
-              ) : (shareMembers || []).filter((m) => m.username !== session.username && m.role !== 'owner' && m.role !== 'admin').length === 0 ? (
+              ) : filterShareableStaffMembers(shareMembers, session.username).length === 0 ? (
 
                 <div className="empty" style={{ padding: '14px 0' }}>
 
@@ -8625,9 +8630,7 @@ export function CalculatorPage({
 
               ) : (
 
-                shareMembers
-
-                  .filter((m) => m.username !== session.username && m.role !== 'owner' && m.role !== 'admin')
+                filterShareableStaffMembers(shareMembers, session.username)
 
                   .map((m) => {
 

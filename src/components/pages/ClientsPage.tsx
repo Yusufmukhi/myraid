@@ -16,6 +16,7 @@ import {
   ClientContactPerson,
   QuotationExtraField,
 } from '../../lib/clientDirectory'
+import { filterShareableStaffMembers } from '../../lib/permissions'
 import { EmptyGuide, Icon, useCopy, useSavePulse, useUI } from '../ui'
 import { getViewState, setViewState } from '../../lib/viewState'
 import { useOrgSync } from '../../lib/orgSync'
@@ -105,7 +106,7 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
         .then((members) => {
           if (Array.isArray(members)) {
             setOrgStaffMembers(
-              members.filter((m) => m.username !== session.username && m.role !== 'viewer'),
+              filterShareableStaffMembers(members, session.username),
             )
           }
         })
@@ -133,7 +134,7 @@ export function ClientsPage({ session, org, initialProjects, onOpenProject, onCl
         .then((members) => {
           if (Array.isArray(members)) {
             setOrgStaffMembers(
-              members.filter((m) => m.username !== session.username && m.role !== 'viewer'),
+              filterShareableStaffMembers(members, session.username),
             )
           }
         })

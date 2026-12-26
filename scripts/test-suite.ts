@@ -512,8 +512,8 @@ async function runAllTests() {
     // 4. UI level: Share modal only filters staff for sharing with no unnecessary admin banners
     const noAdminBannerInShare = !projectsPage.includes("👑 Organisation Administrators") &&
       !calcPage.includes("👑 Organisation Administrators")
-    const onlyStaffInShareList = projectsPage.includes("m.role !== 'owner' && m.role !== 'admin'") &&
-      calcPage.includes("m.role !== 'owner' && m.role !== 'admin'")
+    const onlyStaffInShareList = projectsPage.includes('filterShareableStaffMembers(shareMembers') &&
+      calcPage.includes('filterShareableStaffMembers(shareMembers')
 
     if (isDeleteRestrictedInDb && isOwnerProjectHiddenFromStaffInDb && isDeleteGuardedInUI && hasScopeFilter && hasDedicatedSharedNav && hasAccurateDashKpis && noAdminBannerInShare && onlyStaffInShareList) {
       logResult(18, 'Staff Access Control & Quotation Sharing Verification', 'PASSED',
@@ -9482,6 +9482,61 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(140, 'Shearing Size Uses C2C Workbook & Hides Absent Stiffeners Completely', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 141: QTN & Client Sharing Restricted to Staff Only (Excludes Office & Floor Operator)
+  // ============================================================================
+  try {
+    const failures141: string[] = []
+    const { isShareableStaffRole, filterShareableStaffMembers } = await import('../src/lib/permissions')
+
+    const mockMembers = [
+      { username: 'owner1', role: 'owner' },
+      { username: 'admin1', role: 'admin' },
+      { username: 'office1', role: 'office' },
+      { username: 'floor1', role: 'viewer' },
+      { username: 'floor2', role: 'floor_operator' },
+      { username: 'staff1', role: 'member' },
+      { username: 'staff2', role: 'member' },
+    ]
+    const filteredForStaff1 = filterShareableStaffMembers(mockMembers, 'staff1')
+    const names = filteredForStaff1.map((m) => m.username)
+    if (JSON.stringify(names) !== JSON.stringify(['staff2'])) {
+      failures141.push(`filterShareableStaffMembers returned ${JSON.stringify(names)}, expected ['staff2']`)
+    }
+    if (
+      isShareableStaffRole('office') ||
+      isShareableStaffRole('viewer') ||
+      isShareableStaffRole('floor_operator') ||
+      isShareableStaffRole('owner') ||
+      isShareableStaffRole('admin') ||
+      !isShareableStaffRole('member')
+    ) {
+      failures141.push('isShareableStaffRole failed role boundary check')
+    }
+
+    const cpSrc141 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const ppSrc141 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const clSrc141 = fs.readFileSync('src/components/pages/ClientsPage.tsx', 'utf8')
+    if (
+      !cpSrc141.includes('filterShareableStaffMembers(shareMembers') ||
+      !cpSrc141.includes('!isShareableStaffRole(targetMember.role)') ||
+      !ppSrc141.includes('filterShareableStaffMembers(shareMembers') ||
+      !ppSrc141.includes('!isShareableStaffRole(targetMember.role)') ||
+      !clSrc141.includes('filterShareableStaffMembers(members, session.username)')
+    ) {
+      failures141.push('CalculatorPage, ProjectsPage, or ClientsPage missing filterShareableStaffMembers / role guard')
+    }
+
+    if (failures141.length === 0) {
+      logResult(141, 'QTN & Client Sharing Restricted to Staff Only (Excludes Office & Floor Operator)', 'PASSED',
+        'Verified isShareableStaffRole & filterShareableStaffMembers strictly restrict QTN & Client sharing in CalculatorPage, ProjectsPage, and ClientsPage to Staff (member), excluding Office, Floor Operator, Admin, and Owner.')
+    } else {
+      logResult(141, 'QTN & Client Sharing Restricted to Staff Only (Excludes Office & Floor Operator)', 'FAILED', failures141.join(' | '))
+    }
+  } catch (e) {
+    logResult(141, 'QTN & Client Sharing Restricted to Staff Only (Excludes Office & Floor Operator)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

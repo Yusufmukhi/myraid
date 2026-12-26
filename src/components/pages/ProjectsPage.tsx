@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { api, Member, mergeProjectLocks, Org, Project, ProjectStatus, Session, tokenStore } from '../../lib/api'
-import { deleteProject } from '../../lib/permissions'
+import { deleteProject, filterShareableStaffMembers, isShareableStaffRole } from '../../lib/permissions'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import {
   getAllowedQuoteSelectStatuses,
@@ -238,6 +238,11 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
     if (currentShared.includes(targetUsername)) {
       updated = currentShared.filter((u) => u !== targetUsername)
     } else {
+      const targetMember = (shareMembers || []).find((m) => m.username === targetUsername)
+      if (targetMember && !isShareableStaffRole(targetMember.role)) {
+        toast('Quotations can only be shared with Staff members.', 'err')
+        return
+      }
       updated = [...currentShared, targetUsername]
     }
     try {
@@ -2495,13 +2500,12 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                 <div style={{ textAlign: 'center', padding: '16px 0' }}>
                   <Spinner size={20} />
                 </div>
-              ) : (shareMembers || []).filter((m) => m.username !== session.username && m.role !== 'owner' && m.role !== 'admin').length === 0 ? (
+              ) : filterShareableStaffMembers(shareMembers, session.username).length === 0 ? (
                 <div className="empty" style={{ padding: '14px 0' }}>
                   <p className="tiny muted">No other staff members found.</p>
                 </div>
               ) : (
-                shareMembers
-                  .filter((m) => m.username !== session.username && m.role !== 'owner' && m.role !== 'admin')
+                filterShareableStaffMembers(shareMembers, session.username)
                   .map((m) => {
                     const currentShared = Array.isArray(shareProj.summary?.shared_with)
                       ? shareProj.summary.shared_with
