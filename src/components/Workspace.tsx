@@ -29,7 +29,7 @@ import {
   resolveProjectClientName,
   SavedClient,
 } from '../lib/clientDirectory'
-import { canStaffSeeOrder } from '../lib/orderWorkflow'
+import { canStaffSeeOrder, isSpecialDiscountProject } from '../lib/orderWorkflow'
 import {
   getRecentProjectsForUser,
   getReminderCreator,
@@ -537,7 +537,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     try {
       if (!isSilent) setLoading(true)
       const res = await api.projectList(session.token, org.id, true)
-      const list = Array.isArray(res) ? res : []
+      const rawList = Array.isArray(res) ? res : []
+      const list = isAdminOrOwner ? rawList : rawList.filter((p) => !isSpecialDiscountProject(p))
       setProjects(list)
 
       // Alert pop-up on software launch ONLY for due reminders owned by this user
@@ -1402,6 +1403,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return (projects || []).filter((p) => {
       if (p.is_archived) return false
       if (isAdminOrOwner) return true
+      if (isSpecialDiscountProject(p)) return false
       return p.created_by === session.user_id || p.created_by === session.username
     })
   }, [projects, isAdminOrOwner, session.user_id, session.username])
@@ -1411,6 +1413,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     if (isAdminOrOwner) return []
     return (projects || []).filter((p) => {
       if (p.is_archived) return false
+      if (isSpecialDiscountProject(p)) return false
       // If approved, automatically remove from the shared side
       if (p.status?.toLowerCase() === 'approved') return false
       const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
@@ -1425,6 +1428,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return (projects || []).filter((p) => {
       if (p.is_archived) return false
       if (isAdminOrOwner) return true
+      if (isSpecialDiscountProject(p)) return false
       const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
       const isShared = isQuotationSharedWithUser(shared, session.username, session.user_id)
       const isMine = p.created_by === session.user_id || p.created_by === session.username
@@ -2311,12 +2315,14 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 ? projects.filter(
                     (p) =>
                       !p.is_archived &&
+                      !isSpecialDiscountProject(p) &&
                       (p.status === 'manufacturing' || p.status === 'ready'),
                   ).length
                 : isOffice
                   ? projects.filter(
                       (p) =>
                         !p.is_archived &&
+                        !isSpecialDiscountProject(p) &&
                         (p.status === 'manufacturing' || p.status === 'ready' || p.status === 'on_hold'),
                     ).length
                   : canAccessOrderPipeline

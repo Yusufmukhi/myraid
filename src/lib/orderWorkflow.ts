@@ -458,6 +458,7 @@ export function canStaffSeeOrder(
   userId?: string | null,
 ): boolean {
   if (!proj) return false
+  if (isSpecialDiscountProject(proj)) return false
   const uLow = (username || '').trim().toLowerCase()
   const idLow = (userId || '').trim().toLowerCase()
   const creatorLow = String(proj.created_by || '').trim().toLowerCase()

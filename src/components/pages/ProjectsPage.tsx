@@ -6,6 +6,7 @@ import {
   getAllowedQuoteSelectStatuses,
   getOrderStageColors,
   getOrderStageLabel,
+  isSpecialDiscountProject,
   isWonOrderStatus,
   OrderDetails,
 } from '../../lib/orderWorkflow'
@@ -266,7 +267,8 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
       if (projects.length === 0 && !silent) setLoading(true)
       if (forceRefresh && !silent) setRefreshing(true)
       const data = await api.projectList(session.token, org.id, true, forceRefresh)
-      setProjects(Array.isArray(data) ? data : [])
+      const safe = Array.isArray(data) ? data : []
+      setProjects(isAdminOrOwner ? safe : safe.filter((p) => !isSpecialDiscountProject(p)))
     } catch (e) {
       if (!silent) toast((e as Error).message, 'err')
     } finally {
@@ -279,10 +281,10 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
   useEffect(() => {
     if (initialProjects && initialProjects.length > 0) {
-      setProjects(initialProjects)
+      setProjects(isAdminOrOwner ? initialProjects : initialProjects.filter((p) => !isSpecialDiscountProject(p)))
       setLoading(false)
     }
-  }, [initialProjects])
+  }, [initialProjects, isAdminOrOwner])
 
   useEffect(() => {
     loadProjects()

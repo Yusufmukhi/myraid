@@ -4293,6 +4293,47 @@ export function CalculatorPage({
   const isSharedLocked = Boolean(project.summary?.shared_locked || project.summary?.locked_after_share || (status as string) === 'shared')
   const isStaffRateLocked = !isAdminOrOwner && isSharedLocked
 
+  const renderGstSummaryRow = (label: string, beforeGstAmount: number, activeGstAmount: number) => (
+    <tr style={specialDiscount ? { background: '#fffbeb' } : undefined}>
+      <td>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span>{label}</span>
+          {specialDiscount && (
+            <span
+              className="chip sm"
+              style={{
+                background: '#fef2f2',
+                color: '#b91c1c',
+                borderColor: '#fecaca',
+                fontSize: '10.5px',
+                fontWeight: 700,
+              }}
+            >
+              GST Not Included (Does not add)
+            </span>
+          )}
+        </div>
+      </td>
+      <td
+        className="r font-mono"
+        title={specialDiscount ? '18% GST shown for reference only — not added to Total Quotation Value' : undefined}
+      >
+        {specialDiscount ? (
+          <div>
+            <span style={{ textDecoration: 'line-through', color: '#94a3b8' }}>
+              {renderLiveVal((beforeGstAmount || 0) * 0.18)}
+            </span>
+            <span style={{ display: 'block', fontSize: '10px', color: '#b91c1c', fontWeight: 700 }}>
+              +₹0 (Not Added)
+            </span>
+          </div>
+        ) : (
+          renderLiveVal(activeGstAmount)
+        )}
+      </td>
+    </tr>
+  )
+
   const renderStaffDiscountApprovalBox = () => {
     const liveTargetPct = Math.max(discountPct, summary.discountPct || 0)
     const sameAsReq = discountRequest && Math.abs(Number(discountRequest.requested_pct) - liveTargetPct) < 0.01
@@ -7091,12 +7132,7 @@ export function CalculatorPage({
                       </td>
                       <td className="r font-mono font-bold">{renderLiveVal(allSystemsTotals.beforeGst)}</td>
                     </tr>
-                    {!specialDiscount && (
-                      <tr>
-                        <td>GST (18%)</td>
-                        <td className="r font-mono">{renderLiveVal(allSystemsTotals.gst)}</td>
-                      </tr>
-                    )}
+                    {renderGstSummaryRow('GST (18%)', allSystemsTotals.beforeGst, allSystemsTotals.gst)}
                     <tr>
                       <td colSpan={2} style={{ padding: '5px 10px', background: '#f8fafc' }}>
                         <label
@@ -7117,11 +7153,18 @@ export function CalculatorPage({
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column' }}>
                           <strong style={{ color: '#065f46', fontSize: '14px' }}>Combined Total Quotation Value ({systems.length} Systems)</strong>
-                          {!specialDiscount && (
-                            <span className="tiny muted" style={{ fontSize: '10.5px' }}>
-                              Combined Quotation Value (Inc. 18% GST)
-                            </span>
-                          )}
+                          <span
+                            className="tiny"
+                            style={{
+                              fontSize: '10.5px',
+                              color: specialDiscount ? '#b91c1c' : '#64748b',
+                              fontWeight: specialDiscount ? 700 : 400,
+                            }}
+                          >
+                            {specialDiscount
+                              ? 'GST Not Included — 18% GST is not added to this total'
+                              : 'Combined Quotation Value (Inc. 18% GST)'}
+                          </span>
                         </div>
                       </td>
                       <td className="r font-mono font-bold text-green" style={{ fontSize: 20, color: '#047857' }}>
@@ -7219,8 +7262,18 @@ export function CalculatorPage({
                                     <td className="r font-mono" style={{ padding: '3px 0' }}>{inr2(summary.beforeGst)}</td>
                                   </tr>
                                   <tr>
-                                    <td style={{ color: '#64748b', padding: '2px 0' }}>1-Set GST (18%)</td>
-                                    <td className="r font-mono" style={{ padding: '2px 0' }}>{inr2(summary.gst)}</td>
+                                    <td style={{ color: specialDiscount ? '#b91c1c' : '#64748b', padding: '2px 0' }}>
+                                      1-Set GST (18%){specialDiscount ? ' — Not Included (Does not add)' : ''}
+                                    </td>
+                                    <td className="r font-mono" style={{ padding: '2px 0' }}>
+                                      {specialDiscount ? (
+                                        <span style={{ textDecoration: 'line-through', color: '#94a3b8' }}>
+                                          {inr2(summary.beforeGst * 0.18)}
+                                        </span>
+                                      ) : (
+                                        inr2(summary.gst)
+                                      )}
+                                    </td>
                                   </tr>
                                   <tr style={{ fontWeight: 700, color: '#15803d' }}>
                                     <td style={{ padding: '3px 0' }}>1-Set Total Quotation Value</td>
@@ -7493,13 +7546,10 @@ export function CalculatorPage({
 
                 </tr>
 
-                {!specialDiscount && (
-                  <tr>
-                    <td>{`GST (18%)${activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}`}</td>
-                    <td className="r font-mono">
-                      {renderLiveVal((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18)}
-                    </td>
-                  </tr>
+                {renderGstSummaryRow(
+                  `GST (18%)${activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}`,
+                  compiledSets[0]?.amount || (summary.beforeGst * activeSysQty),
+                  (compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18,
                 )}
                 <tr>
                   <td colSpan={2} style={{ padding: '5px 10px', background: '#f8fafc' }}>
@@ -7520,7 +7570,14 @@ export function CalculatorPage({
 
                 <tr className="final-sales-row">
                   <td>
-                    <strong>Total Quotation Value ({activeSysName})</strong>
+                    <div style={{ display: 'flex', flexDirection: 'column' }}>
+                      <strong>Total Quotation Value ({activeSysName})</strong>
+                      {specialDiscount && (
+                        <span className="tiny" style={{ fontSize: '10.5px', color: '#b91c1c', fontWeight: 700 }}>
+                          GST Not Included — 18% GST is not added to this total
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="r font-mono font-bold text-green" style={{ fontSize: 18 }}>
                     {renderLiveVal(Math.round((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * (specialDiscount ? 1 : 1.18)), inr)}
@@ -7727,8 +7784,18 @@ export function CalculatorPage({
                                     <td className="r font-mono" style={{ padding: '3px 0' }}>{inr2(summary.beforeGst)}</td>
                                   </tr>
                                   <tr>
-                                    <td style={{ color: '#64748b', padding: '2px 0' }}>1-Set GST (18%)</td>
-                                    <td className="r font-mono" style={{ padding: '2px 0' }}>{inr2(summary.gst)}</td>
+                                    <td style={{ color: specialDiscount ? '#b91c1c' : '#64748b', padding: '2px 0' }}>
+                                      1-Set GST (18%){specialDiscount ? ' — Not Included (Does not add)' : ''}
+                                    </td>
+                                    <td className="r font-mono" style={{ padding: '2px 0' }}>
+                                      {specialDiscount ? (
+                                        <span style={{ textDecoration: 'line-through', color: '#94a3b8' }}>
+                                          {inr2(summary.beforeGst * 0.18)}
+                                        </span>
+                                      ) : (
+                                        inr2(summary.gst)
+                                      )}
+                                    </td>
                                   </tr>
                                   <tr style={{ fontWeight: 700, color: '#15803d' }}>
                                     <td style={{ padding: '3px 0' }}>1-Set Total Quotation Amount</td>
@@ -7814,14 +7881,10 @@ export function CalculatorPage({
 
                 </tr>
 
-                {!specialDiscount && (
-                  <tr>
-
-                    <td>GST (18% on Before GST){activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}</td>
-
-                    <td className="r font-mono">{renderLiveVal((compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18)}</td>
-
-                  </tr>
+                {renderGstSummaryRow(
+                  `GST (18% on Before GST)${activeSysQty > 1 ? ` (${activeSysQty} Sets)` : ''}`,
+                  compiledSets[0]?.amount || (summary.beforeGst * activeSysQty),
+                  (compiledSets[0]?.amount || (summary.beforeGst * activeSysQty)) * 0.18,
                 )}
 
                 <tr className="final-sales-row">

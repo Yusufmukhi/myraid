@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api, DashboardStats, Member, mergeProjectLocks, Org, Project, Session } from '../../lib/api'
 import { useOrgSync } from '../../lib/orgSync'
 import { inr, resolveQuotationAmounts, timeAgo, formatOrgDisplayName } from '../../lib/format'
-import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
+import { getOrderStageLabel, isSpecialDiscountProject, isWonOrderStatus } from '../../lib/orderWorkflow'
 import { getEffectiveProjectSharedWith, getSavedClients, resolveSharedStaffNames } from '../../lib/clientDirectory'
 import { parseRevision } from '../../lib/revision'
 import { getRecentProjectsForUser, getUserRecentProjectIds } from '../../lib/userRecent'
@@ -24,6 +24,7 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
     const safeProjList = Array.isArray(projList) ? projList : []
     return !isAdminOrOwner
       ? safeProjList.filter((p) => {
+          if (isSpecialDiscountProject(p)) return false
           const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
           const isShared =
             Array.isArray(shared) &&

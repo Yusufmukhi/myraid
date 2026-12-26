@@ -9539,6 +9539,85 @@ async function runAllTests() {
     logResult(141, 'QTN & Client Sharing Restricted to Staff Only (Excludes Office & Floor Operator)', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 142: Special Discount Shows Non-Added GST + Strict Admin/Owner Visibility
+  // ============================================================================
+  try {
+    const failures142: string[] = []
+    const { canStaffSeeOrder } = await import('../src/lib/orderWorkflow')
+
+    // 1. canStaffSeeOrder hides Special Discount quotes from non-admin staff even if created by / shared with them
+    const sdOwnQuote: any = {
+      id: 'sd1',
+      name: 'Special Discount Quote',
+      status: 'pending_order',
+      created_by: 'ravi',
+      summary: { special_discount: true, no_gst: true, shared_with: ['ravi'] },
+    }
+    const normalOwnQuote: any = {
+      id: 'norm1',
+      name: 'Normal Quote',
+      status: 'pending_order',
+      created_by: 'ravi',
+      summary: { special_discount: false, shared_with: ['ravi'] },
+    }
+    if (canStaffSeeOrder(sdOwnQuote, [], 'ravi', 'u-ravi')) {
+      failures142.push('canStaffSeeOrder allowed non-admin staff to see a Special Discount quote')
+    }
+    if (!canStaffSeeOrder(normalOwnQuote, [], 'ravi', 'u-ravi')) {
+      failures142.push('canStaffSeeOrder blocked a normal non-special-discount quote')
+    }
+
+    // 2. CalculatorPage shows 18% GST reference without adding it when Special Discount is enabled
+    const cpSrc142 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    if (
+      !cpSrc142.includes('renderGstSummaryRow') ||
+      !cpSrc142.includes('GST Not Included (Does not add)') ||
+      !cpSrc142.includes('+₹0 (Not Added)') ||
+      !cpSrc142.includes('GST Not Included — 18% GST is not added to this total')
+    ) {
+      failures142.push('CalculatorPage missing visible non-added GST indicator when Special Discount is enabled')
+    }
+
+    // 3. Frontend & Edge guards hide Special Discount from Office, Staff, and Floor Operator
+    const wsSrc142 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const opSrc142 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const ppSrc142 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const dashSrc142 = fs.readFileSync('src/components/pages/Dashboard.tsx', 'utf8')
+    const edgeSrc142 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+    if (
+      !wsSrc142.includes('!isSpecialDiscountProject(p)') ||
+      !opSrc142.includes('!isAdminOrOwner && isSpecialDiscountProject(p)') ||
+      !ppSrc142.includes('!isSpecialDiscountProject(p)') ||
+      !dashSrc142.includes('if (isSpecialDiscountProject(p)) return false') ||
+      !edgeSrc142.includes('isShSpecialDiscount && userRole !==')
+    ) {
+      failures142.push('Frontend or Edge Function missing non-admin Special Discount filter guard')
+    }
+
+    // 4. SQL schema & patch enforce _is_special_discount_project across all list/get/touch/lock/activity/notif RPCs
+    const schemaSrc142 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc142 = fs.readFileSync('supabase/patch_special_discount_visibility.sql', 'utf8')
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc142], ['patch_special_discount_visibility.sql', patchSrc142]] as const) {
+      if (
+        !sqlTxt.includes('create or replace function public._is_special_discount_project') ||
+        !sqlTxt.includes('not public._is_special_discount_project(p.summary, p.inputs)') ||
+        !sqlTxt.includes('Special Discount quotations are restricted to Owners and Admins')
+      ) {
+        failures142.push(`${label} missing _is_special_discount_project RBAC enforcement`)
+      }
+    }
+
+    if (failures142.length === 0) {
+      logResult(142, 'Special Discount Shows Non-Added GST + Strict Admin/Owner Visibility', 'PASSED',
+        'Verified CalculatorPage renders GST (18%) clearly marked GST Not Included (Does not add) / +₹0 (Not Added) without adding to total, and strictly hides Special Discount QTNs from Office, Staff, and Floor Operator across UI, Edge, and Postgres RPCs.')
+    } else {
+      logResult(142, 'Special Discount Shows Non-Added GST + Strict Admin/Owner Visibility', 'FAILED', failures142.join(' | '))
+    }
+  } catch (e) {
+    logResult(142, 'Special Discount Shows Non-Added GST + Strict Admin/Owner Visibility', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

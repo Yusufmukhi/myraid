@@ -475,9 +475,12 @@ export function OrderPipelinePage({
   )
 
   const scopedProjects = useMemo(() => {
-    if (!isStaffMember) return projects
-    return projects.filter((p) => canStaffSeeOrder(p, savedClients, session.username, session.user_id))
-  }, [projects, isStaffMember, savedClients, session.username, session.user_id])
+    return (projects || []).filter((p) => {
+      if (!isAdminOrOwner && isSpecialDiscountProject(p)) return false
+      if (!isStaffMember) return true
+      return canStaffSeeOrder(p, savedClients, session.username, session.user_id)
+    })
+  }, [projects, isAdminOrOwner, isStaffMember, savedClients, session.username, session.user_id])
 
   const referenceOptions = useMemo(() => {
     const map = new Map<string, string>()
