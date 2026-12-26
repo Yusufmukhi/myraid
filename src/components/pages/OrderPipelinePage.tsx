@@ -66,6 +66,7 @@ import {
 import { ColorComboField } from '../ui/ColorComboField'
 import { ManufacturingStartModal } from '../ui/ManufacturingStartModal'
 import { PendingOrderModal } from '../ui/PendingOrderModal'
+import { ShearingHardwareViewerData, ShearingHardwareViewerModal } from '../ui/ShearingHardwareViewerModal'
 import { useOrgSync } from '../../lib/orgSync'
 
 interface Props {
@@ -138,6 +139,8 @@ export function OrderPipelinePage({
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<string | null>(null)
   const [downloadingShearingId, setDownloadingShearingId] = useState<string | null>(null)
+  const [viewingShearingId, setViewingShearingId] = useState<string | null>(null)
+  const [shearingViewData, setShearingViewData] = useState<ShearingHardwareViewerData | null>(null)
   const [draggingOrderId, setDraggingOrderId] = useState<string | null>(null)
   const [dragOverOrderId, setDragOverOrderId] = useState<string | null>(null)
   const [search, setSearch] = useState<string>(() => getViewState<string>('order_pipeline:search', ''))
@@ -1332,86 +1335,153 @@ export function OrderPipelinePage({
     toast(allDone ? 'Task removed — remaining tasks complete, order marked READY' : 'Task removed')
   }
 
+  const resolveShearingAndHardwareData = async (proj: Project) => {
+    const [{ exportShearingSizePDF, prepareShearingSizeInputsFromWorkbook }, { exportHardwareListOnlyXLSX, exportHardwareListFromWorkbook }] = await Promise.all([
+      import('../../lib/shearingPdfExport'),
+      import('../../lib/excelExport'),
+    ])
+    const od = normalizeOrderDetails(proj, wb)
+    const colorParts = resolveOrderColorParts(od)
+    const exportOpts = {
+      orderNo: od.order_no || '',
+      bodyColor: colorParts.bodyColor,
+      trolleyColor: colorParts.trolleyColor,
+      driveColor: colorParts.driveColor,
+    }
+    const orderTag = (od.order_no || resolveQtnNo(proj) || 'Order').replace(/[^a-zA-Z0-9_-]+/g, '_')
+    const pdfName = `${orderTag}_SHEARING_SIZE.pdf`
+    const hwName = `${orderTag}_HARDWARE_LIST.xlsx`
+    const fallbackC2cWb = c2cWb && c2cWb.sheets.size > 1 ? c2cWb : wb
+    const buildC2cFallbackArgs = () => {
+      const tplDef = proj.template_snapshot?.definition
+      const c2cDefaults = tplDef ? extractC2CTemplateDefaults(tplDef) : {}
+      const tplDefs = tplDef ? filterCutToCutTemplateDefaults(extractTemplateDefaults(tplDef), c2cDefaults) : {}
+      const c2cTplFormulas = tplDef ? { ...extractTemplateFormulaOverrides(tplDef), ...extractC2CTemplateFormulaOverrides(tplDef) } : {}
+      const projC2cOv = (proj.summary?.c2c_overrides && typeof proj.summary.c2c_overrides === 'object') ? proj.summary.c2c_overrides : {}
+      const projC2cFo = (proj.summary?.c2c_formula_overrides && typeof proj.summary.c2c_formula_overrides === 'object') ? proj.summary.c2c_formula_overrides : {}
+      const rawList =
+        Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
+          ? proj.summary.systems
+          : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
+      const c2cSystems = rawList.map((sys: any, idx: number) => ({
+        ...sys,
+        overrides: {
+          ...filterCutToCutOverrides((sys?.overrides && Object.keys(sys.overrides).length > 0 ? sys.overrides : (idx === 0 ? proj.inputs : {})) || {}, c2cDefaults),
+          ...projC2cOv,
+          ...(sys?.c2c_overrides || {}),
+        },
+        formulaOverrides: {
+          ...c2cTplFormulas,
+          ...(sys?.formulaOverrides || proj.formula_overrides || {}),
+          ...projC2cFo,
+          ...(sys?.c2c_formula_overrides || {}),
+        },
+      }))
+      return { tplDefs, c2cSystems }
+    }
+    const runWithFallbackC2cWb = <T,>(fn: (targetWb: Workbook, systemsList: any[]) => T): T | undefined => {
+      if (!fallbackC2cWb) return undefined
+      const { tplDefs, c2cSystems } = buildC2cFallbackArgs()
+      const origDefs = fallbackC2cWb.getTemplateDefaults()
+      try {
+        if (Object.keys(tplDefs).length > 0) fallbackC2cWb.setTemplateDefaults(tplDefs)
+        return fn(fallbackC2cWb, c2cSystems)
+      } finally {
+        fallbackC2cWb.setTemplateDefaults(origDefs)
+      }
+    }
+
+    try {
+      const res = await api.getShearingSheet(session.token, org.id, proj.id)
+      const resolvedMeta = {
+        orderNo: res.order_no || exportOpts.orderNo,
+        bodyColor: res.body_color || exportOpts.bodyColor,
+        trolleyColor: res.trolley_color || exportOpts.trolleyColor,
+        driveColor: res.drive_color || exportOpts.driveColor,
+      }
+      const hasEdgeHw = res.systems.some((s) => Boolean(s.hardwareSheet))
+      const triggerPdf = () => exportShearingSizePDF(res.systems, pdfName, resolvedMeta)
+      const triggerHw = hasEdgeHw
+        ? () => exportHardwareListOnlyXLSX(res.systems, hwName, { orderNo: resolvedMeta.orderNo })
+        : (isAdminOrOwner && fallbackC2cWb && fallbackC2cWb.sheets.size > 1
+            ? () => runWithFallbackC2cWb((targetWb, c2cSystems) => exportHardwareListFromWorkbook(targetWb, c2cSystems, hwName, { orderNo: resolvedMeta.orderNo }))
+            : null)
+      return {
+        od,
+        orderTag: od.order_no || proj.name,
+        pdfName,
+        hwName,
+        meta: resolvedMeta,
+        systems: res.systems,
+        triggerPdf,
+        triggerHw,
+      }
+    } catch (edgeErr: any) {
+      if (isAdminOrOwner && fallbackC2cWb && fallbackC2cWb.sheets.size > 1) {
+        const systems = runWithFallbackC2cWb((targetWb, c2cSystems) => prepareShearingSizeInputsFromWorkbook(targetWb, c2cSystems)) || []
+        const triggerPdf = () => exportShearingSizePDF(systems, pdfName, exportOpts)
+        const triggerHw = () => runWithFallbackC2cWb((targetWb, c2cSystems) => exportHardwareListFromWorkbook(targetWb, c2cSystems, hwName, { orderNo: exportOpts.orderNo }))
+        return {
+          od,
+          orderTag: od.order_no || proj.name,
+          pdfName,
+          hwName,
+          meta: exportOpts,
+          systems,
+          triggerPdf,
+          triggerHw,
+        }
+      }
+      throw edgeErr
+    }
+  }
+
+  const handleViewShearingAndHardware = async (proj: Project) => {
+    setViewingShearingId(proj.id)
+    try {
+      const resolved = await resolveShearingAndHardwareData(proj)
+      setShearingViewData({
+        orderTag: resolved.orderTag,
+        meta: resolved.meta,
+        systems: resolved.systems,
+        onDownloadPdf: resolved.triggerPdf,
+        onDownloadHw: resolved.triggerHw,
+      })
+    } catch (e: any) {
+      toast(e?.message || 'Could not load Shearing Size & Hardware List view', 'err')
+    } finally {
+      setViewingShearingId(null)
+    }
+  }
+
   const handleDownloadShearingSize = async (proj: Project) => {
     setDownloadingShearingId(proj.id)
     try {
-      const [{ exportShearingSizePDF, exportShearingSizePDFFromWorkbook }, { exportHardwareListOnlyXLSX, exportHardwareListFromWorkbook }] = await Promise.all([
-        import('../../lib/shearingPdfExport'),
-        import('../../lib/excelExport'),
-      ])
-      const od = normalizeOrderDetails(proj, wb)
-      const colorParts = resolveOrderColorParts(od)
-      const exportOpts = {
-        orderNo: od.order_no || '',
-        bodyColor: colorParts.bodyColor,
-        trolleyColor: colorParts.trolleyColor,
-        driveColor: colorParts.driveColor,
-      }
-      const orderTag = (od.order_no || resolveQtnNo(proj) || 'Order').replace(/[^a-zA-Z0-9_-]+/g, '_')
-      const pdfName = `${orderTag}_SHEARING_SIZE.pdf`
-      const hwName = `${orderTag}_HARDWARE_LIST.xlsx`
-      const fallbackC2cWb = c2cWb && c2cWb.sheets.size > 1 ? c2cWb : wb
-      const buildC2cFallbackArgs = () => {
-        const tplDef = proj.template_snapshot?.definition
-        const c2cDefaults = tplDef ? extractC2CTemplateDefaults(tplDef) : {}
-        const tplDefs = tplDef ? filterCutToCutTemplateDefaults(extractTemplateDefaults(tplDef), c2cDefaults) : {}
-        const c2cTplFormulas = tplDef ? { ...extractTemplateFormulaOverrides(tplDef), ...extractC2CTemplateFormulaOverrides(tplDef) } : {}
-        const projC2cOv = (proj.summary?.c2c_overrides && typeof proj.summary.c2c_overrides === 'object') ? proj.summary.c2c_overrides : {}
-        const projC2cFo = (proj.summary?.c2c_formula_overrides && typeof proj.summary.c2c_formula_overrides === 'object') ? proj.summary.c2c_formula_overrides : {}
-        const rawList =
-          Array.isArray(proj.summary?.systems) && proj.summary.systems.length > 0
-            ? proj.summary.systems
-            : [{ name: 'SYSTEM A', quantity: 1, overrides: proj.inputs || {}, formulaOverrides: proj.formula_overrides || {} }]
-        const c2cSystems = rawList.map((sys: any, idx: number) => ({
-          ...sys,
-          overrides: {
-            ...filterCutToCutOverrides((sys?.overrides && Object.keys(sys.overrides).length > 0 ? sys.overrides : (idx === 0 ? proj.inputs : {})) || {}, c2cDefaults),
-            ...projC2cOv,
-            ...(sys?.c2c_overrides || {}),
-          },
-          formulaOverrides: {
-            ...c2cTplFormulas,
-            ...(sys?.formulaOverrides || proj.formula_overrides || {}),
-            ...projC2cFo,
-            ...(sys?.c2c_formula_overrides || {}),
-          },
-        }))
-        return { tplDefs, c2cSystems }
-      }
-      const runWithFallbackC2cWb = (fn: (targetWb: Workbook, systemsList: any[]) => void) => {
-        if (!fallbackC2cWb) return
-        const { tplDefs, c2cSystems } = buildC2cFallbackArgs()
-        const origDefs = fallbackC2cWb.getTemplateDefaults()
-        try {
-          if (Object.keys(tplDefs).length > 0) fallbackC2cWb.setTemplateDefaults(tplDefs)
-          fn(fallbackC2cWb, c2cSystems)
-        } finally {
-          fallbackC2cWb.setTemplateDefaults(origDefs)
-        }
-      }
+      const resolved = await resolveShearingAndHardwareData(proj)
+      const { od, pdfName, hwName, triggerPdf, triggerHw } = resolved
 
       const runBothDownloads = (
-        triggerPdf: () => void,
-        triggerHw: (() => void) | null,
+        runPdf: () => void,
+        runHw: (() => void) | null,
       ) => {
         let pdfOk = false
         let hwOk = false
         let firstErr: string | null = null
         try {
-          triggerPdf()
+          runPdf()
           pdfOk = true
         } catch (pdfErr: any) {
           firstErr = pdfErr?.message || 'Shearing PDF generation failed'
         }
-        if (triggerHw) {
+        if (runHw) {
           try {
-            triggerHw()
+            runHw()
             hwOk = true
           } catch (hwErr: any) {
             firstErr = firstErr || hwErr?.message || 'Hardware Excel generation failed'
           }
         }
-        setReadyDownloadBar({ orderTag: od.order_no || proj.name, pdfName, hwName, triggerPdf, triggerHw })
+        setReadyDownloadBar({ orderTag: od.order_no || proj.name, pdfName, hwName, triggerPdf: runPdf, triggerHw: runHw })
         const buyerName = String(proj.summary?.client_info?.buyer_name || '').trim()
         const orderLabel = od.order_no || proj.name
         const qtnLabel = resolveQtnNo(proj) || ''
@@ -1445,7 +1515,7 @@ export function OrderPipelinePage({
         }
         if (pdfOk && hwOk) {
           toast(`Downloaded Shearing Size PDF & Hardware List Excel (${od.order_no || proj.name})`)
-        } else if (pdfOk && !triggerHw) {
+        } else if (pdfOk && !runHw) {
           toast(`Downloaded Shearing Size PDF (${od.order_no || proj.name})`)
         } else if (pdfOk || hwOk) {
           toast(`${pdfOk ? 'Shearing PDF' : 'Hardware Excel'} downloaded (${firstErr || 're-download the other from bar above'})`, 'err')
@@ -1454,32 +1524,7 @@ export function OrderPipelinePage({
         }
       }
 
-      try {
-        const res = await api.getShearingSheet(session.token, org.id, proj.id)
-        const resolvedMeta = {
-          orderNo: res.order_no || exportOpts.orderNo,
-          bodyColor: res.body_color || exportOpts.bodyColor,
-          trolleyColor: res.trolley_color || exportOpts.trolleyColor,
-          driveColor: res.drive_color || exportOpts.driveColor,
-        }
-        const hasEdgeHw = res.systems.some((s) => Boolean(s.hardwareSheet))
-        const triggerPdf = () => exportShearingSizePDF(res.systems, pdfName, resolvedMeta)
-        const triggerHw = hasEdgeHw
-          ? () => exportHardwareListOnlyXLSX(res.systems, hwName, { orderNo: resolvedMeta.orderNo })
-          : (isAdminOrOwner && fallbackC2cWb && fallbackC2cWb.sheets.size > 1
-              ? () => runWithFallbackC2cWb((targetWb, c2cSystems) => exportHardwareListFromWorkbook(targetWb, c2cSystems, hwName, { orderNo: resolvedMeta.orderNo }))
-              : null)
-        runBothDownloads(triggerPdf, triggerHw)
-        return
-      } catch (edgeErr: any) {
-        if (isAdminOrOwner && fallbackC2cWb && fallbackC2cWb.sheets.size > 1) {
-          const triggerPdf = () => runWithFallbackC2cWb((targetWb, c2cSystems) => exportShearingSizePDFFromWorkbook(targetWb, c2cSystems, pdfName, exportOpts))
-          const triggerHw = () => runWithFallbackC2cWb((targetWb, c2cSystems) => exportHardwareListFromWorkbook(targetWb, c2cSystems, hwName, { orderNo: exportOpts.orderNo }))
-          runBothDownloads(triggerPdf, triggerHw)
-          return
-        }
-        throw edgeErr
-      }
+      runBothDownloads(triggerPdf, triggerHw)
     } catch (e: any) {
       toast(e?.message || 'Could not download Shearing Size PDF & Hardware List Excel', 'err')
     } finally {
@@ -3034,7 +3079,7 @@ export function OrderPipelinePage({
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Body</th>
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Colour</th>
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Tasks</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Shearing PDF / HW</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Shearing / HW</th>
                 </tr>
               ) : (
                 <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
@@ -3206,11 +3251,11 @@ export function OrderPipelinePage({
                             type="button"
                             className="btn ghost sm"
                             style={{ padding: '5px 10px', fontSize: 11.5 }}
-                            disabled={downloadingShearingId === p.id}
-                            title="Download Shearing Size PDF & Hardware List Excel"
-                            onClick={() => handleDownloadShearingSize(p)}
+                            disabled={viewingShearingId === p.id}
+                            title="View Shearing Size & Hardware List on screen"
+                            onClick={() => handleViewShearingAndHardware(p)}
                           >
-                            {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
+                            {viewingShearingId === p.id ? 'Loading…' : '👁 View Shearing & HW'}
                           </button>
                         </td>
                       </tr>
@@ -3451,16 +3496,28 @@ export function OrderPipelinePage({
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                           {(isAdminOrOwner || isStaffMember) && (
-                            <button
-                              type="button"
-                              className="btn ghost sm"
-                              style={{ padding: '4px 8px', fontSize: 11.5 }}
-                              disabled={downloadingShearingId === p.id}
-                              title="Download Shearing Size PDF & Hardware List Excel"
-                              onClick={() => handleDownloadShearingSize(p)}
-                            >
-                              {downloadingShearingId === p.id ? '…' : '⬇ Shearing + HW'}
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                style={{ padding: '4px 8px', fontSize: 11.5 }}
+                                disabled={viewingShearingId === p.id}
+                                title="View Shearing Size & Hardware List"
+                                onClick={() => handleViewShearingAndHardware(p)}
+                              >
+                                {viewingShearingId === p.id ? '…' : '👁 View'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                style={{ padding: '4px 8px', fontSize: 11.5 }}
+                                disabled={downloadingShearingId === p.id}
+                                title="Download Shearing Size PDF & Hardware List Excel"
+                                onClick={() => handleDownloadShearingSize(p)}
+                              >
+                                {downloadingShearingId === p.id ? '…' : '⬇ Shearing + HW'}
+                              </button>
+                            </>
                           )}
                           <button type="button" className="btn ghost sm" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => openEditModal(p)}>
                             Edit
@@ -3677,11 +3734,11 @@ export function OrderPipelinePage({
                                 <button
                                   type="button"
                                   className="btn ghost sm"
-                                  disabled={downloadingShearingId === p.id}
-                                  title="Download Shearing Size PDF & Hardware List Excel"
-                                  onClick={() => handleDownloadShearingSize(p)}
+                                  disabled={viewingShearingId === p.id}
+                                  title="View Shearing Size & Hardware List on screen"
+                                  onClick={() => handleViewShearingAndHardware(p)}
                                 >
-                                  {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
+                                  {viewingShearingId === p.id ? 'Loading…' : '👁 View Shearing & HW'}
                                 </button>
                               </div>
                             </>
@@ -3774,9 +3831,14 @@ export function OrderPipelinePage({
                             </button>
                           )}
                           {(isAdminOrOwner || isStaffMember) && (
-                            <button type="button" className="btn ghost sm" disabled={downloadingShearingId === p.id} title="Download Shearing Size PDF & Hardware List Excel" onClick={() => handleDownloadShearingSize(p)}>
-                              {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
-                            </button>
+                            <>
+                              <button type="button" className="btn ghost sm" disabled={viewingShearingId === p.id} title="View Shearing Size & Hardware List" onClick={() => handleViewShearingAndHardware(p)}>
+                                {viewingShearingId === p.id ? '…' : '👁 View'}
+                              </button>
+                              <button type="button" className="btn ghost sm" disabled={downloadingShearingId === p.id} title="Download Shearing Size PDF & Hardware List Excel" onClick={() => handleDownloadShearingSize(p)}>
+                                {downloadingShearingId === p.id ? 'Exporting…' : '⬇ Shearing + HW'}
+                              </button>
+                            </>
                           )}
                           <button type="button" className="btn ghost sm" onClick={() => openEditModal(p)}>Edit</button>
                           {!isOnHold && !isCancelled && (
@@ -5659,6 +5721,12 @@ export function OrderPipelinePage({
         }
         onCancel={() => setMfgStartPopupProject(null)}
         onConfirm={handleConfirmStartManufacturing}
+      />
+
+      {/* IN-APP SHEARING SIZE & HARDWARE LIST VIEWER (FLOOR OPERATOR / ADMIN / STAFF) */}
+      <ShearingHardwareViewerModal
+        data={shearingViewData}
+        onClose={() => setShearingViewData(null)}
       />
     </div>
   )

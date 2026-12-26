@@ -9806,6 +9806,50 @@ async function runAllTests() {
     logResult(146, 'Completed Orders Full Excel Export & Order Pipeline Total Bodies', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 147: In-App Shearing Size & Hardware List Viewer for Floor Operator
+  // ============================================================================
+  try {
+    const failures147: string[] = []
+    const opSrc147 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const modalSrc147 = fs.readFileSync('src/components/ui/ShearingHardwareViewerModal.tsx', 'utf8')
+    const pdfSrc147 = fs.readFileSync('src/lib/shearingPdfExport.ts', 'utf8')
+
+    if (
+      !modalSrc147.includes('ShearingHardwareViewerModal') ||
+      !modalSrc147.includes('Body & Sheet') ||
+      !modalSrc147.includes('Trolley') ||
+      !modalSrc147.includes('Hardware List') ||
+      !modalSrc147.includes('r === 31 && !hasBox') ||
+      !modalSrc147.includes('r === 44 && !hasShelf') ||
+      !modalSrc147.includes('r === 53 && !hasDoor')
+    ) {
+      failures147.push('ShearingHardwareViewerModal missing Body/Trolley Shearing Size, Hardware List, or stiffener-hiding viewer logic')
+    }
+
+    if (
+      !opSrc147.includes('resolveShearingAndHardwareData') ||
+      !opSrc147.includes('handleViewShearingAndHardware') ||
+      !opSrc147.includes('View Shearing & HW') ||
+      !opSrc147.includes('<ShearingHardwareViewerModal')
+    ) {
+      failures147.push('OrderPipelinePage missing in-app Shearing & Hardware viewer wiring for Floor Operator')
+    }
+
+    if (!pdfSrc147.includes('hardwareSheet?: SheetData') || !pdfSrc147.includes('...(hardwareSheet ? { hardwareSheet } : {})')) {
+      failures147.push('shearingPdfExport.ts prepareShearingSizeInputsFromWorkbook missing hardwareSheet evaluation')
+    }
+
+    if (failures147.length === 0) {
+      logResult(147, 'In-App Shearing Size & Hardware List Viewer for Floor Operator', 'PASSED',
+        'Verified Floor Operator can view Body & Sheet Shearing Size, Trolley Shearing Size, and Hardware List directly in-app (without downloading), with optional download buttons in the viewer footer.')
+    } else {
+      logResult(147, 'In-App Shearing Size & Hardware List Viewer for Floor Operator', 'FAILED', failures147.join(' | '))
+    }
+  } catch (e) {
+    logResult(147, 'In-App Shearing Size & Hardware List Viewer for Floor Operator', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -18,6 +18,7 @@ export interface EvaluatedShearingSystemInput {
   hasShelfStiffener?: boolean
   hasDoorStiffener?: boolean
   sheet: SheetData
+  hardwareSheet?: SheetData
 }
 
 function fmtCell(v: unknown): string {
@@ -389,6 +390,8 @@ export function prepareShearingSizeInputsFromWorkbook(
 ): EvaluatedShearingSystemInput[] {
   const wbKeys = Array.from(wb.sheets.keys())
   const shKey = wbKeys.find((k) => /^shearing\b/i.test(k) && /\bsize$/i.test(k))
+  const hwKey = wbKeys.find((k) => /^hardware\b/i.test(k) && /\blist$/i.test(k))
+  const hwSheetDef = hwKey ? wb.sheets.get(hwKey) : undefined
   if (!shKey) {
     throw new Error('Shearing worksheet is not loaded yet.')
   }
@@ -451,6 +454,31 @@ export function prepareShearingSizeInputsFromWorkbook(
           }
           cells.push(rowArr)
         }
+        let hardwareSheet: SheetData | undefined
+        if (hwKey && hwSheetDef) {
+          const hwCells: Array<Array<string | number | null>> = []
+          for (let r = 0; r < hwSheetDef.rows; r++) {
+            const rowArr: Array<string | number | null> = []
+            for (let c = 0; c < hwSheetDef.cols; c++) {
+              const hv = wb.value(hwKey, r, c)
+              if (typeof hv === 'number' || typeof hv === 'string') rowArr.push(hv)
+              else if (typeof hv === 'boolean') rowArr.push(String(hv))
+              else {
+                const rawHw = wb.raw(hwKey, r, c)
+                rowArr.push(typeof rawHw === 'number' || (typeof rawHw === 'string' && !rawHw.startsWith('=')) ? rawHw : null)
+              }
+            }
+            hwCells.push(rowArr)
+          }
+          hardwareSheet = {
+            name: hwKey,
+            rows: hwSheetDef.rows,
+            cols: hwSheetDef.cols,
+            cells: hwCells,
+            styles: hwSheetDef.styles,
+            merges: hwSheetDef.merges,
+          }
+        }
         evaluatedInputs.push({
           name: sysLabel,
           setsQty,
@@ -466,6 +494,7 @@ export function prepareShearingSizeInputsFromWorkbook(
             styles: shSheet.styles,
             merges: shSheet.merges,
           },
+          ...(hardwareSheet ? { hardwareSheet } : {}),
         })
       })
     })
