@@ -380,19 +380,14 @@ export function OrderProfitAnalyticsPage({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-      {/* Header Banner */}
-      <div className="cr-hero">
+      {/* Header */}
+      <div className="cr-hero" style={{ alignItems: 'center' }}>
         <div className="cr-hero-left">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <h2 style={{ margin: 0, fontSize: '21px', fontWeight: 800, color: '#0f172a' }}>
-              📊 Order Profit, Steel &amp; Cost Analytics
-            </h2>
-            <span className="chip primary font-mono" style={{ fontSize: '11px' }}>
-              Won &amp; Lost Deep Intelligence
-            </span>
-          </div>
-          <p className="muted" style={{ margin: '4px 0 0 0', fontSize: '13px' }}>
-            Analyze Actual &amp; Cut-to-Cut (C2C) Profit, Steel tonnage (SP + Trolley), Transport, Accommodation, Installation, Powder Coating &amp; Labour across Won, Lost, and Active orders.
+          <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: '#0f172a', letterSpacing: '-0.01em' }}>
+            Order Profit, Steel &amp; Cost Analytics
+          </h2>
+          <p className="muted" style={{ margin: '3px 0 0 0', fontSize: '12.5px', color: '#64748b' }}>
+            Revenue, Cut-to-Cut &amp; actual margins, steel tonnage, logistics, and factory labour.
           </p>
         </div>
 
@@ -404,115 +399,104 @@ export function OrderProfitAnalyticsPage({
             disabled={loading}
             title="Refresh projects and recalculate"
           >
-            ↻ Refresh
+            Refresh
           </button>
           <button
             type="button"
             className="btn primary sm"
             onClick={handleExportExcel}
             disabled={loading || filteredOrders.length === 0}
-            style={{ background: '#15803d', borderColor: '#166534' }}
           >
-            📥 Export Analysis (.xlsx)
+            Export Analysis (.xlsx)
           </button>
         </div>
       </div>
 
-      {/* Filter Toolbar + Presets + Multi-Select Order Stages */}
-      <div className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '11px' }}>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          {(
-            [
-              { key: 'won', label: `✓ Won Orders (${analytics.wonCount})`, activeBg: '#15803d', activeBorder: '#166534' },
-              { key: 'loss', label: `✕ Lost Orders (${analytics.lossCount})`, activeBg: '#b91c1c', activeBorder: '#991b1b' },
-              { key: 'won_loss', label: `⚖️ Won + Lost (${analytics.wonCount + analytics.lossCount})`, activeBg: '#0f172a', activeBorder: '#0f172a' },
-              { key: 'active', label: `⏳ Active Pipeline (${analytics.negotiatingCount + analytics.quotedCount})`, activeBg: '#1d4ed8', activeBorder: '#1e40af' },
-              { key: 'all', label: `All Quotations (${scopedOrders.length})`, activeBg: '#475569', activeBorder: '#334155' },
-            ] as const
-          ).map((tabItem) => {
-            const active = statusSlice === tabItem.key
-            return (
-              <button
-                key={tabItem.key}
-                type="button"
-                className="btn sm"
-                onClick={() => {
-                  setStatusSlice(tabItem.key)
-                  setSelectedStages([])
-                }}
-                style={{
-                  background: active ? tabItem.activeBg : '#f8fafc',
-                  color: active ? '#ffffff' : '#334155',
-                  borderColor: active ? tabItem.activeBorder : '#cbd5e1',
-                  fontWeight: 700,
-                }}
-              >
-                {tabItem.label}
-              </button>
-            )
-          })}
-        </div>
-
-        {/* Granular Order & Pipeline Stage Multi-Select Chips */}
-        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', padding: '8px 10px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-          <span style={{ fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginRight: '4px' }}>
-            Order Stages (Multi-Select):
-          </span>
-          {ORDER_ANALYTICS_STAGE_OPTIONS.map((opt) => {
-            const cnt = analytics.stageCounts[opt.key] || 0
-            const isChecked = statusSlice === 'custom' && selectedStages.includes(opt.key)
-            return (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => toggleStageOption(opt.key)}
-                title={`Toggle ${opt.label} (click multiple stages to combine)`}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: '4px 9px',
-                  borderRadius: '999px',
-                  border: `1px solid ${isChecked ? opt.color : opt.border}`,
-                  background: isChecked ? opt.color : '#ffffff',
-                  color: isChecked ? '#ffffff' : opt.color,
-                  fontSize: '11.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  boxShadow: isChecked ? '0 1px 4px rgba(15,23,42,0.16)' : 'none',
-                }}
-              >
-                <span>{isChecked ? '☑' : '☐'}</span>
-                <span>{opt.icon} {opt.label}</span>
-                <span
-                  className="font-mono"
+      {/* Minimal Unified Filter Bar */}
+      <div className="card" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px', background: '#ffffff' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'inline-flex', gap: '2px', flexWrap: 'wrap', background: '#f1f5f9', padding: '3px', borderRadius: '8px' }}>
+            {(
+              [
+                { key: 'won', label: `Won Orders (${analytics.wonCount})` },
+                { key: 'loss', label: `Lost Orders (${analytics.lossCount})` },
+                { key: 'won_loss', label: `Won + Lost (${analytics.wonCount + analytics.lossCount})` },
+                { key: 'active', label: `Active Pipeline (${analytics.negotiatingCount + analytics.quotedCount})` },
+                { key: 'all', label: `All Quotations (${scopedOrders.length})` },
+              ] as const
+            ).map((tabItem) => {
+              const active = statusSlice === tabItem.key
+              return (
+                <button
+                  key={tabItem.key}
+                  type="button"
+                  onClick={() => {
+                    setStatusSlice(tabItem.key)
+                    setSelectedStages([])
+                  }}
                   style={{
-                    fontSize: '10.5px',
-                    padding: '0 5px',
-                    borderRadius: '999px',
-                    background: isChecked ? 'rgba(255,255,255,0.22)' : opt.bg,
-                    color: isChecked ? '#ffffff' : opt.color,
+                    padding: '5px 10px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: active ? '#ffffff' : 'transparent',
+                    color: active ? '#0f172a' : '#64748b',
+                    boxShadow: active ? '0 1px 2px rgba(15, 23, 42, 0.08)' : 'none',
+                    fontSize: '12px',
+                    fontWeight: active ? 700 : 500,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
                   }}
                 >
-                  {cnt}
-                </span>
-              </button>
-            )
-          })}
-          {statusSlice === 'custom' && selectedStages.length > 0 && (
-            <button
-              type="button"
-              className="btn ghost sm"
-              onClick={() => {
-                setStatusSlice('all')
-                setSelectedStages([])
-              }}
-              style={{ fontSize: '11px', padding: '3px 8px', color: '#b91c1c', marginLeft: 'auto' }}
-            >
-              Clear Stages ×
-            </button>
-          )}
+                  {tabItem.label}
+                </button>
+              )
+            })}
+          </div>
+
+          <MultiSelectFilter
+            label="Stages"
+            allLabel="Preset / All"
+            options={stageFilterOptions}
+            selected={statusSlice === 'custom' ? selectedStages : []}
+            onChange={handleStageMultiChange}
+            searchPlaceholder="Search stages…"
+            minWidth={175}
+            title="Select one or multiple order stages (Pending Orders, Manufacturing, Dispatched, Completed, etc.)"
+          />
         </div>
+
+        {statusSlice === 'custom' && selectedStages.length > 0 && (
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 600 }}>Selected stages:</span>
+            {selectedStages.map((stageKey) => {
+              const meta = ORDER_ANALYTICS_STAGE_OPTIONS.find((o) => o.key === stageKey)
+              return (
+                <button
+                  key={stageKey}
+                  type="button"
+                  onClick={() => toggleStageOption(stageKey)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    border: '1px solid #cbd5e1',
+                    background: '#f8fafc',
+                    color: '#0f172a',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                  title="Click to remove stage"
+                >
+                  <span>{meta?.label || stageKey}</span>
+                  <span style={{ color: '#64748b' }}>×</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <input
@@ -521,7 +505,7 @@ export function OrderProfitAnalyticsPage({
             placeholder="Search order no, QTN no, client, ref, or staff…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ minWidth: '210px', flex: '1 1 210px' }}
+            style={{ minWidth: '200px', flex: '1 1 200px' }}
           />
 
           <select
@@ -573,24 +557,13 @@ export function OrderProfitAnalyticsPage({
           )}
 
           <MultiSelectFilter
-            label="Stages"
-            allLabel="Preset / All"
-            options={stageFilterOptions}
-            selected={statusSlice === 'custom' ? selectedStages : []}
-            onChange={handleStageMultiChange}
-            searchPlaceholder="Search stages…"
-            minWidth={165}
-            title="Select one or multiple order stages"
-          />
-
-          <MultiSelectFilter
             label="Client"
             allLabel="All Clients"
             options={clientOptions}
             selected={selectedClients}
             onChange={setSelectedClients}
             searchPlaceholder="Search clients…"
-            minWidth={175}
+            minWidth={165}
             title="Select one or multiple clients"
           />
 
@@ -601,7 +574,7 @@ export function OrderProfitAnalyticsPage({
             selected={selectedReferences}
             onChange={setSelectedReferences}
             searchPlaceholder="Search references…"
-            minWidth={175}
+            minWidth={165}
             title="Select one or multiple references"
           />
 
@@ -612,7 +585,7 @@ export function OrderProfitAnalyticsPage({
             selected={selectedStaff}
             onChange={setSelectedStaff}
             searchPlaceholder="Search staff…"
-            minWidth={165}
+            minWidth={155}
             title="Select one or multiple staff members"
           />
 
@@ -634,9 +607,9 @@ export function OrderProfitAnalyticsPage({
               type="button"
               className="btn ghost sm"
               onClick={resetAllFilters}
-              style={{ color: '#b91c1c', fontWeight: 700, borderColor: '#fecaca', background: '#fef2f2' }}
+              style={{ fontSize: '12px', color: '#475569' }}
             >
-              Reset Filters
+              Reset
             </button>
           )}
         </div>
@@ -646,61 +619,61 @@ export function OrderProfitAnalyticsPage({
         <div className="card p-6 text-center">
           <Spinner />
           <p className="muted mt-2" style={{ fontSize: '13px' }}>
-            Analyzing quotation profits, steel weights, transport &amp; accommodation…
+            Loading analytics…
           </p>
         </div>
       ) : (
         <>
           {/* Won vs Lost Head-to-Head Summary Strip */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
-            <div className="card" style={{ padding: '14px 16px', borderLeft: '4px solid #16a34a', background: '#f0fdf4' }}>
+            <div className="card" style={{ padding: '14px 16px', background: '#ffffff', border: '1px solid #e2e8f0' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#166534', textTransform: 'uppercase' }}>
-                  ✓ Won Orders Snapshot ({analytics.wonCount})
+                <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                  Won Orders Snapshot ({analytics.wonCount})
                 </span>
-                <span className="chip ok sm font-mono" style={{ fontSize: '10.5px' }}>
-                  Win Rate: {analytics.winRatePct}%
+                <span className="font-mono" style={{ fontSize: '11px', fontWeight: 700, color: '#15803d', background: '#f0fdf4', padding: '2px 8px', borderRadius: '999px' }}>
+                  Win Rate {analytics.winRatePct}%
                 </span>
               </div>
-              <div style={{ fontSize: '20px', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace', marginTop: '6px' }}>
+              <div style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a', fontFamily: 'monospace', marginTop: '6px' }}>
                 {inr(analytics.wonValueWithGst)}
-                <span style={{ fontSize: '11px', fontWeight: 600, color: '#15803d', marginLeft: '6px' }}>Incl. GST</span>
+                <span style={{ fontSize: '11px', fontWeight: 500, color: '#64748b', marginLeft: '6px' }}>Incl. GST</span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#334155', marginTop: '6px', flexWrap: 'wrap', gap: '6px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#475569', marginTop: '6px', flexWrap: 'wrap', gap: '6px' }}>
                 <span>
                   C2C Profit: <strong style={{ color: '#15803d', fontFamily: 'monospace' }}>{inr(analytics.wonC2CProfit)} ({analytics.wonC2CMarginPct}%)</strong>
                 </span>
-                <span>Steel: <strong style={{ fontFamily: 'monospace' }}>{kg(analytics.wonSteelKg)}</strong> ({(analytics.wonSteelKg / 1000).toFixed(2)} MT)</span>
+                <span>Steel: <strong style={{ fontFamily: 'monospace', color: '#0f172a' }}>{kg(analytics.wonSteelKg)}</strong> ({(analytics.wonSteelKg / 1000).toFixed(2)} MT)</span>
               </div>
             </div>
 
-            <div className="card" style={{ padding: '14px 16px', borderLeft: '4px solid #dc2626', background: '#fef2f2' }}>
+            <div className="card" style={{ padding: '14px 16px', background: '#ffffff', border: '1px solid #e2e8f0' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#991b1b', textTransform: 'uppercase' }}>
-                  ✕ Lost Orders Snapshot ({analytics.lossCount})
+                <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                  Lost Orders Snapshot ({analytics.lossCount})
                 </span>
-                <span className="chip sm font-mono" style={{ fontSize: '10.5px', background: '#fee2e2', color: '#991b1b', borderColor: '#fecaca' }}>
-                  Excl. GST: {inr(analytics.lossValueBeforeGst)}
+                <span className="font-mono" style={{ fontSize: '11px', color: '#64748b' }}>
+                  Excl. GST {inr(analytics.lossValueBeforeGst)}
                 </span>
               </div>
-              <div style={{ fontSize: '20px', fontWeight: 800, color: '#0f172a', fontFamily: 'monospace', marginTop: '6px' }}>
+              <div style={{ fontSize: '20px', fontWeight: 700, color: '#0f172a', fontFamily: 'monospace', marginTop: '6px' }}>
                 {inr(analytics.lossValueWithGst)}
-                <span style={{ fontSize: '11px', fontWeight: 600, color: '#b91c1c', marginLeft: '6px' }}>Missed Incl. GST</span>
+                <span style={{ fontSize: '11px', fontWeight: 500, color: '#64748b', marginLeft: '6px' }}>Missed Incl. GST</span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#334155', marginTop: '6px', flexWrap: 'wrap', gap: '6px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#475569', marginTop: '6px', flexWrap: 'wrap', gap: '6px' }}>
                 <span>
                   C2C Profit Missed: <strong style={{ color: '#b91c1c', fontFamily: 'monospace' }}>{inr(analytics.lossC2CProfit)} ({analytics.lossC2CMarginPct}%)</strong>
                 </span>
-                <span>Steel: <strong style={{ fontFamily: 'monospace' }}>{kg(analytics.lossSteelKg)}</strong> ({(analytics.lossSteelKg / 1000).toFixed(2)} MT)</span>
+                <span>Steel: <strong style={{ fontFamily: 'monospace', color: '#0f172a' }}>{kg(analytics.lossSteelKg)}</strong> ({(analytics.lossSteelKg / 1000).toFixed(2)} MT)</span>
               </div>
             </div>
           </div>
 
           {/* Section 1: Selected Slice Financial & C2C Profit Overview */}
-          <div className="card" style={{ padding: '16px 18px' }}>
+          <div className="card" style={{ padding: '16px 18px', background: '#ffffff' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>
-                💰 Profit, Revenue &amp; Logistics Summary ({analytics.orderCount} {analytics.orderCount === 1 ? 'Order' : 'Orders'})
+              <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
+                Profit, Revenue &amp; Logistics Summary ({analytics.orderCount} {analytics.orderCount === 1 ? 'Order' : 'Orders'})
               </h3>
               <span className="tiny muted font-mono">
                 {analytics.totalSets} Sets · {analytics.totalBays} Bays · {count(analytics.totalBodies)} Bodies
@@ -712,72 +685,64 @@ export function OrderProfitAnalyticsPage({
                 label="Total Order Value (Incl. GST)"
                 value={inr(analytics.totalWithGst)}
                 sub={`Before GST: ${inr(analytics.totalBeforeGst)} · GST: ${inr(analytics.totalGst)}`}
-                accent="#1d4ed8"
-                bg="#eff6ff"
+                accent="#0f172a"
               />
               <MetricBox
                 label="Total Cut-to-Cut (C2C) Profit"
                 value={inr(analytics.totalC2CProfit)}
                 badge={`${analytics.avgC2CMarginPct}%`}
-                sub={`Margin on Sales: ${analytics.avgC2CMarginPct}% · Markup: ${analytics.avgC2CMarkupPct}% · Base: ${inr(analytics.totalC2CCostBase)}`}
+                sub={`On Sales: ${analytics.avgC2CMarginPct}% · Markup: ${analytics.avgC2CMarkupPct}% · Base: ${inr(analytics.totalC2CCostBase)}`}
                 accent={analytics.totalC2CProfit >= 0 ? '#15803d' : '#b91c1c'}
-                bg="#f0fdf4"
               />
               <MetricBox
                 label="C2C Total (Profit + Labour)"
                 value={inr(analytics.totalC2CTotal)}
                 badge={`₹${analytics.weightedC2CRatio.toFixed(0)}/kg`}
-                sub={`Weighted Ratio: ₹${analytics.weightedC2CRatio.toFixed(2)}/kg · C2C Labour: ${inr(analytics.totalC2CLabour)}`}
-                accent="#047857"
-                bg="#ecfdf5"
+                sub={`Weighted Ratio: ₹${analytics.weightedC2CRatio.toFixed(2)}/kg · Labour: ${inr(analytics.totalC2CLabour)}`}
+                accent="#0f172a"
               />
               <MetricBox
                 label="Actual Quotation Profit"
                 value={inr(analytics.totalActualProfit)}
                 badge={`${analytics.avgActualMarginPct}%`}
                 sub={`On Cost: ${analytics.avgActualMarginPct}% · On Sales: ${analytics.avgActualProfitOnSalesPct}% · Base: ${inr(analytics.totalActualCostBase)}`}
-                accent="#7c3aed"
-                bg="#f5f3ff"
+                accent={analytics.totalActualProfit >= 0 ? '#0f172a' : '#b91c1c'}
               />
               <MetricBox
                 label="Total Ex-Works Value"
                 value={inr(analytics.totalExWorks)}
                 sub={`Discounts Given: ${inr(analytics.totalDiscountAmount)}`}
                 accent="#0f172a"
-                bg="#f8fafc"
               />
               <MetricBox
                 label="Total Transportation (Trans)"
                 value={inr(analytics.totalTransport)}
                 sub="Combined freight across orders"
-                accent="#0369a1"
-                bg="#f0f9ff"
+                accent="#0f172a"
               />
               <MetricBox
                 label="Total Accommodation (Acco)"
                 value={inr(analytics.totalAccommodation)}
                 sub="Combined site boarding/lodging"
-                accent="#0369a1"
-                bg="#f0f9ff"
+                accent="#0f172a"
               />
               <MetricBox
                 label="Total Installation & Extra"
                 value={inr(analytics.totalInstallation + analytics.totalExtraCharges)}
                 sub={`Inst: ${inr(analytics.totalInstallation)} · Extra: ${inr(analytics.totalExtraCharges)}`}
-                accent="#b45309"
-                bg="#fffbeb"
+                accent="#0f172a"
               />
             </div>
           </div>
 
-          {/* Section 2: In-Depth Steel, Raw Material, Powder Coating & Factory Labour */}
-          <div className="card" style={{ padding: '16px 18px' }}>
+          {/* Section 2: Steel Requirement, Powder Coating & Factory Labour */}
+          <div className="card" style={{ padding: '16px 18px', background: '#ffffff' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>
-                🏗️ In-Depth Steel Requirement, Powder Coating &amp; Factory Labour
+              <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
+                Steel Requirement, Powder Coating &amp; Factory Labour
               </h3>
-              <span className="chip primary font-mono" style={{ fontSize: '11.5px', fontWeight: 700 }}>
-                Total Steel Required: {kg(analytics.totalSteelKg)} ({analytics.totalSteelTons.toFixed(3)} MT)
+              <span className="font-mono" style={{ fontSize: '11.5px', fontWeight: 700, color: '#0f172a', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '999px', padding: '3px 10px' }}>
+                Total Steel: {kg(analytics.totalSteelKg)} ({analytics.totalSteelTons.toFixed(3)} MT)
               </span>
             </div>
 
@@ -785,37 +750,32 @@ export function OrderProfitAnalyticsPage({
               <MetricBox
                 label="Combined Steel Weight (J44)"
                 value={`${analytics.totalSteelKg.toLocaleString('en-IN')} kg`}
-                sub={`${analytics.totalSteelTons.toFixed(3)} Metric Tons · w/ Machine: ${kg(analytics.totalWeightWithMachineKg)}`}
+                sub={`${analytics.totalSteelTons.toFixed(3)} MT · w/ Machine: ${kg(analytics.totalWeightWithMachineKg)}`}
                 accent="#0f172a"
-                bg="#f1f5f9"
               />
               <MetricBox
                 label="Sheet & Section SP Steel (J36)"
                 value={`${analytics.totalSpKg.toLocaleString('en-IN')} kg`}
                 sub={`Net: ${kg(analytics.totalSpNetKg)} + Waste (7%): ${kg(analytics.totalSpWasteKg)} · Cost: ${inr(analytics.totalSpCost)}`}
-                accent="#1e40af"
-                bg="#eff6ff"
+                accent="#0f172a"
               />
               <MetricBox
                 label="Trolley Steel Weight (J42)"
                 value={`${analytics.totalTrolleyKg.toLocaleString('en-IN')} kg`}
                 sub={`Net: ${kg(analytics.totalTrolleyNetKg)} + Waste: ${kg(analytics.totalTrolleyWasteKg)} · Cost: ${inr(analytics.totalTrolleyCost)}`}
-                accent="#1e40af"
-                bg="#eff6ff"
+                accent="#0f172a"
               />
               <MetricBox
                 label="Powder Coating Total (E39)"
                 value={inr(analytics.totalPowderCost)}
-                sub="Total finish & powder coat cost"
-                accent="#9333ea"
-                bg="#faf5ff"
+                sub="Finish & powder coat cost"
+                accent="#0f172a"
               />
               <MetricBox
                 label="Factory Labour Total (N50 / N54)"
                 value={inr(analytics.totalLabourSubtotal)}
                 sub={`Steel Lab: ${inr(analytics.totalSteelLabour)} · Fitting: ${inr(analytics.totalFittingLabour)} · Clips: ${inr(analytics.totalClipsCost)}`}
-                accent="#b45309"
-                bg="#fffbeb"
+                accent="#0f172a"
               />
             </div>
 
@@ -824,44 +784,47 @@ export function OrderProfitAnalyticsPage({
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '10px',
+                gap: '8px',
                 flexWrap: 'wrap',
-                padding: '10px 12px',
+                padding: '8px 12px',
                 background: '#f8fafc',
                 borderRadius: '8px',
                 border: '1px solid #e2e8f0',
               }}
             >
-              <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
-                Compactor Units Required:
+              <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
+                Units Required:
               </span>
               {(['DFMU', 'SFMU', 'SFFU', 'DFFU', 'DFMU-D'] as const).map((code) => (
                 <span
                   key={code}
-                  className="chip sm font-mono"
+                  className="font-mono"
                   style={{
-                    background: (analytics.modelQuantities[code] || 0) > 0 ? '#e0e7ff' : '#f1f5f9',
-                    color: (analytics.modelQuantities[code] || 0) > 0 ? '#3730a3' : '#64748b',
-                    borderColor: (analytics.modelQuantities[code] || 0) > 0 ? '#c7d2fe' : '#e2e8f0',
-                    fontWeight: 700,
+                    fontSize: '11.5px',
+                    padding: '2px 8px',
+                    borderRadius: '6px',
+                    background: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    color: (analytics.modelQuantities[code] || 0) > 0 ? '#0f172a' : '#94a3b8',
+                    fontWeight: (analytics.modelQuantities[code] || 0) > 0 ? 700 : 500,
                   }}
                 >
                   {code}: {analytics.modelQuantities[code] || 0}
                 </span>
               ))}
               <span className="tiny muted font-mono" style={{ marginLeft: 'auto' }}>
-                Total Bodies: <strong>{count(analytics.totalBodies)}</strong> · Bays: <strong>{count(analytics.totalBays)}</strong> · Sets: <strong>{count(analytics.totalSets)}</strong>
+                Bodies: <strong>{count(analytics.totalBodies)}</strong> · Bays: <strong>{count(analytics.totalBays)}</strong> · Sets: <strong>{count(analytics.totalSets)}</strong>
               </span>
             </div>
           </div>
 
           {/* Section 3: Order-by-Order Deep Breakdown Table */}
-          <div className="card" style={{ padding: '16px 18px' }}>
+          <div className="card" style={{ padding: '16px 18px', background: '#ffffff' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#0f172a' }}>
-                📋 Detailed Order-Wise Profit &amp; Steel Breakdown ({filteredOrders.length})
+              <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>
+                Detailed Order-Wise Breakdown ({filteredOrders.length})
               </h3>
-              <span className="tiny muted">Click "Systems" on any row to expand system-level steel, labour, and C2C breakdown</span>
+              <span className="tiny muted">Click Details to inspect per-system steel &amp; C2C profit</span>
             </div>
 
             {filteredOrders.length === 0 ? (
@@ -1084,27 +1047,24 @@ function MetricBox({
   sub,
   badge,
   accent,
-  bg,
 }: {
   label: string
   value: string
   sub?: string
   badge?: string
   accent: string
-  bg: string
 }) {
   return (
     <div
       style={{
-        background: bg,
+        background: '#ffffff',
         border: '1px solid #e2e8f0',
-        borderLeft: `3.5px solid ${accent}`,
         borderRadius: '8px',
-        padding: '10px 12px',
+        padding: '11px 13px',
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-        <div style={{ fontSize: '11px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.02em' }}>
+        <div style={{ fontSize: '11px', fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.02em' }}>
           {label}
         </div>
         {badge && (
@@ -1112,10 +1072,10 @@ function MetricBox({
             className="font-mono"
             style={{
               fontSize: '11px',
-              fontWeight: 800,
+              fontWeight: 700,
               color: accent,
-              background: '#ffffff',
-              border: `1px solid ${accent}33`,
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
               borderRadius: '999px',
               padding: '1px 7px',
               whiteSpace: 'nowrap',
@@ -1125,7 +1085,7 @@ function MetricBox({
           </span>
         )}
       </div>
-      <div style={{ fontSize: '17px', fontWeight: 800, color: accent, fontFamily: 'monospace', marginTop: '4px' }}>
+      <div style={{ fontSize: '17px', fontWeight: 700, color: accent, fontFamily: 'monospace', marginTop: '4px' }}>
         {value}
       </div>
       {sub && (
