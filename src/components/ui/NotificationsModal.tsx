@@ -15,6 +15,7 @@ interface Props {
   seenAt: string | null
   dismissedIds: Set<string>
   isFloorOperator?: boolean
+  userRole?: string
   focusProjectId?: string | null
   focusProjectName?: string | null
   onClearFocusProject?: () => void
@@ -44,6 +45,7 @@ export function NotificationsModal({
   seenAt,
   dismissedIds,
   isFloorOperator = false,
+  userRole,
   focusProjectId = null,
   focusProjectName = null,
   onClearFocusProject,
@@ -129,7 +131,13 @@ export function NotificationsModal({
             <div className="tiny muted" style={{ marginTop: 2 }}>
               {focusProjectId
                 ? 'Updates made by teammates on this specific quotation'
-                : 'Changes made by teammates across quotations, orders, and floor tasks'}
+                : isFloorOperator || userRole === 'viewer' || userRole === 'floor_operator'
+                  ? 'Production updates on active Manufacturing & Ready orders (tasks, notes, reminders & specs)'
+                  : userRole === 'office'
+                    ? 'Order Pipeline updates (Manufacturing, Ready, Hold, Cancelled, Dispatched, PI/PO, Bill & Payments)'
+                    : userRole === 'member'
+                      ? 'Updates on your own, shared, and assigned quotations & orders'
+                      : 'Changes made by teammates across quotations, orders, and floor tasks'}
             </div>
           </div>
           <button

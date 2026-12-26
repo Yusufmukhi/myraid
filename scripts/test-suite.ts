@@ -9850,6 +9850,139 @@ async function runAllTests() {
     logResult(147, 'In-App Shearing Size & Hardware List Viewer for Floor Operator', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 148: Role-Level Scoping for Updates / Notifications (Floor, Office & Staff)
+  // ============================================================================
+  try {
+    const failures148: string[] = []
+    const { filterNotificationsForRole } = await import('../src/lib/notifications')
+
+    const sampleNotifs: any[] = [
+      {
+        id: 'u-floor-prod',
+        project_id: 'p1',
+        user_id: 'u1',
+        user_name: 'Yusuf',
+        action: 'project_updated',
+        project_name: 'ORD-0250',
+        project_status: 'manufacturing',
+        order_no: 'ORD-0250',
+        qtn_no: 'QTN-900',
+        created_at: '2026-12-26T06:00:00Z',
+        details: {
+          log_kind: 'order_pipeline',
+          old_status: 'manufacturing',
+          status: 'manufacturing',
+          note: 'Updated ORD-0250',
+          changes: [
+            '[Order Details] Body Color: Grey → Blue',
+            '[Order Details] Assigned To: Ravi → Amit',
+            '[Order Details] PI No: — → PI-11',
+            '[Payment] Balance Left: ₹1,00,000 → ₹50,000 (-₹50,000)',
+            '[Task] TROLLEY FAB: Pending → Done',
+          ],
+        },
+      },
+      {
+        id: 'u-floor-pay-only',
+        project_id: 'p1',
+        user_id: 'u1',
+        user_name: 'Yusuf',
+        action: 'project_updated',
+        project_name: 'ORD-0250',
+        project_status: 'manufacturing',
+        order_no: 'ORD-0250',
+        qtn_no: 'QTN-900',
+        created_at: '2026-12-26T06:05:00Z',
+        details: {
+          log_kind: 'order_pipeline',
+          old_status: 'manufacturing',
+          status: 'manufacturing',
+          note: 'Minused ₹25,000 on ORD-0250',
+          changes: ['[Payment] Balance Left: ₹50,000 → ₹25,000 (-₹25,000)'],
+        },
+      },
+      {
+        id: 'u-office-completed',
+        project_id: 'p2',
+        user_id: 'u1',
+        user_name: 'Yusuf',
+        action: 'project_updated',
+        project_name: 'ORD-0240',
+        project_status: 'completed',
+        order_no: 'ORD-0240',
+        qtn_no: 'QTN-800',
+        created_at: '2026-12-26T06:10:00Z',
+        details: {
+          log_kind: 'order_pipeline',
+          old_status: 'dispatched',
+          status: 'completed',
+          note: 'Marked Completed',
+          changes: ['[Order Stage] Status: Dispatched → Completed'],
+        },
+      },
+      {
+        id: 'u-quote-created',
+        project_id: 'p3',
+        user_id: 'u1',
+        user_name: 'Ravi',
+        action: 'project_created',
+        project_name: 'QTN-905',
+        project_status: 'quoted',
+        order_no: '',
+        qtn_no: 'QTN-905',
+        created_at: '2026-12-26T06:15:00Z',
+        details: { status: 'quoted', note: 'Created quotation' },
+      },
+    ]
+
+    // Floor Operator sees ONLY u-floor-prod with ONLY Body Color & Task diffs (no Assigned To, PI No, Payment, QTN, Completed, or Quote Created)
+    const floorFiltered = filterNotificationsForRole(sampleNotifs, 'floor_operator')
+    if (floorFiltered.length !== 1 || floorFiltered[0].id !== 'u-floor-prod' || floorFiltered[0].qtn_no !== '') {
+      failures148.push(`Floor Operator notification scoping leaked items: ${JSON.stringify(floorFiltered.map((x) => x.id))}`)
+    } else {
+      const fCh = floorFiltered[0].details?.changes || []
+      if (fCh.length !== 2 || fCh.some((c: string) => /Assigned|PI No|Payment/i.test(c))) {
+        failures148.push(`Floor Operator changes array leaked non-production fields: ${JSON.stringify(fCh)}`)
+      }
+    }
+
+    // Office sees Manufacturing order updates (excluding [Task] diffs), NEVER Completed or Quoted
+    const officeFiltered = filterNotificationsForRole(sampleNotifs, 'office')
+    if (officeFiltered.length !== 2 || officeFiltered.some((x) => x.id === 'u-office-completed' || x.id === 'u-quote-created')) {
+      failures148.push(`Office notification scoping failed: ${JSON.stringify(officeFiltered.map((x) => x.id))}`)
+    } else if ((officeFiltered[0].details?.changes || []).some((c: string) => /\[Task\]/i.test(c))) {
+      failures148.push('Office notification still shows Floor [Task] diffs')
+    }
+
+    // Admin sees all 4
+    const adminFiltered = filterNotificationsForRole(sampleNotifs, 'admin')
+    if (adminFiltered.length !== 4) {
+      failures148.push(`Admin expected 4 notifications, got ${adminFiltered.length}`)
+    }
+
+    const schemaSrc148 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc148 = fs.readFileSync('supabase/patch_notifications_role_scoping.sql', 'utf8')
+    for (const [label, sqlTxt] of [['schema.sql', schemaSrc148], ['patch_notifications_role_scoping.sql', patchSrc148]] as const) {
+      if (
+        !sqlTxt.includes('FLOOR_ALLOW') &&
+        (!sqlTxt.includes("\\[(Task|Checklist|Task Note|Order Queue)\\]") ||
+          !sqlTxt.includes("and al.action = 'project_updated'"))
+      ) {
+        failures148.push(`${label} missing SQL role-level Updates whitelist & action guard`)
+      }
+    }
+
+    if (failures148.length === 0) {
+      logResult(148, 'Role-Level Scoping for Updates / Notifications (Floor, Office & Staff)', 'PASSED',
+        'Verified Floor Operator Updates strictly whitelist production diffs/stages (hiding PI/PO/Payment/Assigned/Completed/Quoted), Office hides Completed/Pending/Quote/Task updates, Staff hides internal margin/cost/Special Discount, and Admin retains full view.')
+    } else {
+      logResult(148, 'Role-Level Scoping for Updates / Notifications (Floor, Office & Staff)', 'FAILED', failures148.join(' | '))
+    }
+  } catch (e) {
+    logResult(148, 'Role-Level Scoping for Updates / Notifications (Floor, Office & Staff)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

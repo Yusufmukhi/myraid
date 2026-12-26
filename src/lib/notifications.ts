@@ -209,3 +209,150 @@ export function getNotificationChanges(item: OrgNotificationItem): string[] {
 
   return out
 }
+
+const FLOOR_ALLOW_CHANGE_RE =
+  /(\[(Task|Checklist|Task Note|Order Queue)\]|\[Order Stage\]\s*Status:\s*[^→]*→\s*(Manufacturing|Ready)|\[Order Details\]\s*(Order No|Color|Body Color|Trolley Color|Drive Color|Special Notes|Reminder|Height|Body):|^(Status:\s*[^→]*→\s*(Manufacturing|Ready)|Order No:|Color:|Body Color:|Trolley Color:|Drive Color:|Special Notes:|Reminder:|Height:|Body:))/i
+
+const FLOOR_DENY_RE =
+  /(\b(amount|paid|balance|payment|gst|profit|margin|discount|price|client|buyer|qtn|pi\s*no|po\s*no|bill|without_bill|without\s*bill|fitter|transporter|transportation|assigned|shared|staff|hold|cancel|dispatch|complete|completed|completion|order\s*date|invoice|grand\s*total|project\s*total|quotation\s*total|rate|cost|c2c|minus|adjusted)\b|₹)/i
+
+const FLOOR_ALLOW_NOTE_RE =
+  /(manufacturing|ready|task|checklist|color|colour|height|body|note|reminder|queue|reordered)/i
+
+const OFFICE_DENY_CHANGE_RE =
+  /(\b(profit|margin|special_discount|no_gst|without_bill|cost|c2c|actual\s*total|quotation\s*total|completion_note|completion\s*note|completed|reference|referral|pending\s*order|quoted)\b|^\[(Task|Checklist|Task Note)\])/i
+
+const STAFF_DENY_CHANGE_RE =
+  /\b(profit|margin|cost|c2c|special_discount|no_gst|without_bill)\b/i
+
+/**
+ * Enforces strict role-level scoping & field sanitization on Updates / Notifications:
+ * - Admin/Owner: full view
+ * - Floor Operator / Viewer: ONLY active Manufacturing/Ready production updates (tasks, notes, colors, specs, reminder, queue, Mfg/Ready stage)
+ * - Office: ONLY Order Pipeline updates (Mfg/Ready/Hold/Cancelled/Dispatched; excludes Completed, Pending Orders, Quotation pricing, Tasks)
+ * - Staff (member): excludes internal profit/margin/cost/C2C & Special Discount entries
+ */
+export function filterNotificationsForRole(
+  items: OrgNotificationItem[],
+  role?: string | null,
+): OrgNotificationItem[] {
+  const r = String(role || '').trim().toLowerCase()
+  if (r === 'owner' || r === 'admin') return items || []
+
+  if (r === 'viewer' || r === 'floor_operator') {
+    const out: OrgNotificationItem[] = []
+    for (const it of items || []) {
+      if (!it) continue
+      const det = it.details || {}
+      const projSt = String(it.project_status || '').trim().toLowerCase()
+      const newSt = String(det.status || '').trim().toLowerCase()
+      const oldSt = String(det.old_status || '').trim().toLowerCase()
+
+      if (it.action !== 'project_updated') continue
+      if (projSt && projSt !== 'manufacturing' && projSt !== 'ready') continue
+      if (newSt && newSt !== 'manufacturing' && newSt !== 'ready') continue
+      if (oldSt && oldSt !== 'pending_order' && oldSt !== 'manufacturing' && oldSt !== 'ready') continue
+      if (det.special_discount || det.no_gst || det.without_bill) continue
+
+      const rawChanges = Array.isArray(det.changes) ? det.changes : []
+      const safeChanges = rawChanges.filter((c) => {
+        const s = String(c ?? '').trim()
+        return Boolean(s) && FLOOR_ALLOW_CHANGE_RE.test(s) && !FLOOR_DENY_RE.test(s)
+      })
+
+      const rawNote = String(det.note || '').trim()
+      const safeNote =
+        rawNote && !FLOOR_DENY_RE.test(rawNote) && (safeChanges.length > 0 || FLOOR_ALLOW_NOTE_RE.test(rawNote))
+          ? rawNote
+          : undefined
+
+      const isAllowedStageTransition =
+        Boolean(oldSt) &&
+        (newSt === 'manufacturing' || newSt === 'ready') &&
+        oldSt !== newSt
+
+      if (safeChanges.length === 0 && !safeNote && !isAllowedStageTransition) {
+        continue
+      }
+
+      out.push({
+        ...it,
+        qtn_no: '',
+        details: {
+          order_no: det.order_no,
+          status: det.status,
+          old_status: oldSt && oldSt !== newSt ? det.old_status : undefined,
+          log_kind: det.log_kind,
+          actor_role: det.actor_role,
+          ...(safeNote ? { note: safeNote } : {}),
+          changes: safeChanges,
+        },
+      })
+    }
+    return out
+  }
+
+  if (r === 'office') {
+    const allowedOfficeStatuses = new Set(['manufacturing', 'ready', 'on_hold', 'cancelled', 'dispatched'])
+    const out: OrgNotificationItem[] = []
+    for (const it of items || []) {
+      if (!it) continue
+      const det = it.details || {}
+      const projSt = String(it.project_status || '').trim().toLowerCase()
+      const newSt = String(det.status || '').trim().toLowerCase()
+      const oldSt = String(det.old_status || '').trim().toLowerCase()
+
+      if (it.action !== 'project_updated') continue
+      if (projSt === 'completed' || newSt === 'completed') continue
+      if (projSt && !allowedOfficeStatuses.has(projSt)) continue
+      if (newSt && !allowedOfficeStatuses.has(newSt)) continue
+      if (oldSt === 'completed') continue
+      if (det.special_discount || det.no_gst || det.without_bill) continue
+      if (det.log_kind && det.log_kind !== 'order_pipeline') continue
+
+      const rawChanges = Array.isArray(det.changes) ? det.changes : []
+      const safeChanges = rawChanges.filter((c) => {
+        const s = String(c ?? '').trim()
+        return Boolean(s) && !OFFICE_DENY_CHANGE_RE.test(s)
+      })
+      const rawNote = String(det.note || '').trim()
+      const safeNote = rawNote && !OFFICE_DENY_CHANGE_RE.test(rawNote) ? rawNote : undefined
+      const isAllowedTransition = Boolean(oldSt && newSt && oldSt !== newSt && allowedOfficeStatuses.has(newSt))
+
+      if (safeChanges.length === 0 && !safeNote && !isAllowedTransition) {
+        continue
+      }
+
+      const cleanDet: Record<string, any> = { ...det, changes: safeChanges }
+      delete cleanDet.total
+      if (safeNote) cleanDet.note = safeNote
+      else delete cleanDet.note
+
+      out.push({
+        ...it,
+        details: cleanDet,
+      })
+    }
+    return out
+  }
+
+  // Staff (member)
+  return (items || [])
+    .filter((it) => {
+      if (!it) return false
+      const det = it.details || {}
+      return !(det.special_discount || det.no_gst || det.without_bill)
+    })
+    .map((it) => {
+      const det = it.details || {}
+      const rawChanges = Array.isArray(det.changes) ? det.changes : []
+      const safeChanges = rawChanges.filter((c) => !STAFF_DENY_CHANGE_RE.test(String(c ?? '')))
+      return {
+        ...it,
+        details: {
+          ...det,
+          changes: safeChanges,
+        },
+      }
+    })
+}

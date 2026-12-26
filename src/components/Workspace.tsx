@@ -58,6 +58,7 @@ import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useSavePulse, useUI } from './ui'
 import { NotificationsModal } from './ui/NotificationsModal'
 import {
+  filterNotificationsForRole,
   filterVisibleNotifications,
   getLocalNotifState,
   isNotificationUnread,
@@ -252,20 +253,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setNotifDismissedIds(merged.dismissedIds)
       setNotifDeletedIds(merged.deletedIds)
       const rawItems = Array.isArray(res?.items) ? res.items : []
-      const roleFilteredItems = isOffice
+      const officeCheckedItems = isOffice
         ? rawItems.filter(
             (it) =>
               String(it.project_status || '').toLowerCase() !== 'completed' &&
               String(it.details?.status || '').toLowerCase() !== 'completed',
           )
         : rawItems
+      const roleFilteredItems = filterNotificationsForRole(officeCheckedItems, org.role)
       setNotifications(filterVisibleNotifications(roleFilteredItems, merged.clearedBefore, merged.deletedIds))
     } catch {
       /* ignore transient notification fetch failure */
     } finally {
       if (showSpinner) setNotifLoading(false)
     }
-  }, [session?.token, session?.user_id, session?.username, org?.id, isOffice])
+  }, [session?.token, session?.user_id, session?.username, org?.id, org?.role, isOffice])
 
   const handleMarkAllNotificationsRead = async () => {
     const nowIso = new Date().toISOString()
@@ -3544,6 +3546,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         seenAt={notifSeenAt}
         dismissedIds={notifDismissedIds}
         isFloorOperator={isFloorOperator}
+        userRole={org.role}
         focusProjectId={notifFocusProjectId}
         focusProjectName={currentProject?.id === notifFocusProjectId ? currentProject?.name : undefined}
         onClearFocusProject={() => setNotifFocusProjectId(null)}
