@@ -1,0 +1,1289 @@
+/**
+ * Parametric AutoCAD DXF (AC1009 / R12) Compactor Layout Solver & Generator
+ * Admin/Owner CAD Studio engine for Myriad Storage System LLP.
+ */
+
+export type DoorWall = 'left' | 'right' | 'top' | 'bottom'
+export type DoorSwing = 'inward' | 'double_inward' | 'outward'
+export type UnitType = 'SFFU' | 'DFMU' | 'SFMU' | 'DFMU-D'
+export type EndUnitPref = 'auto' | 'sfmu' | 'dfmu_door' | 'dual_sffu'
+export type OrientationPref = 'auto' | 'horizontal' | 'vertical'
+export type SidePref = 'auto' | 'start' | 'end'
+
+export interface DoorSpec {
+  wall: DoorWall
+  offset: number
+  width: number
+  swing: DoorSwing
+  gap: number
+}
+
+export interface CompactorUnitSpec {
+  label: string
+  type: UnitType
+  depth: number
+  faces: number
+}
+
+export interface PositionedUnitBox {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  unit: CompactorUnitSpec
+  label: string
+  type: UnitType
+  depth: number
+}
+
+export interface AisleBox {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  width: number
+}
+
+export interface CompactorCadParams {
+  roomX: number
+  roomY: number
+  roomH: number
+  doors: DoorSpec[]
+  allowedBays: number[]
+  autoBays: boolean
+  manualBayWidths: number[]
+  autoUnits: boolean
+  orientationPref: OrientationPref
+  aisleSidePref: SidePref
+  handleSidePref: SidePref
+  handleGapMm: number
+  backGapMm: number
+  sffuDepth: number
+  dfmuDepth: number
+  endUnitPref: EndUnitPref
+  manualDfmuQty: number
+  compartmentsPref: 'auto' | number
+  walkingMm: number
+  trackCount: number
+  trackSideOffset: number
+  clientName: string
+  dwgNo: string
+}
+
+export interface CompactorCadResult {
+  optionTitle: string
+  orientation: 'horizontal' | 'vertical'
+  endTypeMode: Exclude<EndUnitPref, 'auto'>
+  aisleSide: 'start' | 'end'
+  handleSide: 'start' | 'end'
+  handleClearMm: number
+  clientName: string
+  projectName: string
+  date: string
+  drawingNo: string
+  roomWidthX: number
+  roomLengthY: number
+  roomHeightH: number
+  bayWidths: number[]
+  systemSpan: number
+  bayStartOffset: number
+  compartments: number
+  heightMm: number
+  bodyHeightMm: number
+  baseHeightMm: number
+  trackHeightMm: number
+  compartmentPitchMm: number
+  aisleWidthMm: number
+  walkingMinMm: number
+  dfmuCount: number
+  units: CompactorUnitSpec[]
+  positionedUnits: PositionedUnitBox[]
+  aisleBox: AisleBox
+  totalFaces: number
+  bodies: number
+  totalShelves: number
+  approxFiles: number
+  doors: DoorSpec[]
+  clashes: string[]
+  trackCount: number
+  trackSideOffset: number
+  trackOffsets: number[]
+}
+
+export interface DxfEntity {
+  type: 'LINE' | 'CIRCLE' | 'ARC' | 'SOLID' | 'TEXT' | 'POLYLINE'
+  layer: string
+  color: number
+  pts: Array<[number, number]>
+  closed?: boolean
+  x1?: number
+  y1?: number
+  x2?: number
+  y2?: number
+  x3?: number
+  y3?: number
+  h?: number
+  a1?: number
+  a2?: number
+  str?: string
+  hAlign?: number
+}
+
+export interface ParsedDxf {
+  entities: DxfEntity[]
+  layers: string[]
+}
+
+export const ACI_DARK: Record<number, string> = {
+  1: '#ff4d4d',
+  2: '#facc15',
+  3: '#22c55e',
+  4: '#22d3ee',
+  5: '#60a5fa',
+  6: '#e879f9',
+  7: '#f8fafc',
+  8: '#94a3b8',
+}
+
+export const ACI_LIGHT: Record<number, string> = {
+  1: '#dc2626',
+  2: '#ca8a04',
+  3: '#15803d',
+  4: '#0891b2',
+  5: '#1d4ed8',
+  6: '#a21caf',
+  7: '#0f172a',
+  8: '#64748b',
+}
+
+export function filesPerShelfForBay(bayW: number): number {
+  return Math.max(1, Math.floor((bayW - 25) / 85))
+}
+
+export function computeTrackPositions(systemSpan: number, trackCount = 2, sideOffset = 400): number[] {
+  const safeSide = Math.min(Math.max(100, sideOffset), Math.max(100, systemSpan * 0.4))
+  const first = safeSide
+  const last = Math.max(first + 100, systemSpan - safeSide)
+  const count = Math.max(2, trackCount)
+  const out: number[] = []
+  for (let i = 0; i < count; i++) {
+    out.push(Math.round(first + ((last - first) * i) / (count - 1)))
+  }
+  return out
+}
+
+export function getDoorSwingDepth(door: DoorSpec): number {
+  const w = Math.max(500, door.width)
+  if (door.swing === 'inward') return w
+  if (door.swing === 'double_inward') return Math.ceil(w * 0.5)
+  return 0
+}
+
+export function getDoorClearDepth(door: DoorSpec): number {
+  return getDoorSwingDepth(door) + Math.max(0, Number(door.gap) || 0)
+}
+
+export function getDoorSwingZone(door: DoorSpec, roomX: number, roomY: number) {
+  const w = Math.max(500, door.width)
+  const off = Math.max(0, door.offset)
+  const gap = Math.max(0, Number(door.gap) || 0)
+  const dDepth = getDoorSwingDepth(door) + gap
+  if (door.wall === 'left') return { x1: 0, y1: Math.max(0, off - gap), x2: dDepth, y2: Math.min(roomY, off + w + gap) }
+  if (door.wall === 'right') return { x1: roomX - dDepth, y1: Math.max(0, off - gap), x2: roomX, y2: Math.min(roomY, off + w + gap) }
+  if (door.wall === 'top') return { x1: Math.max(0, off - gap), y1: roomY - dDepth, x2: Math.min(roomX, off + w + gap), y2: roomY }
+  return { x1: Math.max(0, off - gap), y1: 0, x2: Math.min(roomX, off + w + gap), y2: dDepth }
+}
+
+function rectsOverlap(a: { x1: number; y1: number; x2: number; y2: number }, b: { x1: number; y1: number; x2: number; y2: number }): boolean {
+  const eps = 2
+  return a.x1 + eps < b.x2 && a.x2 - eps > b.x1 && a.y1 + eps < b.y2 && a.y2 - eps > b.y1
+}
+
+function checkAllDoorCollisions(
+  roomX: number,
+  roomY: number,
+  unitRects: Array<{ x1: number; y1: number; x2: number; y2: number; label: string }>,
+  doors: DoorSpec[],
+): string[] {
+  const clashes: string[] = []
+  for (let i = 0; i < doors.length; i++) {
+    const d = doors[i]
+    if (getDoorClearDepth(d) <= 0) continue
+    const z = getDoorSwingZone(d, roomX, roomY)
+    for (const r of unitRects) {
+      if (rectsOverlap(z, r)) {
+        clashes.push(`Door ${i + 1} (${d.wall}, ${d.width} mm + ${Number(d.gap) || 0} mm gap) interferes with ${r.label}!`)
+        break
+      }
+    }
+  }
+  return clashes
+}
+
+export function enumerateBayCombinations(maxBodySpan: number, allowedBays: number[]) {
+  const results: Array<{ bayWidths: number[]; span: number; filesPerShelfRow: number; distinctCount: number; isPure915: boolean }> = []
+  const sizes = [...allowedBays].sort((a, b) => b - a)
+  if (sizes.length === 0) sizes.push(915)
+  const has1170 = sizes.includes(1170) ? Math.min(10, Math.floor(maxBodySpan / 1170)) : 0
+  const has915 = sizes.includes(915) ? Math.min(12, Math.floor(maxBodySpan / 915)) : 0
+  const has750 = sizes.includes(750) ? Math.min(12, Math.floor(maxBodySpan / 750)) : 0
+  for (let c1 = 0; c1 <= has1170; c1++) {
+    for (let c2 = 0; c2 <= has915; c2++) {
+      for (let c3 = 0; c3 <= has750; c3++) {
+        const totalBays = c1 + c2 + c3
+        if (totalBays < 1 || totalBays > 12) continue
+        const span = c1 * 1170 + c2 * 915 + c3 * 750
+        if (span > maxBodySpan) continue
+        const arr = [...Array(c1).fill(1170), ...Array(c2).fill(915), ...Array(c3).fill(750)]
+        const distinctCount = (c1 > 0 ? 1 : 0) + (c2 > 0 ? 1 : 0) + (c3 > 0 ? 1 : 0)
+        results.push({
+          bayWidths: arr,
+          span,
+          filesPerShelfRow: c1 * filesPerShelfForBay(1170) + c2 * filesPerShelfForBay(915) + c3 * filesPerShelfForBay(750),
+          distinctCount,
+          isPure915: c2 === totalBays,
+        })
+      }
+    }
+  }
+  results.sort(
+    (a, b) =>
+      b.filesPerShelfRow - a.filesPerShelfRow ||
+      b.span - a.span ||
+      a.distinctCount - b.distinctCount ||
+      (b.isPure915 ? 1 : 0) - (a.isPure915 ? 1 : 0),
+  )
+  return results
+}
+
+function computePlacementAlongBayAxis(
+  roomX: number,
+  roomY: number,
+  orientation: 'horizontal' | 'vertical',
+  unitMinDepthCoord: number,
+  unitMaxDepthCoord: number,
+  handleSide: 'start' | 'end',
+  handleGapMm: number,
+  backGapMm: number,
+  doors: DoorSpec[],
+) {
+  const zones = doors.map((d) => ({ door: d, zone: getDoorSwingZone(d, roomX, roomY), depth: getDoorClearDepth(d) }))
+  const wallSpan = orientation === 'vertical' ? roomY : roomX
+  let doorStartReserve = 0
+  let doorEndReserve = 0
+
+  if (orientation === 'horizontal') {
+    doorStartReserve = zones
+      .filter((z) => z.door.wall === 'left' && z.depth > 0 && z.zone.y2 > unitMinDepthCoord + 5 && z.zone.y1 < unitMaxDepthCoord - 5)
+      .reduce((mx, z) => Math.max(mx, z.depth), 0)
+    doorEndReserve = zones
+      .filter((z) => z.door.wall === 'right' && z.depth > 0 && z.zone.y2 > unitMinDepthCoord + 5 && z.zone.y1 < unitMaxDepthCoord - 5)
+      .reduce((mx, z) => Math.max(mx, z.depth), 0)
+  } else {
+    doorStartReserve = zones
+      .filter((z) => z.door.wall === 'bottom' && z.depth > 0 && z.zone.x2 > unitMinDepthCoord + 5 && z.zone.x1 < unitMaxDepthCoord - 5)
+      .reduce((mx, z) => Math.max(mx, z.depth), 0)
+    doorEndReserve = zones
+      .filter((z) => z.door.wall === 'top' && z.depth > 0 && z.zone.x2 > unitMinDepthCoord + 5 && z.zone.x1 < unitMaxDepthCoord - 5)
+      .reduce((mx, z) => Math.max(mx, z.depth), 0)
+  }
+
+  const baseStartGap = handleSide === 'start' ? Math.max(200, handleGapMm) : Math.max(100, backGapMm)
+  const baseEndGap = handleSide === 'end' ? Math.max(200, handleGapMm) : Math.max(100, backGapMm)
+  const bayStartOffset = Math.max(baseStartGap, doorStartReserve > 0 ? doorStartReserve + 100 : 100)
+  const bayEndClear = Math.max(baseEndGap, doorEndReserve > 0 ? doorEndReserve + 100 : 100)
+  const bayEndLimit = wallSpan - bayEndClear
+  return { bayStartOffset, bayEndLimit }
+}
+
+function packDepthSegments(
+  depthLen: number,
+  units: CompactorUnitSpec[],
+  endMode: Exclude<EndUnitPref, 'auto'>,
+  actualAisle: number,
+  flipAisle: boolean,
+) {
+  const segs: Array<{ unit: CompactorUnitSpec; d1: number; d2: number }> = []
+  let aisleInterval: [number, number] = [0, actualAisle]
+  let pos = depthLen
+  const sffu1 = units[0]
+  segs.push({ unit: sffu1, d1: pos - sffu1.depth, d2: pos })
+  pos -= sffu1.depth
+  for (let i = 1; i < units.length - 1; i++) {
+    const u = units[i]
+    segs.push({ unit: u, d1: pos - u.depth, d2: pos })
+    pos -= u.depth
+  }
+  const endU = units[units.length - 1]
+  if (endMode === 'dfmu_door') {
+    segs.push({ unit: endU, d1: pos - endU.depth, d2: pos })
+    pos -= endU.depth
+    aisleInterval = [0, Math.max(0, pos)]
+  } else {
+    segs.push({ unit: endU, d1: 0, d2: endU.depth })
+    aisleInterval = [endU.depth, Math.max(endU.depth, pos)]
+  }
+
+  if (flipAisle) {
+    for (const s of segs) {
+      const nd1 = depthLen - s.d2
+      const nd2 = depthLen - s.d1
+      s.d1 = nd1
+      s.d2 = nd2
+    }
+    aisleInterval = [depthLen - aisleInterval[1], depthLen - aisleInterval[0]]
+  }
+  const unitMinD = Math.min(...segs.map((s) => s.d1))
+  const unitMaxD = Math.max(...segs.map((s) => s.d2))
+  return { segs, aisleInterval, unitMinD, unitMaxD }
+}
+
+function solveCandidate(
+  params: CompactorCadParams,
+  orientation: 'horizontal' | 'vertical',
+  endTypeMode: Exclude<EndUnitPref, 'auto'>,
+  aisleSide: 'start' | 'end',
+  handleSide: 'start' | 'end',
+  labelPrefix: string,
+  walkingOverride: number | null = null,
+): CompactorCadResult {
+  const {
+    roomX,
+    roomY,
+    roomH,
+    doors,
+    allowedBays,
+    autoBays,
+    manualBayWidths,
+    autoUnits,
+    sffuDepth,
+    dfmuDepth,
+    manualDfmuQty,
+    walkingMm: baseWalkingMm,
+    handleGapMm,
+    backGapMm,
+    trackCount,
+    trackSideOffset,
+    clientName,
+    dwgNo,
+  } = params
+  const walkingMm = walkingOverride !== null ? walkingOverride : baseWalkingMm
+  const depthRunMm = orientation === 'vertical' ? roomX : roomY
+  const bayWallLen = orientation === 'vertical' ? roomY : roomX
+
+  const dfmuDoorDepth = dfmuDepth + 30
+  const sfmuDepth = 475
+  let dfmuCount = manualDfmuQty
+  if (autoUnits) {
+    const avail = Math.max(900, depthRunMm - walkingMm)
+    if (endTypeMode === 'sfmu') dfmuCount = Math.max(0, Math.floor((avail - sffuDepth - sfmuDepth) / dfmuDepth))
+    else if (endTypeMode === 'dfmu_door') dfmuCount = Math.max(0, Math.floor((avail - sffuDepth - dfmuDoorDepth) / dfmuDepth))
+    else dfmuCount = Math.max(0, Math.floor((avail - sffuDepth - sffuDepth) / dfmuDepth))
+  }
+
+  const units: CompactorUnitSpec[] = [{ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }]
+  for (let i = 1; i <= dfmuCount; i++) units.push({ label: `DFMU 0${i}`, type: 'DFMU', depth: dfmuDepth, faces: 2 })
+  if (endTypeMode === 'sfmu') units.push({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 })
+  else if (endTypeMode === 'dfmu_door') units.push({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 })
+  else units.push({ label: 'SFFU 02 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 })
+
+  const unitsDepthSum = units.reduce((a, u) => a + u.depth, 0)
+  const actualAisle = autoUnits ? Math.max(walkingMm, depthRunMm - unitsDepthSum) : Math.max(0, depthRunMm - unitsDepthSum)
+  const packed = packDepthSegments(depthRunMm, units, endTypeMode, actualAisle, aisleSide === 'end')
+
+  const mainBlockUnits = endTypeMode === 'dfmu_door' ? packed.segs : packed.segs.slice(0, -1)
+  const mainMinD = mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD
+  const mainMaxD = mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD
+
+  const env = computePlacementAlongBayAxis(roomX, roomY, orientation, mainMinD, mainMaxD, handleSide, handleGapMm, backGapMm, doors)
+  const safeBaySpan = Math.max(750, env.bayEndLimit - env.bayStartOffset)
+  const bayWidths = autoBays
+    ? (enumerateBayCombinations(safeBaySpan, allowedBays)[0]?.bayWidths || [allowedBays[0] || 915])
+    : (manualBayWidths.length > 0 ? manualBayWidths : [915])
+  const systemSpan = bayWidths.reduce((a, b) => a + b, 0)
+  const totalFaces = units.reduce((a, u) => a + u.faces, 0)
+  const numBays = bayWidths.length
+  const bodies = totalFaces * numBays
+
+  // Height formula: Room H - 40 mm Top Space = Total System H; Total H - 60 mm Trolley+Track = Body H; Body H / N = Compartment H
+  const heightMm = Math.max(1200, roomH - 40)
+  const trackH = 25
+  const baseH = 35 // 25 + 35 = 60 mm combined Trolley & Track
+  const bodyH = Math.max(800, heightMm - (trackH + baseH))
+  const compartments =
+    params.compartmentsPref === 'auto'
+      ? Math.max(4, Math.min(9, Math.round(bodyH / 400)))
+      : Math.max(2, Math.min(12, Number(params.compartmentsPref) || 7))
+  const pitch = bodyH / compartments
+  const totalShelves = bodies * compartments
+  const filesPerRow = bayWidths.reduce((a, w) => a + filesPerShelfForBay(w), 0)
+  const approxFiles = filesPerRow * totalFaces * compartments
+
+  const bayStart = env.bayStartOffset
+  const bayEnd = bayStart + systemSpan
+  const positionedUnits: PositionedUnitBox[] = packed.segs.map((s) =>
+    orientation === 'horizontal'
+      ? { x1: bayStart, y1: s.d1, x2: bayEnd, y2: s.d2, unit: s.unit, label: s.unit.label, type: s.unit.type, depth: s.unit.depth }
+      : { x1: s.d1, y1: bayStart, x2: s.d2, y2: bayEnd, unit: s.unit, label: s.unit.label, type: s.unit.type, depth: s.unit.depth },
+  )
+  const aisleBox: AisleBox =
+    orientation === 'horizontal'
+      ? { x1: bayStart, y1: packed.aisleInterval[0], x2: bayEnd, y2: packed.aisleInterval[1], width: Math.round(packed.aisleInterval[1] - packed.aisleInterval[0]) }
+      : { x1: packed.aisleInterval[0], y1: bayStart, x2: packed.aisleInterval[1], y2: bayEnd, width: Math.round(packed.aisleInterval[1] - packed.aisleInterval[0]) }
+
+  const handleBox =
+    orientation === 'horizontal'
+      ? handleSide === 'start'
+        ? { x1: Math.max(0, bayStart - 100), y1: mainMinD, x2: bayStart, y2: mainMaxD, label: 'Handle Swing' }
+        : { x1: bayEnd, y1: mainMinD, x2: Math.min(roomX, bayEnd + 100), y2: mainMaxD, label: 'Handle Swing' }
+      : handleSide === 'start'
+        ? { x1: mainMinD, y1: Math.max(0, bayStart - 100), x2: mainMaxD, y2: bayStart, label: 'Handle Swing' }
+        : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(roomY, bayEnd + 100), label: 'Handle Swing' }
+
+  const clashes = checkAllDoorCollisions(roomX, roomY, [...positionedUnits, handleBox], doors)
+  const fitsRoomDepth = unitsDepthSum + walkingMm <= depthRunMm + 2
+  const fitsRoomBay = bayStart >= 98 && bayEnd + 100 <= bayWallLen + 2
+  if (!fitsRoomDepth) clashes.push(`Units + Walking Aisle (${unitsDepthSum + walkingMm} mm) exceeds ${depthRunMm} mm`)
+  if (!fitsRoomBay) clashes.push(`Bays + 200 mm track (${bayStart}..${bayEnd + 100} mm) exceeds ${bayWallLen} mm wall`)
+
+  const handleClearMm = handleSide === 'start' ? bayStart : Math.round(bayWallLen - bayEnd)
+  const trackOffsets = computeTrackPositions(systemSpan, trackCount, trackSideOffset)
+
+  const now = new Date()
+  const dateStr = `${String(now.getDate()).padStart(2, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${now.getFullYear()}`
+
+  return {
+    optionTitle: labelPrefix,
+    orientation,
+    endTypeMode,
+    aisleSide,
+    handleSide,
+    handleClearMm,
+    clientName,
+    projectName: 'COMPACTOR STORAGE SYSTEM',
+    date: dateStr,
+    drawingNo: dwgNo,
+    roomWidthX: roomX,
+    roomLengthY: roomY,
+    roomHeightH: roomH,
+    bayWidths,
+    systemSpan,
+    bayStartOffset: bayStart,
+    compartments,
+    heightMm,
+    bodyHeightMm: bodyH,
+    baseHeightMm: baseH,
+    trackHeightMm: trackH,
+    compartmentPitchMm: pitch,
+    aisleWidthMm: aisleBox.width,
+    walkingMinMm: walkingMm,
+    dfmuCount,
+    units,
+    positionedUnits,
+    aisleBox,
+    totalFaces,
+    bodies,
+    totalShelves,
+    approxFiles,
+    doors,
+    clashes,
+    trackCount,
+    trackSideOffset,
+    trackOffsets,
+  }
+}
+
+export function solveCompactorCadLayouts(params: CompactorCadParams): CompactorCadResult[] {
+  const orientations: Array<'horizontal' | 'vertical'> =
+    params.orientationPref === 'auto' ? ['horizontal', 'vertical'] : [params.orientationPref]
+  const aisleSides: Array<'start' | 'end'> = params.aisleSidePref === 'auto' ? ['start', 'end'] : [params.aisleSidePref]
+  const handleSides: Array<'start' | 'end'> = params.handleSidePref === 'auto' ? ['end', 'start'] : [params.handleSidePref]
+  const endModes: Array<Exclude<EndUnitPref, 'auto'>> =
+    params.endUnitPref === 'auto' ? ['sfmu', 'dfmu_door', 'dual_sffu'] : [params.endUnitPref]
+
+  const candidates: CompactorCadResult[] = []
+  for (const orient of orientations) {
+    for (const aSide of aisleSides) {
+      for (const hSide of handleSides) {
+        for (const em of endModes) {
+          const emLabel = em === 'sfmu' ? 'SFMU' : em === 'dfmu_door' ? 'DFMU-D' : 'Dual SFFU'
+          const oriLabel = orient === 'horizontal' ? 'H' : 'V'
+          const dirTag =
+            orient === 'horizontal'
+              ? `${aSide === 'start' ? 'Aisle-Bot' : 'Aisle-Top'} · Hdl-${hSide === 'start' ? 'L' : 'R'}`
+              : `${aSide === 'start' ? 'Aisle-L' : 'Aisle-R'} · Hdl-${hSide === 'start' ? 'Bot' : 'Top'}`
+          candidates.push(solveCandidate(params, orient, em, aSide, hSide, `${oriLabel} · ${emLabel} (${dirTag})`))
+
+          if (params.autoUnits) {
+            let aisleNeeded = params.walkingMm
+            for (const d of params.doors) {
+              const z = getDoorSwingZone(d, params.roomX, params.roomY)
+              const clr = getDoorClearDepth(d)
+              if (clr <= 0) continue
+              if (orient === 'horizontal') {
+                if (
+                  (d.wall === 'left' || d.wall === 'right') &&
+                  ((aSide === 'start' && d.offset < 1200) || (aSide === 'end' && d.offset + d.width > params.roomY - 1200))
+                ) {
+                  aisleNeeded = Math.max(aisleNeeded, aSide === 'start' ? z.y2 : params.roomY - z.y1)
+                }
+                if ((aSide === 'start' && d.wall === 'bottom') || (aSide === 'end' && d.wall === 'top')) {
+                  aisleNeeded = Math.max(aisleNeeded, clr)
+                }
+              } else {
+                if (
+                  (d.wall === 'top' || d.wall === 'bottom') &&
+                  ((aSide === 'start' && d.offset < 1200) || (aSide === 'end' && d.offset + d.width > params.roomX - 1200))
+                ) {
+                  aisleNeeded = Math.max(aisleNeeded, aSide === 'start' ? z.x2 : params.roomX - z.x1)
+                }
+                if ((aSide === 'start' && d.wall === 'left') || (aSide === 'end' && d.wall === 'right')) {
+                  aisleNeeded = Math.max(aisleNeeded, clr)
+                }
+              }
+            }
+            const depthRunMm = orient === 'vertical' ? params.roomX : params.roomY
+            if (aisleNeeded > params.walkingMm + 5 && aisleNeeded <= depthRunMm - 950) {
+              candidates.push(solveCandidate(params, orient, em, aSide, hSide, `${oriLabel} · ${emLabel} (${dirTag}, Gap-Aisle)`, aisleNeeded))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if ((a.clashes.length === 0) !== (b.clashes.length === 0)) return a.clashes.length === 0 ? -1 : 1
+    return b.approxFiles - a.approxFiles || b.bodies - a.bodies || (a.aisleSide === 'start' ? -1 : 1)
+  })
+  return candidates
+}
+
+class DxfBuilder {
+  private lines: string[] = []
+  private minX = Infinity
+  private minY = Infinity
+  private maxX = -Infinity
+  private maxY = -Infinity
+
+  private track(x: number, y: number) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    if (x < this.minX) this.minX = x
+    if (y < this.minY) this.minY = y
+    if (x > this.maxX) this.maxX = x
+    if (y > this.maxY) this.maxY = y
+  }
+
+  private push(c: number | string, v: number | string) {
+    this.lines.push(String(c), typeof v === 'number' ? Number(v.toFixed(4)).toString() : String(v))
+  }
+
+  line(x1: number, y1: number, x2: number, y2: number, layer: string, color?: number) {
+    this.track(x1, y1)
+    this.track(x2, y2)
+    this.push(0, 'LINE')
+    this.push(8, layer)
+    if (color !== undefined) this.push(62, color)
+    this.push(10, x1)
+    this.push(20, y1)
+    this.push(30, 0)
+    this.push(11, x2)
+    this.push(21, y2)
+    this.push(31, 0)
+  }
+
+  rect(x: number, y: number, w: number, h: number, layer: string, color?: number) {
+    this.polyline(
+      [
+        [x, y],
+        [x + w, y],
+        [x + w, y + h],
+        [x, y + h],
+      ],
+      layer,
+      true,
+      color,
+    )
+  }
+
+  polyline(pts: Array<[number, number]>, layer: string, closed = false, color?: number) {
+    if (pts.length < 2) return
+    this.push(0, 'POLYLINE')
+    this.push(8, layer)
+    if (color !== undefined) this.push(62, color)
+    this.push(66, 1)
+    this.push(10, 0)
+    this.push(20, 0)
+    this.push(30, 0)
+    this.push(70, closed ? 1 : 0)
+    for (const [px, py] of pts) {
+      this.track(px, py)
+      this.push(0, 'VERTEX')
+      this.push(8, layer)
+      this.push(10, px)
+      this.push(20, py)
+      this.push(30, 0)
+    }
+    this.push(0, 'SEQEND')
+    this.push(8, layer)
+  }
+
+  circle(cx: number, cy: number, r: number, layer: string, color?: number) {
+    this.track(cx - r, cy - r)
+    this.track(cx + r, cy + r)
+    this.push(0, 'CIRCLE')
+    this.push(8, layer)
+    if (color !== undefined) this.push(62, color)
+    this.push(10, cx)
+    this.push(20, cy)
+    this.push(30, 0)
+    this.push(40, r)
+  }
+
+  arc(cx: number, cy: number, r: number, startDeg: number, endDeg: number, layer: string, color?: number) {
+    this.track(cx - r, cy - r)
+    this.track(cx + r, cy + r)
+    this.push(0, 'ARC')
+    this.push(8, layer)
+    if (color !== undefined) this.push(62, color)
+    this.push(10, cx)
+    this.push(20, cy)
+    this.push(30, 0)
+    this.push(40, r)
+    this.push(50, startDeg)
+    this.push(51, endDeg)
+  }
+
+  solidTriangle(x1: number, y1: number, x2: number, y2: number, x3: number, y3: number, layer: string, color?: number) {
+    this.track(x1, y1)
+    this.track(x2, y2)
+    this.track(x3, y3)
+    this.push(0, 'SOLID')
+    this.push(8, layer)
+    if (color !== undefined) this.push(62, color)
+    this.push(10, x1)
+    this.push(20, y1)
+    this.push(30, 0)
+    this.push(11, x2)
+    this.push(21, y2)
+    this.push(31, 0)
+    this.push(12, x3)
+    this.push(22, y3)
+    this.push(32, 0)
+    this.push(13, x3)
+    this.push(23, y3)
+    this.push(33, 0)
+  }
+
+  text(
+    x: number,
+    y: number,
+    str: string,
+    height: number,
+    layer: string,
+    opts: { color?: number; rotation?: number; hAlign?: number; vAlign?: number } = {},
+  ) {
+    const cleanStr = String(str ?? '').replace(/\r?\n/g, ' ')
+    if (!cleanStr) return
+    this.track(x, y)
+    this.push(0, 'TEXT')
+    this.push(8, layer)
+    if (opts.color !== undefined) this.push(62, opts.color)
+    this.push(10, x)
+    this.push(20, y)
+    this.push(30, 0)
+    this.push(40, height)
+    this.push(1, cleanStr)
+    if (opts.rotation) this.push(50, opts.rotation)
+    const hA = opts.hAlign ?? 0
+    const vA = opts.vAlign ?? 0
+    if (hA !== 0 || vA !== 0) {
+      this.push(72, hA)
+      this.push(73, vA)
+      this.push(11, x)
+      this.push(21, y)
+      this.push(31, 0)
+    }
+  }
+
+  dimH(x1: number, x2: number, yOrigin: number, yDim: number, label: string, layer = 'DIMENSIONS', textHeight = 105, color = 1) {
+    if (x2 < x1) {
+      const t = x1
+      x1 = x2
+      x2 = t
+    }
+    const extDir = yDim >= yOrigin ? 1 : -1
+    this.line(x1, yOrigin, x1, yDim + extDir * 65, layer, color)
+    this.line(x2, yOrigin, x2, yDim + extDir * 65, layer, color)
+    this.line(x1, yDim, x2, yDim, layer, color)
+    const aLen = Math.min(80, Math.abs(x2 - x1) * 0.22)
+    const aHalf = aLen * 0.3
+    this.solidTriangle(x1, yDim, x1 + aLen, yDim + aHalf, x1 + aLen, yDim - aHalf, layer, color)
+    this.solidTriangle(x2, yDim, x2 - aLen, yDim + aHalf, x2 - aLen, yDim - aHalf, layer, color)
+    this.text((x1 + x2) / 2, yDim + (extDir >= 0 ? 70 : -70), label, textHeight, layer, { color, hAlign: 1, vAlign: 2 })
+  }
+
+  dimV(xOrigin: number, xDim: number, y1: number, y2: number, label: string, layer = 'DIMENSIONS', textHeight = 105, color = 1) {
+    if (y2 < y1) {
+      const t = y1
+      y1 = y2
+      y2 = t
+    }
+    const extDir = xDim >= xOrigin ? 1 : -1
+    this.line(xOrigin, y1, xDim + extDir * 65, y1, layer, color)
+    this.line(xOrigin, y2, xDim + extDir * 65, y2, layer, color)
+    this.line(xDim, y1, xDim, y2, layer, color)
+    const aLen = Math.min(80, Math.abs(y2 - y1) * 0.22)
+    const aHalf = aLen * 0.3
+    this.solidTriangle(xDim, y1, xDim - aHalf, y1 + aLen, xDim + aHalf, y1 + aLen, layer, color)
+    this.solidTriangle(xDim, y2, xDim - aHalf, y2 - aLen, xDim + aHalf, y2 - aLen, layer, color)
+    this.text(xDim + (extDir < 0 ? -70 : 70), (y1 + y2) / 2, label, textHeight, layer, { color, rotation: 90, hAlign: 1, vAlign: 2 })
+  }
+
+  build(layers: Array<{ name: string; color: number }>): string {
+    const h: string[] = []
+    const p = (c: number | string, v: number | string) => h.push(String(c), typeof v === 'number' ? Number(v.toFixed(4)).toString() : String(v))
+    p(0, 'SECTION')
+    p(2, 'HEADER')
+    p(9, '$ACADVER')
+    p(1, 'AC1009')
+    p(9, '$EXTMIN')
+    p(10, this.minX)
+    p(20, this.minY)
+    p(30, 0)
+    p(9, '$EXTMAX')
+    p(10, this.maxX)
+    p(20, this.maxY)
+    p(30, 0)
+    p(9, '$LUNITS')
+    p(70, 2)
+    p(0, 'ENDSEC')
+    p(0, 'SECTION')
+    p(2, 'TABLES')
+    p(0, 'TABLE')
+    p(2, 'LAYER')
+    p(70, layers.length)
+    for (const l of layers) {
+      p(0, 'LAYER')
+      p(2, l.name)
+      p(70, 64)
+      p(62, l.color)
+      p(6, 'CONTINUOUS')
+    }
+    p(0, 'ENDTAB')
+    p(0, 'ENDSEC')
+    p(0, 'SECTION')
+    p(2, 'BLOCKS')
+    p(0, 'ENDSEC')
+    p(0, 'SECTION')
+    p(2, 'ENTITIES')
+    return h.concat(this.lines, ['0', 'ENDSEC', '0', 'EOF', '']).join('\r\n')
+  }
+}
+
+export function buildCompactorDxfString(cfg: CompactorCadResult): string {
+  const dxf = new DxfBuilder()
+  const layers = [
+    { name: '0', color: 7 },
+    { name: 'BORDER', color: 7 },
+    { name: 'WALLS', color: 3 },
+    { name: 'DOORS', color: 3 },
+    { name: 'TRACKS', color: 7 },
+    { name: 'COMPACTOR_UNITS', color: 5 },
+    { name: 'AISLE', color: 6 },
+    { name: 'DIMENSIONS', color: 1 },
+    { name: 'ELEVATION', color: 5 },
+    { name: 'ISOMETRIC', color: 5 },
+    { name: 'TABLE', color: 7 },
+    { name: 'TEXT', color: 7 },
+    { name: 'TITLE_BLOCK', color: 7 },
+  ]
+
+  dxf.rect(0, 0, 18500, 12800, 'BORDER', 7)
+  dxf.rect(250, 250, 18000, 12300, 'BORDER', 7)
+
+  const bayWidths = cfg.bayWidths
+  const numBays = bayWidths.length
+  const bayCum = [0]
+  for (const bw of bayWidths) bayCum.push(bayCum[bayCum.length - 1] + bw)
+  const systemSpan = bayCum[bayCum.length - 1]
+  const trackTotal = systemSpan + 200
+
+  const px0 = 1850
+  const py0 = 2850
+  const wallT = 220
+  const rx1 = px0
+  const rx2 = px0 + cfg.roomWidthX
+  const ry1 = py0
+  const ry2 = py0 + cfg.roomLengthY
+
+  dxf.rect(rx1, ry1, cfg.roomWidthX, cfg.roomLengthY, 'WALLS', 3)
+  dxf.rect(rx1 - wallT, ry1 - wallT, cfg.roomWidthX + 2 * wallT, cfg.roomLengthY + 2 * wallT, 'WALLS', 3)
+
+  // Doors + Optional Gap Clearances
+  cfg.doors.forEach((d, dIdx) => {
+    const z = getDoorSwingZone(d, cfg.roomWidthX, cfg.roomLengthY)
+    const w = d.width
+    const gap = Math.max(0, Number(d.gap) || 0)
+    const leaf = d.swing === 'double_inward' ? w * 0.5 : w
+    const dCol = cfg.clashes.length > 0 && getDoorClearDepth(d) > 0 ? 1 : 3
+    if (gap > 0) {
+      dxf.rect(rx1 + z.x1, ry1 + z.y1, z.x2 - z.x1, z.y2 - z.y1, 'DOORS', 4)
+      dxf.text(rx1 + (z.x1 + z.x2) / 2, ry1 + z.y1 + Math.max(120, (z.y2 - z.y1) * 0.22), `GAP:${gap}`, 80, 'DOORS', { color: 4, hAlign: 1, vAlign: 2 })
+    }
+    if (d.wall === 'left') {
+      const dy1 = ry1 + d.offset
+      const dy2 = dy1 + w
+      dxf.line(rx1 - wallT, dy1, rx1, dy1, 'DOORS', dCol)
+      dxf.line(rx1 - wallT, dy2, rx1, dy2, 'DOORS', dCol)
+      if (d.swing === 'double_inward') {
+        dxf.line(rx1, dy1, rx1 + leaf, dy1, 'DOORS', dCol)
+        dxf.arc(rx1, dy1, leaf, 0, 90, 'DOORS', dCol)
+        dxf.line(rx1, dy2, rx1 + leaf, dy2, 'DOORS', dCol)
+        dxf.arc(rx1, dy2, leaf, 270, 360, 'DOORS', dCol)
+      } else if (d.swing === 'inward') {
+        dxf.line(rx1, dy1, rx1 + w, dy1, 'DOORS', dCol)
+        dxf.arc(rx1, dy1, w, 0, 90, 'DOORS', dCol)
+      } else {
+        dxf.line(rx1 - wallT, dy1, rx1 - wallT - w, dy1, 'DOORS', dCol)
+        dxf.arc(rx1 - wallT, dy1, w, 90, 180, 'DOORS', dCol)
+      }
+      dxf.text(rx1 + (d.swing !== 'outward' ? leaf * 0.55 : -w * 0.45), (dy1 + dy2) / 2, `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
+    } else if (d.wall === 'right') {
+      const dy1 = ry1 + d.offset
+      const dy2 = dy1 + w
+      dxf.line(rx2, dy1, rx2 + wallT, dy1, 'DOORS', dCol)
+      dxf.line(rx2, dy2, rx2 + wallT, dy2, 'DOORS', dCol)
+      if (d.swing === 'double_inward') {
+        dxf.line(rx2, dy1, rx2 - leaf, dy1, 'DOORS', dCol)
+        dxf.arc(rx2, dy1, leaf, 90, 180, 'DOORS', dCol)
+        dxf.line(rx2, dy2, rx2 - leaf, dy2, 'DOORS', dCol)
+        dxf.arc(rx2, dy2, leaf, 180, 270, 'DOORS', dCol)
+      } else if (d.swing === 'inward') {
+        dxf.line(rx2, dy2, rx2 - w, dy2, 'DOORS', dCol)
+        dxf.arc(rx2, dy2, w, 180, 270, 'DOORS', dCol)
+      } else {
+        dxf.line(rx2 + wallT, dy2, rx2 + wallT + w, dy2, 'DOORS', dCol)
+        dxf.arc(rx2 + wallT, dy2, w, 270, 360, 'DOORS', dCol)
+      }
+      dxf.text(rx2 + (d.swing !== 'outward' ? -leaf * 0.55 : w * 0.45), (dy1 + dy2) / 2, `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
+    } else if (d.wall === 'top') {
+      const dx1 = rx1 + d.offset
+      const dx2 = dx1 + w
+      dxf.line(dx1, ry2, dx1, ry2 + wallT, 'DOORS', dCol)
+      dxf.line(dx2, ry2, dx2, ry2 + wallT, 'DOORS', dCol)
+      if (d.swing === 'double_inward') {
+        dxf.line(dx1, ry2, dx1, ry2 - leaf, 'DOORS', dCol)
+        dxf.arc(dx1, ry2, leaf, 270, 360, 'DOORS', dCol)
+        dxf.line(dx2, ry2, dx2, ry2 - leaf, 'DOORS', dCol)
+        dxf.arc(dx2, ry2, leaf, 180, 270, 'DOORS', dCol)
+      } else if (d.swing === 'inward') {
+        dxf.line(dx1, ry2, dx1, ry2 - w, 'DOORS', dCol)
+        dxf.arc(dx1, ry2, w, 270, 360, 'DOORS', dCol)
+      } else {
+        dxf.line(dx1, ry2 + wallT, dx1, ry2 + wallT + w, 'DOORS', dCol)
+        dxf.arc(dx1, ry2 + wallT, w, 0, 90, 'DOORS', dCol)
+      }
+      dxf.text((dx1 + dx2) / 2, ry2 + (d.swing !== 'outward' ? -leaf * 0.55 : w * 0.45), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
+    } else {
+      const dx1 = rx1 + d.offset
+      const dx2 = dx1 + w
+      dxf.line(dx1, ry1 - wallT, dx1, ry1, 'DOORS', dCol)
+      dxf.line(dx2, ry1 - wallT, dx2, ry1, 'DOORS', dCol)
+      if (d.swing === 'double_inward') {
+        dxf.line(dx1, ry1, dx1, ry1 + leaf, 'DOORS', dCol)
+        dxf.arc(dx1, ry1, leaf, 0, 90, 'DOORS', dCol)
+        dxf.line(dx2, ry1, dx2, ry1 + leaf, 'DOORS', dCol)
+        dxf.arc(dx2, ry1, leaf, 90, 180, 'DOORS', dCol)
+      } else if (d.swing === 'inward') {
+        dxf.line(dx1, ry1, dx1, ry1 + w, 'DOORS', dCol)
+        dxf.arc(dx1, ry1, w, 0, 90, 'DOORS', dCol)
+      } else {
+        dxf.line(dx1, ry1 - wallT, dx1, ry1 - wallT - w, 'DOORS', dCol)
+        dxf.arc(dx1, ry1 - wallT, w, 270, 360, 'DOORS', dCol)
+      }
+      dxf.text((dx1 + dx2) / 2, ry1 + (d.swing !== 'outward' ? leaf * 0.55 : -w * 0.45), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
+    }
+  })
+
+  const drawHandle3Arm = (bx: number, by: number, nx: number, ny: number) => {
+    const tx = -ny
+    const ty = nx
+    dxf.polyline(
+      [
+        [bx - tx * 35, by - ty * 35],
+        [bx + tx * 35, by + ty * 35],
+        [bx + nx * 28 + tx * 35, by + ny * 28 + ty * 35],
+        [bx + nx * 28 - tx * 35, by + ny * 28 - ty * 35],
+      ],
+      'TRACKS',
+      true,
+      7,
+    )
+    const mx = bx + nx * 38
+    const my = by + ny * 38
+    const tips: Array<[number, number]> = [
+      [bx + nx * 98, by + ny * 98],
+      [bx + nx * 92 + tx * 52, by + ny * 92 + ty * 52],
+      [bx + nx * 92 - tx * 52, by + ny * 92 - ty * 52],
+    ]
+    dxf.line(bx + nx * 28, by + ny * 28, mx, my, 'TRACKS', 7)
+    for (const [kx, ky] of tips) {
+      dxf.line(mx, my, kx, ky, 'TRACKS', 7)
+      dxf.circle(kx, ky, 11, 'TRACKS', 7)
+    }
+  }
+
+  const drawOperatorPlan = (ox: number, oy: number, nx: number, ny: number) => {
+    const tx = -ny
+    const ty = nx
+    dxf.circle(ox, oy, 105, 'DOORS', 2)
+    const sPts: Array<[number, number]> = []
+    for (let a = -75; a <= 75; a += 25) {
+      const rad = (a * Math.PI) / 180
+      const alongN = -Math.cos(rad) * 145
+      const alongT = Math.sin(rad) * 195
+      sPts.push([ox + nx * alongN + tx * alongT, oy + ny * alongN + ty * alongT])
+    }
+    dxf.polyline(sPts, 'COMPACTOR_UNITS', false, 5)
+    dxf.line(ox + tx * 165, oy + ty * 165, ox + nx * 160 + tx * 70, oy + ny * 160 + ty * 70, 'COMPACTOR_UNITS', 5)
+    dxf.line(ox - tx * 165, oy - ty * 165, ox + nx * 160 - tx * 70, oy + ny * 160 - ty * 70, 'COMPACTOR_UNITS', 5)
+  }
+
+  if (cfg.orientation === 'horizontal') {
+    const bx0 = rx1 + cfg.bayStartOffset
+    const bx1 = bx0 + systemSpan
+    for (const toff of cfg.trackOffsets) {
+      dxf.line(bx0 + toff, ry1, bx0 + toff, ry2, 'TRACKS', 7)
+      dxf.line(bx0 + toff + 30, ry1, bx0 + toff + 30, ry2, 'TRACKS', 7)
+    }
+    dxf.dimH(bx0, bx0 + cfg.trackOffsets[0], ry2, ry2 + 450, String(cfg.trackOffsets[0]), 'DIMENSIONS', 95, 7)
+    for (let t = 0; t < cfg.trackOffsets.length - 1; t++) {
+      dxf.dimH(bx0 + cfg.trackOffsets[t], bx0 + cfg.trackOffsets[t + 1], ry2, ry2 + 450, String(cfg.trackOffsets[t + 1] - cfg.trackOffsets[t]), 'DIMENSIONS', 95, 7)
+    }
+    dxf.dimH(bx0 + cfg.trackOffsets[cfg.trackOffsets.length - 1], bx1, ry2, ry2 + 450, String(systemSpan - cfg.trackOffsets[cfg.trackOffsets.length - 1]), 'DIMENSIONS', 95, 7)
+
+    const hNormX = cfg.handleSide === 'start' ? -1 : 1
+    const hEdgeX = cfg.handleSide === 'start' ? bx0 : bx1
+    for (const pu of cfg.positionedUnits) {
+      const uY1 = ry1 + pu.y1
+      const uY2 = ry1 + pu.y2
+      const uH = pu.y2 - pu.y1
+      dxf.rect(bx0, uY1, systemSpan, uH, 'COMPACTOR_UNITS', 5)
+      for (let b = 1; b < numBays; b++) dxf.line(bx0 + bayCum[b], uY1, bx0 + bayCum[b], uY2, 'COMPACTOR_UNITS', 5)
+      if (pu.type === 'DFMU' || pu.type === 'DFMU-D') {
+        const halfD = Math.round(uH / 2)
+        dxf.line(bx0, uY1 + halfD, bx1, uY1 + halfD, 'COMPACTOR_UNITS', 5)
+        drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0)
+      } else if (pu.type === 'SFMU') {
+        drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0)
+      }
+      dxf.text(bx0 + systemSpan * 0.5, uY1 + uH / 2, pu.label, 110, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+      dxf.dimV(rx1, rx1 - 320, uY1, uY2, String(Math.round(uH)), 'DIMENSIONS', 100, 1)
+    }
+    if (cfg.aisleBox.width > 0) {
+      const ay1 = ry1 + cfg.aisleBox.y1
+      const ay2 = ry1 + cfg.aisleBox.y2
+      dxf.text(bx0 + systemSpan * 0.5, (ay1 + ay2) * 0.5, `AISLE SPACE (${cfg.aisleBox.width})`, 125, 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
+      dxf.dimV(rx1, rx1 - 320, ay1, ay2, String(cfg.aisleBox.width), 'DIMENSIONS', 105, 6)
+    }
+    const hTipX = cfg.handleSide === 'start' ? bx0 - 100 : bx1 + 100
+    const midMovH = cfg.positionedUnits.find((p) => p.type === 'DFMU') || cfg.positionedUnits[0]
+    if (midMovH) {
+      drawOperatorPlan(hTipX + hNormX * 190, ry1 + (midMovH.y1 + midMovH.y2) / 2, -hNormX, 0)
+    }
+    const hcX1 = cfg.handleSide === 'start' ? rx1 : bx1
+    const hcX2 = cfg.handleSide === 'start' ? bx0 : rx2
+    dxf.dimH(hEdgeX, hTipX, ry2, ry2 + 220, '100', 'DIMENSIONS', 85, 4)
+    if (cfg.handleClearMm >= 200) {
+      dxf.dimH(hcX1, hcX2, ry2, ry2 + 760, `HANDLE SPACE ${cfg.handleClearMm}`, 'DIMENSIONS', 95, 4)
+    }
+    dxf.dimV(rx1, rx1 - 650, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 135, 1)
+    for (let b = 0; b < numBays; b++) {
+      const x1 = bx0 + bayCum[b]
+      const x2 = bx0 + bayCum[b + 1]
+      dxf.dimH(x1, x2, ry1, ry1 - 280, String(bayWidths[b]), 'DIMENSIONS', 110, 1)
+      dxf.text((x1 + x2) / 2, ry2 + 120, `BAY 0${b + 1}`, 105, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+    }
+    dxf.dimH(bx0, bx1, ry1, ry1 - 520, String(systemSpan), 'DIMENSIONS', 120, 1)
+    dxf.dimH(rx1, rx2, ry1, ry1 - 780, String(cfg.roomWidthX), 'DIMENSIONS', 135, 1)
+  } else {
+    const by0 = ry1 + cfg.bayStartOffset
+    const by1 = by0 + systemSpan
+    for (const toff of cfg.trackOffsets) {
+      dxf.line(rx1, by0 + toff, rx2, by0 + toff, 'TRACKS', 7)
+      dxf.line(rx1, by0 + toff + 30, rx2, by0 + toff + 30, 'TRACKS', 7)
+    }
+    dxf.dimV(rx2, rx2 + 350, by0, by0 + cfg.trackOffsets[0], String(cfg.trackOffsets[0]), 'DIMENSIONS', 95, 7)
+    for (let t = 0; t < cfg.trackOffsets.length - 1; t++) {
+      dxf.dimV(rx2, rx2 + 350, by0 + cfg.trackOffsets[t], by0 + cfg.trackOffsets[t + 1], String(cfg.trackOffsets[t + 1] - cfg.trackOffsets[t]), 'DIMENSIONS', 95, 7)
+    }
+    dxf.dimV(rx2, rx2 + 350, by0 + cfg.trackOffsets[cfg.trackOffsets.length - 1], by1, String(systemSpan - cfg.trackOffsets[cfg.trackOffsets.length - 1]), 'DIMENSIONS', 95, 7)
+
+    const hNormY = cfg.handleSide === 'start' ? -1 : 1
+    const hEdgeY = cfg.handleSide === 'start' ? by0 : by1
+    for (const pu of cfg.positionedUnits) {
+      const uX1 = rx1 + pu.x1
+      const uX2 = rx1 + pu.x2
+      const uW = pu.x2 - pu.x1
+      dxf.rect(uX1, by0, uW, systemSpan, 'COMPACTOR_UNITS', 5)
+      for (let b = 1; b < numBays; b++) dxf.line(uX1, by0 + bayCum[b], uX2, by0 + bayCum[b], 'COMPACTOR_UNITS', 5)
+      if (pu.type === 'DFMU' || pu.type === 'DFMU-D') {
+        const halfD = Math.round(uW / 2)
+        dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5)
+        drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
+      } else if (pu.type === 'SFMU') {
+        drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY)
+      }
+      dxf.text(uX1 + uW / 2, by0 + systemSpan * 0.5, pu.label, 110, 'TEXT', { color: 1, rotation: 90, hAlign: 1, vAlign: 2 })
+      dxf.dimH(uX1, uX2, ry1, ry1 - 300, String(Math.round(uW)), 'DIMENSIONS', 100, 1)
+    }
+    if (cfg.aisleBox.width > 0) {
+      const ax1 = rx1 + cfg.aisleBox.x1
+      const ax2 = rx1 + cfg.aisleBox.x2
+      dxf.text((ax1 + ax2) * 0.5, by0 + systemSpan * 0.5, `AISLE SPACE (${cfg.aisleBox.width})`, 125, 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
+      dxf.dimH(ax1, ax2, ry1, ry1 - 300, String(cfg.aisleBox.width), 'DIMENSIONS', 105, 6)
+    }
+    const hTipY = cfg.handleSide === 'start' ? by0 - 100 : by1 + 100
+    const midMovV = cfg.positionedUnits.find((p) => p.type === 'DFMU') || cfg.positionedUnits[0]
+    if (midMovV) {
+      drawOperatorPlan(rx1 + (midMovV.x1 + midMovV.x2) / 2, hTipY + hNormY * 190, 0, -hNormY)
+    }
+    const hcY1 = cfg.handleSide === 'start' ? ry1 : by1
+    const hcY2 = cfg.handleSide === 'start' ? by0 : ry2
+    dxf.dimV(rx2, rx2 + 200, hEdgeY, hTipY, '100', 'DIMENSIONS', 85, 4)
+    if (cfg.handleClearMm >= 200) {
+      dxf.dimV(rx2, rx2 + 650, hcY1, hcY2, `HANDLE SPACE ${cfg.handleClearMm}`, 'DIMENSIONS', 95, 4)
+    }
+    dxf.dimH(rx1, rx2, ry1, ry1 - 620, String(cfg.roomWidthX), 'DIMENSIONS', 135, 1)
+    for (let b = 0; b < numBays; b++) {
+      const y1 = by0 + bayCum[b]
+      const y2 = by0 + bayCum[b + 1]
+      dxf.dimV(rx1, rx1 - 300, y1, y2, String(bayWidths[b]), 'DIMENSIONS', 110, 1)
+      dxf.text(rx1 - 1100, (y1 + y2) / 2, `BAY 0${numBays - b}`, 105, 'TEXT', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+    }
+    dxf.dimV(rx1, rx1 - 540, by0, by1, String(systemSpan), 'DIMENSIONS', 120, 1)
+    dxf.dimV(rx1, rx1 - 800, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 135, 1)
+  }
+
+  dxf.text(px0 + cfg.roomWidthX / 2, ry1 - 1080, 'PLAN', 210, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.line(px0 + cfg.roomWidthX / 2 - 350, ry1 - 1220, px0 + cfg.roomWidthX / 2 + 350, ry1 - 1220, 'DIMENSIONS', 1)
+
+  // Front Elevation: Total H = Room H - 40, Body H = Total H - 60, Compartment H = Body H / compartments
+  const ex0 = 7600
+  const eyFloor = 7850
+  const eyTrackTop = eyFloor + cfg.trackHeightMm
+  const eyBaseTop = eyTrackTop + cfg.baseHeightMm
+  const eyTop = eyFloor + cfg.heightMm
+  const eyCeiling = eyFloor + cfg.roomHeightH
+
+  dxf.line(ex0 - 150, eyCeiling, ex0 + systemSpan + 250, eyCeiling, 'WALLS', 3)
+  dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 240, eyTop, eyCeiling, '40 TOP', 'DIMENSIONS', 90, 3)
+  dxf.line(ex0 - 100, eyFloor, ex0 + systemSpan + 100, eyFloor, 'TRACKS', 7)
+  dxf.line(ex0 - 100, eyTrackTop, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
+  dxf.rect(ex0 - 30, eyTrackTop, systemSpan + 60, cfg.baseHeightMm, 'ELEVATION', 5)
+  dxf.text(ex0 + systemSpan + 130, eyFloor + 30, '60 (TROLLEY+TRACK)', 85, 'DIMENSIONS', { color: 1, hAlign: 0, vAlign: 2 })
+  for (const toff of cfg.trackOffsets) dxf.circle(ex0 + toff, eyTrackTop + 12, 34, 'TRACKS', 2)
+  dxf.rect(ex0, eyBaseTop, systemSpan, cfg.bodyHeightMm, 'ELEVATION', 5)
+  for (let b = 1; b < numBays; b++) dxf.line(ex0 + bayCum[b], eyBaseTop, ex0 + bayCum[b], eyTop, 'ELEVATION', 5)
+  for (let c = 1; c < cfg.compartments; c++) dxf.line(ex0, eyBaseTop + c * cfg.compartmentPitchMm, ex0 + systemSpan, eyBaseTop + c * cfg.compartmentPitchMm, 'ELEVATION', 5)
+  const midBayX = ex0 + systemSpan / 2
+  for (let c = 0; c < cfg.compartments; c++) dxf.text(midBayX, eyBaseTop + (c + 0.5) * cfg.compartmentPitchMm, String(c + 1), 130, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  const ehY = eyBaseTop + cfg.bodyHeightMm * 0.42
+  dxf.rect(ex0 + systemSpan, ehY - 120, 55, 240, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + 55, ehY, ex0 + systemSpan + 170, ehY, 'TRACKS', 7)
+  dxf.circle(ex0 + systemSpan + 170, ehY, 85, 'TRACKS', 7)
+  for (let b = 0; b < numBays; b++) dxf.dimH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 260, String(bayWidths[b]), 'DIMENSIONS', 110, 1)
+  dxf.dimH(ex0, ex0 + systemSpan, eyTop, eyTop + 500, String(systemSpan), 'DIMENSIONS', 125, 1)
+  dxf.dimH(ex0 - 100, ex0 + systemSpan + 100, eyTop, eyTop + 750, String(trackTotal), 'DIMENSIONS', 130, 1)
+  const compLabel = String(Math.round(cfg.compartmentPitchMm))
+  dxf.dimV(ex0 + 220, ex0 + 160, eyBaseTop + cfg.compartmentPitchMm, eyBaseTop + 2 * cfg.compartmentPitchMm, compLabel, 'DIMENSIONS', 95, 1)
+  dxf.dimV(ex0, ex0 - 280, eyBaseTop, eyTop, String(cfg.bodyHeightMm), 'DIMENSIONS', 120, 1)
+  dxf.dimV(ex0, ex0 - 540, eyFloor, eyTop, String(cfg.heightMm), 'DIMENSIONS', 130, 1)
+  dxf.text(midBayX, eyFloor - 380, 'FRONT ELEVATION', 210, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.line(midBayX - 1150, eyFloor - 520, midBayX + 1150, eyFloor - 520, 'DIMENSIONS', 1)
+
+  // Isometric
+  const isoX0 = 7600
+  const isoY0 = 3350
+  const cos30 = Math.cos(Math.PI / 6)
+  const sin30 = Math.sin(Math.PI / 6)
+  const iso = (u: number, v: number, z: number): [number, number] => [isoX0 + (u + v) * cos30, isoY0 + (v - u) * sin30 + z]
+  const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
+  const zB = cfg.trackHeightMm + cfg.baseHeightMm
+  const zT = cfg.heightMm
+  for (const vr of [-200, dFull + 200]) {
+    const a = iso(-150, vr, 0)
+    const b = iso(systemSpan + 150, vr, 0)
+    dxf.line(a[0], a[1], b[0], b[1], 'TRACKS', 7)
+  }
+  dxf.polyline([iso(0, 0, cfg.trackHeightMm), iso(systemSpan, 0, cfg.trackHeightMm), iso(systemSpan, 0, zB), iso(0, 0, zB)], 'ISOMETRIC', true, 5)
+  dxf.polyline([iso(0, 0, zB), iso(systemSpan, 0, zB), iso(systemSpan, 0, zT), iso(0, 0, zT)], 'ISOMETRIC', true, 5)
+  dxf.polyline([iso(0, 0, zT), iso(systemSpan, 0, zT), iso(systemSpan, dFull, zT), iso(0, dFull, zT)], 'ISOMETRIC', true, 5)
+  dxf.polyline([iso(systemSpan, 0, zB), iso(systemSpan, dFull, zB), iso(systemSpan, dFull, zT), iso(systemSpan, 0, zT)], 'ISOMETRIC', true, 5)
+  for (let b = 1; b < numBays; b++) {
+    const a = iso(bayCum[b], 0, zB)
+    const p2 = iso(bayCum[b], 0, zT)
+    dxf.line(a[0], a[1], p2[0], p2[1], 'ISOMETRIC', 5)
+  }
+  for (let c = 1; c < cfg.compartments; c++) {
+    const cz = zB + c * cfg.compartmentPitchMm
+    const a = iso(0, 0, cz)
+    const p2 = iso(systemSpan, 0, cz)
+    dxf.line(a[0], a[1], p2[0], p2[1], 'ISOMETRIC', 5)
+  }
+  dxf.text(isoX0 + 2200, 700, 'FRONT ELEVATION ISOMETRIC', 210, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.line(isoX0 + 750, 560, isoX0 + 3650, 560, 'DIMENSIONS', 1)
+
+  // Right Panel Schedule Table + Specs + Title Block
+  const rxT1 = 13600
+  const rxT2 = 18100
+  const rW = rxT2 - rxT1
+  dxf.rect(rxT1, 10400, rW, 1950, 'TABLE', 7)
+  dxf.line(rxT1, 12050, rxT2, 12050, 'TABLE', 7)
+  dxf.text((rxT1 + rxT2) / 2, 12160, `ROOM: ${cfg.roomWidthX} X ${cfg.roomLengthY} X ${cfg.roomHeightH} MM`, 100, 'TEXT', { color: 3, hAlign: 1, vAlign: 2 })
+  dxf.line(rxT1, 11750, rxT2, 11750, 'TABLE', 7)
+  dxf.text(rxT1 + 60, 11860, 'SR', 85, 'TEXT', { vAlign: 2 })
+  dxf.text(rxT1 + 1250, 11860, 'DESCRIPTION', 95, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3450, 11860, 'SIZE (HT X W X D)', 85, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 4250, 11860, 'QTY', 90, 'TEXT', { hAlign: 1, vAlign: 2 })
+
+  const grouped = new Map<string, { type: UnitType; depth: number; count: number }>()
+  for (const u of cfg.units) {
+    const k = `${u.type}_${u.depth}`
+    grouped.set(k, { type: u.type, depth: u.depth, count: (grouped.get(k)?.count || 0) + 1 })
+  }
+  const descMap: Record<UnitType, string> = {
+    DFMU: 'DOUBLE FACE MOVABLE UNIT(DFMU)',
+    'DFMU-D': 'DOUBLE FACE WITH DOOR(DFMU-D)',
+    SFMU: 'SINGLE FACE MOVABLE UNIT(SFMU)',
+    SFFU: 'SINGLE FACE FIX UNIT(SFFU)',
+  }
+  let rIdx = 0
+  grouped.forEach((g) => {
+    const ry = 11480 - rIdx * 230
+    dxf.line(rxT1, ry - 110, rxT2, ry - 110, 'TABLE', 7)
+    dxf.text(rxT1 + 150, ry, String(rIdx + 1), 88, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 400, ry, descMap[g.type] || g.type, 82, 'TEXT', { vAlign: 2 })
+    dxf.text(rxT1 + 3450, ry, `${cfg.heightMm} X ${systemSpan} X ${g.depth}`, 85, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 4250, ry, String(g.count), 88, 'TEXT', { hAlign: 1, vAlign: 2 })
+    rIdx++
+  })
+  dxf.text(rxT1 + 1400, 10680, `${cfg.approxFiles} APPROX BOX FILE 85 MM`, 85, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3450, 10680, 'TOTAL', 88, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 4250, 10680, `${cfg.units.length} NOS`, 88, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.line(rxT1, 10570, rxT2, 10570, 'TABLE', 7)
+  dxf.text(rxT1 + 900, 10480, `${cfg.bodies} BODY (ALMIRAH)`, 95, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3350, 10480, `TOTAL ${cfg.totalShelves} SHELVES`, 95, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+
+  const trackGaps: number[] = []
+  for (let t = 0; t < cfg.trackOffsets.length - 1; t++) trackGaps.push(cfg.trackOffsets[t + 1] - cfg.trackOffsets[t])
+  dxf.rect(rxT1, 5850, rW, 4400, 'TABLE', 7)
+  dxf.text((rxT1 + rxT2) / 2, 10050, 'TECHNICAL SPECIFICATION', 110, 'TEXT', { hAlign: 1, vAlign: 2 })
+  ;[
+    `BAYS: ${bayWidths.join(' + ')} = ${systemSpan} MM`,
+    `FACES: ${cfg.totalFaces} FACES · AISLE: ${cfg.aisleWidthMm} MM`,
+    `HEIGHT: TOTAL ${cfg.heightMm} (-40 TOP) · BODY ${cfg.bodyHeightMm} (-60 TR/TK)`,
+    `TRACKS: ${cfg.trackCount} NOS @ ${cfg.trackSideOffset} MM EACH SIDE`,
+    `TRACK C-TO-C DIST: ${trackGaps.join(' / ')} MM`,
+    'STRUCTURE: 0.8 MM CRCA / 2.5 MM HR TROLLEY',
+    'HANDLE: 3 ARM WITH LOCKING MECHANISM',
+    `LOAD: ${cfg.compartments} COMPARTMENT @ ${Math.round(cfg.compartmentPitchMm)} MM / 60 KG UDL`,
+  ].forEach((t, i) => dxf.text(rxT1 + 160, 9600 - i * 360, t, 82, 'TEXT', { vAlign: 2 }))
+
+  dxf.rect(rxT1, 3350, rW, 2350, 'TABLE', 7)
+  dxf.text(rxT1 + 150, 5200, 'FLOORING & DOOR NOTE', 95, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text(rxT1 + 150, 4700, 'MIN 40 MM TOP CLEARANCE ABOVE SYSTEM HEIGHT', 82, 'TEXT', { vAlign: 2 })
+  dxf.text(rxT1 + 150, 4250, cfg.clashes.length === 0 ? 'DOOR SWING VERIFIED CLEAR (ZERO INTERFERENCE)' : cfg.clashes[0], 80, 'TEXT', {
+    color: cfg.clashes.length === 0 ? 3 : 1,
+    vAlign: 2,
+  })
+
+  dxf.rect(rxT1, 2250, rW, 950, 'TITLE_BLOCK', 7)
+  dxf.text(rxT1 + 180, 2820, `CLIENT: ${cfg.clientName}`, 160, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  dxf.text(rxT1 + 350, 2460, `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+
+  dxf.rect(rxT1, 400, rW, 1700, 'TITLE_BLOCK', 7)
+  dxf.text((rxT1 + rxT2) / 2, 1850, 'MYRIAD STORAGE SYSTEM LLP', 160, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.line(rxT1, 1250, rxT2, 1250, 'TITLE_BLOCK', 7)
+  dxf.text((rxT1 + rxT2) / 2, 1000, `DATE: ${cfg.date}`, 125, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+  dxf.line(rxT1, 780, rxT2, 780, 'TITLE_BLOCK', 7)
+  dxf.text((rxT1 + rxT2) / 2, 560, `DRAWING NO: ${cfg.drawingNo}`, 115, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+
+  return dxf.build(layers)
+}
+
+export function parseDxfEntities(txt: string): ParsedDxf {
+  const raw = txt.replace(/\r\n/g, '\n').split('\n')
+  const entities: DxfEntity[] = []
+  const layerSet = new Set<string>()
+  let i = 0
+  while (i + 1 < raw.length && !(raw[i].trim() === '2' && raw[i + 1].trim() === 'ENTITIES')) i += 2
+  if (i + 1 < raw.length) i += 2
+
+  while (i + 1 < raw.length) {
+    const c = Number(raw[i].trim())
+    const v = raw[i + 1].trim()
+    i += 2
+    if (c === 0 && (v === 'ENDSEC' || v === 'EOF')) break
+    if (c === 0 && (v === 'LINE' || v === 'CIRCLE' || v === 'ARC' || v === 'SOLID' || v === 'TEXT' || v === 'POLYLINE')) {
+      const ent: DxfEntity = { type: v, layer: '0', color: 7, pts: [] }
+      if (v === 'POLYLINE') {
+        while (i + 1 < raw.length && Number(raw[i].trim()) !== 0) {
+          const pc = Number(raw[i].trim())
+          const pv = raw[i + 1].trim()
+          i += 2
+          if (pc === 8) ent.layer = pv
+          if (pc === 62) ent.color = Number(pv)
+          if (pc === 70) ent.closed = (Number(pv) & 1) === 1
+        }
+        while (i + 1 < raw.length) {
+          const vc = Number(raw[i].trim())
+          const vv = raw[i + 1].trim()
+          if (vc === 0 && vv === 'SEQEND') {
+            i += 2
+            while (i + 1 < raw.length && Number(raw[i].trim()) !== 0) i += 2
+            break
+          }
+          if (vc === 0 && vv === 'VERTEX') {
+            i += 2
+            let vx = 0
+            let vy = 0
+            while (i + 1 < raw.length && Number(raw[i].trim()) !== 0) {
+              const wc = Number(raw[i].trim())
+              const wv = raw[i + 1].trim()
+              i += 2
+              if (wc === 10) vx = Number(wv)
+              if (wc === 20) vy = Number(wv)
+            }
+            ent.pts.push([vx, vy])
+          } else {
+            i += 2
+          }
+        }
+      } else {
+        while (i + 1 < raw.length && Number(raw[i].trim()) !== 0) {
+          const ec = Number(raw[i].trim())
+          const ev = raw[i + 1].trim()
+          i += 2
+          if (ec === 8) ent.layer = ev
+          else if (ec === 62) ent.color = Number(ev)
+          else if (ec === 10) ent.x1 = Number(ev)
+          else if (ec === 20) ent.y1 = Number(ev)
+          else if (ec === 11) ent.x2 = Number(ev)
+          else if (ec === 21) ent.y2 = Number(ev)
+          else if (ec === 12) ent.x3 = Number(ev)
+          else if (ec === 22) ent.y3 = Number(ev)
+          else if (ec === 40) ent.h = Number(ev)
+          else if (ec === 50) ent.a1 = Number(ev)
+          else if (ec === 51) ent.a2 = Number(ev)
+          else if (ec === 1) ent.str = ev
+          else if (ec === 72) ent.hAlign = Number(ev)
+        }
+      }
+      layerSet.add(ent.layer)
+      entities.push(ent)
+    }
+  }
+  return { entities, layers: Array.from(layerSet) }
+}

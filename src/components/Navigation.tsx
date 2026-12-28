@@ -1,7 +1,7 @@
 import { Org } from '../lib/api'
 import { Icon } from './ui'
 
-export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics' | 'order_analytics' | 'order_pipeline'
+export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics' | 'order_analytics' | 'order_pipeline' | 'cad_studio'
 
 interface Props {
   currentTab: NavTab
@@ -273,6 +273,16 @@ export function Navigation({
           >
             <span className="nav-icon">{Icon.dashboard}</span>
             <span className="nav-text">Profit &amp; Steel Analytics</span>
+          </button>
+
+          <button
+            className={`nav-item ${currentTab === 'cad_studio' ? 'active' : ''}`}
+            onClick={() => onSelectTab('cad_studio')}
+            title="Admin Only: Generate 1:1 AutoCAD (.DXF) room layouts, door clearances, tracks &amp; elevations"
+          >
+            <span className="nav-icon">{Icon.grid}</span>
+            <span className="nav-text">CAD Layout (.DXF)</span>
+            <span className="nav-badge-pill">CAD</span>
           </button>
 
           <button

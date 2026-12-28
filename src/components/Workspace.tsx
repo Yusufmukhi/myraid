@@ -54,6 +54,7 @@ const BusinessProfilePage = lazy(() => import('./pages/BusinessProfilePage').the
 const StaffPerformancePage = lazy(() => import('./pages/StaffPerformancePage').then((m) => ({ default: m.StaffPerformancePage })))
 const OrderProfitAnalyticsPage = lazy(() => import('./pages/OrderProfitAnalyticsPage').then((m) => ({ default: m.OrderProfitAnalyticsPage })))
 const OrderPipelinePage = lazy(() => import('./pages/OrderPipelinePage').then((m) => ({ default: m.OrderPipelinePage })))
+const CadLayoutPage = lazy(() => import('./pages/CadLayoutPage').then((m) => ({ default: m.CadLayoutPage })))
 import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useSavePulse, useUI } from './ui'
 import { NotificationsModal } from './ui/NotificationsModal'
@@ -154,7 +155,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
-  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics']
+  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics', 'cad_studio']
 
   useEffect(() => {
     if (isRestrictedPortalRole) {
@@ -517,7 +518,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       if (tab !== 'order_pipeline') setTab('order_pipeline')
       return
     }
-    if (!isAdminOrOwner && ['details', 'settings', 'members', 'activity', 'approvals', 'business', 'staff_analytics', 'order_analytics'].includes(tab)) {
+    if (!isAdminOrOwner && ['details', 'settings', 'members', 'activity', 'approvals', 'business', 'staff_analytics', 'order_analytics', 'cad_studio'].includes(tab)) {
       setTab('dashboard')
     }
   }, [isAdminOrOwner, isRestrictedPortalRole, tab])
@@ -1977,6 +1978,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             {tab === 'business' && 'Business Profile & PDF Branding'}
             {tab === 'staff_analytics' && 'Staff Quotation & Performance Analytics'}
             {tab === 'order_analytics' && 'Order Profit, Steel & Cost Analytics'}
+            {tab === 'cad_studio' && 'CAD Layout (.DXF) Studio'}
             {tab === 'calculator' && (currentProject ? `Calculator — ${currentProject.name}` : 'Calculator')}
             {tab === 'details' && (currentProject ? `Calculation Details — ${currentProject.name}${currentProjectClientName ? ` · ${currentProjectClientName}` : ''}` : 'Calculation Details')}
             {tab === 'approvals' && 'Requests & Approvals Hub'}
@@ -2574,6 +2576,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               c2cWb={c2cWb}
               worksheetsLoaded={worksheetsLoaded}
               onOpenProject={handleOpenProject}
+            />
+          )}
+
+          {tab === 'cad_studio' && isAdminOrOwner && (
+            <CadLayoutPage
+              projects={projects}
+              currentProject={currentProject}
             />
           )}
 

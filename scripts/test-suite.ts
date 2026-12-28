@@ -10085,6 +10085,103 @@ async function runAllTests() {
     logResult(149, 'Staff Manual Entry, Stripped Manual Labels & Mixed Per-System Manual Support', 'FAILED', (e as Error).message)
   }
 
+  // ============================================================================
+  // TEST 150: Admin-Only CAD (.DXF) Studio & Engineering Solver Rules
+  // ============================================================================
+  try {
+    const {
+      solveCompactorCadLayouts,
+      buildCompactorDxfString,
+      parseDxfEntities,
+    } = await import('../src/lib/cadLayoutEngine')
+    const failures150: string[] = []
+
+    const kalamiti = solveCompactorCadLayouts({
+      roomX: 3993,
+      roomY: 4920,
+      roomH: 3040,
+      doors: [
+        { wall: 'left', offset: 0, width: 900, swing: 'inward', gap: 0 },
+        { wall: 'right', offset: 3872, width: 1048, swing: 'inward', gap: 0 },
+      ],
+      allowedBays: [915],
+      autoBays: true,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleGapMm: 1148,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'dfmu_door',
+      manualDfmuQty: 5,
+      compartmentsPref: 7,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Kalamiti EPC Pvt Ltd',
+      dwgNo: 'MSSLP/26-27/MT-SL/1928',
+    })[0]
+    if (!kalamiti || kalamiti.bodies !== 39 || kalamiti.heightMm !== 3000 || kalamiti.bodyHeightMm !== 2940 || kalamiti.clashes.length > 0) {
+      failures150.push(`Kalamiti 1928 mismatch: bodies=${kalamiti?.bodies}, ht=${kalamiti?.heightMm}/${kalamiti?.bodyHeightMm}, clashes=${kalamiti?.clashes?.length}`)
+    }
+
+    const abba = solveCompactorCadLayouts({
+      roomX: 4572,
+      roomY: 6096,
+      roomH: 2743,
+      doors: [{ wall: 'left', offset: 200, width: 900, swing: 'outward', gap: 150 }],
+      allowedBays: [915, 1170, 750],
+      autoBays: true,
+      manualBayWidths: [915],
+      autoUnits: true,
+      orientationPref: 'auto',
+      aisleSidePref: 'auto',
+      handleSidePref: 'auto',
+      handleGapMm: 550,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'auto',
+      manualDfmuQty: 5,
+      compartmentsPref: 6,
+      walkingMm: 750,
+      trackCount: 3,
+      trackSideOffset: 400,
+      clientName: '15x20x9 FT',
+      dwgNo: '9FT-TEST',
+    })[0]
+    if (!abba || abba.heightMm !== 2703 || abba.bodyHeightMm !== 2643 || abba.trackOffsets[0] !== 400 || abba.clashes.length > 0) {
+      failures150.push(`9ft layout mismatch: ht=${abba?.heightMm}/${abba?.bodyHeightMm}, tracks=${abba?.trackOffsets}, clashes=${abba?.clashes?.length}`)
+    }
+    const dxfOut = buildCompactorDxfString(abba)
+    const parsedOut = parseDxfEntities(dxfOut)
+    const dxfLines = dxfOut.trimEnd().split(/\r?\n/)
+    if (dxfLines.length % 2 !== 0 || dxfOut.includes('NaN') || parsedOut.entities.length < 250) {
+      failures150.push(`Invalid DXF output: lines=${dxfLines.length}, entities=${parsedOut.entities.length}`)
+    }
+
+    const navSrc150 = fs.readFileSync(path.join(process.cwd(), 'src/components/Navigation.tsx'), 'utf8')
+    const wsSrc150 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    if (!navSrc150.includes("onSelectTab('cad_studio')") || !navSrc150.includes('isAdminOrOwner')) {
+      failures150.push('Navigation.tsx missing Admin/Owner CAD Studio nav item')
+    }
+    if (!wsSrc150.includes("'cad_studio'") || !wsSrc150.includes("{tab === 'cad_studio' && isAdminOrOwner")) {
+      failures150.push('Workspace.tsx missing Admin-only cad_studio guard & route')
+    }
+
+    if (failures150.length === 0) {
+      logResult(150, 'Admin-Only CAD (.DXF) Studio & Compactor Layout Solver', 'PASSED',
+        'Verified Kalamiti 1928 (39 Body, 3000/2940 height), 9ft -40/-60/÷compartments math, 400 mm track spacing, balanced AC1009 DXF generation, and strict isAdminOrOwner gating in Navigation & Workspace.')
+    } else {
+      logResult(150, 'Admin-Only CAD (.DXF) Studio & Compactor Layout Solver', 'FAILED', failures150.join(' | '))
+    }
+  } catch (e) {
+    logResult(150, 'Admin-Only CAD (.DXF) Studio & Engineering Layout Solver', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
