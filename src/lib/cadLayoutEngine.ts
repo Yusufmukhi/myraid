@@ -968,9 +968,6 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   if (cfg.hasRoom) {
     dxf.rect(rx1, ry1, cfg.roomWidthX, cfg.roomLengthY, 'WALLS', 3)
     dxf.rect(rx1 - wallT, ry1 - wallT, cfg.roomWidthX + 2 * wallT, cfg.roomLengthY + 2 * wallT, 'WALLS', 3)
-  } else {
-    // Open-floor / zero-room mode: subtle dashed-style floor footprint reference without brick walls
-    dxf.rect(rx1, ry1, cfg.roomWidthX, cfg.roomLengthY, 'AISLE', 8)
   }
 
   // Doors + Optional Gap Clearances (only when Room is provided)
@@ -1244,8 +1241,10 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   const eyTop = eyFloor + cfg.heightMm
   const eyCeiling = eyFloor + cfg.roomHeightH
 
-  dxf.line(ex0 - 150, eyCeiling, ex0 + systemSpan + 250, eyCeiling, 'WALLS', 3)
-  dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 240, eyTop, eyCeiling, `${cfg.topClearMm} TOP`, 'DIMENSIONS', 90, 3)
+  if (cfg.hasRoom) {
+    dxf.line(ex0 - 150, eyCeiling, ex0 + systemSpan + 250, eyCeiling, 'WALLS', 3)
+    dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 240, eyTop, eyCeiling, `${cfg.topClearMm} TOP`, 'DIMENSIONS', 90, 3)
+  }
   dxf.line(ex0 - 100, eyFloor, ex0 + systemSpan + 100, eyFloor, 'TRACKS', 7)
   dxf.line(ex0 - 100, eyTrackTop, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
   dxf.rect(ex0 - 30, eyTrackTop, systemSpan + 60, cfg.baseHeightMm, 'ELEVATION', 5)
