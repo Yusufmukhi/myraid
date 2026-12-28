@@ -555,7 +555,7 @@ export function CadLayoutPage({
       setSystems(savedOnProj.systems)
       setActiveSysIdx(0)
       setExportScope(savedOnProj.systems.length > 1 ? 'all' : 'current')
-      toast(`Loaded saved CAD layout for ${proj.summary?.client_info?.qtn_no || proj.name}`)
+      toast(`Loaded saved CAD layout (click ↻ Fresh QTN to re-fetch QTN values)`)
       return
     }
 
@@ -641,8 +641,13 @@ export function CadLayoutPage({
     setLoadingQtn(true)
     try {
       const existing = currentProject?.id === projId ? currentProject : projects.find((p) => p.id === projId)
-      const hasInputs = Boolean(existing?.inputs && Object.keys(existing.inputs).length > 0 && existing?.summary)
-      const fullProj = hasInputs && existing ? existing : await api.projectGet(session.token, projId)
+      const hasFullQtnPayload = Boolean(
+        existing?.template_snapshot?.definition &&
+          existing?.inputs &&
+          Object.keys(existing.inputs).length > 0 &&
+          existing?.summary,
+      )
+      const fullProj = hasFullQtnPayload && existing ? existing : await api.projectGet(session.token, projId)
       applyAllSystemsFromQtn(fullProj, ignoreSavedCad)
     } catch (e) {
       toast(`Failed to load quotation: ${(e as Error).message}`, 'err')
@@ -1000,9 +1005,9 @@ export function CadLayoutPage({
                   disabled={loadingQtn}
                   title="Re-extract fresh specs directly from Quotation ignoring saved CAD overrides"
                   onClick={() => handleImportFromQtn(importQtnId, true)}
-                  style={{ height: 28 }}
+                  style={{ height: 28, whiteSpace: 'nowrap' }}
                 >
-                  ↻
+                  ↻ Fresh QTN
                 </button>
               )}
             </div>

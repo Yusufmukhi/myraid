@@ -5,7 +5,8 @@
 
 import type { Project } from './api'
 import { calculateSystemBodies, detectSystemBayCount } from './calculatorCore'
-import type { Overrides, Workbook } from './engine'
+import { parseAddr, type Overrides, type Workbook } from './engine'
+import { extractTemplateDefaults } from './model'
 
 export type DoorWall = 'left' | 'right' | 'top' | 'bottom'
 export type DoorSwing = 'inward' | 'double_inward' | 'outward'
@@ -1515,8 +1516,15 @@ export function extractQtnSpecsForCad(
   const rootInputs = (proj?.inputs || {}) as Overrides
   const ov: Overrides =
     safeIdx === 0
-      ? { ...(sys?.overrides || {}), ...rootInputs }
+      ? { ...rootInputs, ...(sys?.overrides || {}) }
       : { ...(sys?.overrides || {}) }
+
+  // Build isolated template defaults strictly for THIS quotation's template snapshot
+  // (never read wb.num() because shared baseWb.overrides may still hold another open project's values!).
+  const tplDefs: Record<string, number | null> = {
+    ...(wb ? wb.getTemplateDefaults() : {}),
+    ...(proj?.template_snapshot?.definition ? extractTemplateDefaults(proj.template_snapshot.definition) : {}),
+  }
 
   const hasOvNum = (key: string): boolean => {
     const raw: unknown = ov[key]
@@ -1528,10 +1536,19 @@ export function extractQtnSpecsForCad(
     if (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))) {
       return Number(raw)
     }
+    const tplVal = tplDefs[key]
+    if (tplVal !== undefined && tplVal !== null && Number.isFinite(Number(tplVal))) {
+      return Number(tplVal)
+    }
     if (wb) {
       const [sheet, addr] = key.split('!')
-      const wbv = wb.num(sheet, addr)
-      if (wbv !== undefined && wbv !== null && Number.isFinite(wbv)) return wbv
+      try {
+        const { row, col } = parseAddr(addr)
+        const rawCell = wb.raw(sheet, row, col)
+        if (typeof rawCell === 'number' && Number.isFinite(rawCell)) return rawCell
+      } catch {
+        /* ignore invalid cell ref */
+      }
     }
     return fallback
   }
@@ -1542,7 +1559,7 @@ export function extractQtnSpecsForCad(
       (systems.length === 0 && (sum?.is_manual || Number(sum?.bay) === 0)),
   )
 
-  const calc = calculateSystemBodies(sys && Object.keys(sys).length > 0 ? sys : sum, ov, wb || null, safeIdx === 0)
+  const calc = calculateSystemBodies(sys && Object.keys(sys).length > 0 ? sys : sum, ov, null, false)
   const rawA3 = numFromOvOrWb('Total cal!A3', 0)
   const explicitA3Bay = rawA3 >= 2 ? Math.max(1, Math.round(rawA3 / 2)) : 0
   const explicitPropBay = Number(
@@ -1594,11 +1611,51 @@ export function extractQtnSpecsForCad(
   const rawB3 = numFromOvOrWb('Total cal!B3', 0)
   const compartments: number | 'auto' = rawB3 >= 2 && rawB3 <= 12 ? Math.round(rawB3) : 'auto'
 
-  const rawC3 = numFromOvOrWb('Total cal!C3', Number(sys?.height_mm) || 2200)
+  const qtnSet = Array.isArray(sum?.quotation_sets) ? sum.quotation_sets[safeIdx] : undefined
+  const parseFirstItemDim = (idx: 0 | 1 | 2): number => {
+    const itemLists = [sys?.items, qtnSet?.items]
+    for (const list of itemLists) {
+      if (!Array.isArray(list)) continue
+      for (const it of list) {
+        const dim = String(it?.dimensions || '')
+        const m = dim.match(/(\d{3,4})\s*(?:mm)?\s*\([Hh]\)?[^0-9]+(\d{3,4})\s*(?:mm)?\s*\([Ww]\)?[^0-9]+(\d{3,4})/) ||
+                  dim.match(/(\d{3,4})\s*[xX×]\s*(\d{3,4})\s*[xX×]\s*(\d{3,4})/)
+        if (m && m[idx + 1]) {
+          const val = Number(m[idx + 1])
+          if (Number.isFinite(val) && val > 0) return val
+        }
+      }
+    }
+    return 0
+  }
+  const itemDimH = parseFirstItemDim(0)
+  const itemDimDfmuD = (() => {
+    const itemLists = [sys?.items, qtnSet?.items]
+    for (const list of itemLists) {
+      if (!Array.isArray(list)) continue
+      for (const it of list) {
+        const code = String(it?.model_code || it?.model_name || '').toUpperCase()
+        if (!code.includes('DFMU') || code.includes('SFMU') || code.includes('SFFU')) continue
+        const m = String(it?.dimensions || '').match(/(\d{3,4})\s*[xX×]\s*(\d{3,4})\s*[xX×]\s*(\d{3,4})/) ||
+                  String(it?.dimensions || '').match(/(\d{3,4})\s*(?:mm)?\s*\([Dd]\)/)
+        const val = m ? Number(m[3] ?? m[1]) : 0
+        if (Number.isFinite(val) && val >= 300) return val
+      }
+    }
+    return 0
+  })()
+
+  const rawC3 = hasOvNum('Total cal!C3')
+    ? numFromOvOrWb('Total cal!C3', 2200)
+    : (Number(sys?.height_mm) >= 600
+        ? Number(sys.height_mm)
+        : (itemDimH >= 600 ? itemDimH : numFromOvOrWb('Total cal!C3', 2200)))
   const systemHeightMm = rawC3 >= 600 ? Math.round(rawC3) : 2200
   const roomH = systemHeightMm + 40
 
-  const rawDfmuD = numFromOvOrWb('Total cal!E3', 610)
+  const rawDfmuD = hasOvNum('Total cal!E3')
+    ? numFromOvOrWb('Total cal!E3', 610)
+    : (itemDimDfmuD >= 300 ? itemDimDfmuD : numFromOvOrWb('Total cal!E3', 610))
   const dfmuDepth = rawDfmuD > 0 ? Math.round(rawDfmuD) : 610
   const rawSfmuD = numFromOvOrWb('Total cal!E7', 475)
   const sfmuDepth = rawSfmuD > 0 ? Math.round(rawSfmuD) : 475
