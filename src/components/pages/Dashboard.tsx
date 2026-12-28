@@ -3,7 +3,7 @@ import { api, DashboardStats, Member, mergeProjectLocks, Org, Project, Session }
 import { useOrgSync } from '../../lib/orgSync'
 import { inr, resolveQuotationAmounts, timeAgo, formatOrgDisplayName } from '../../lib/format'
 import { getOrderStageLabel, isSpecialDiscountProject, isWonOrderStatus } from '../../lib/orderWorkflow'
-import { getEffectiveProjectSharedWith, getSavedClients, resolveSharedStaffNames } from '../../lib/clientDirectory'
+import { getEffectiveProjectSharedWith, getSavedClients, isQuotationSharedWithUser, resolveSharedStaffNames } from '../../lib/clientDirectory'
 import { parseRevision } from '../../lib/revision'
 import { getRecentProjectsForUser, getUserRecentProjectIds } from '../../lib/userRecent'
 import { Icon, Spinner, useUI } from '../ui'
@@ -20,25 +20,6 @@ interface Props {
 export function Dashboard({ session, org, initialProjects, onOpenProject, onNewProject, onNavigate }: Props) {
   const { toast } = useUI()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
-  const filterProjectsForRole = (projList: Project[]) => {
-    const safeProjList = Array.isArray(projList) ? projList : []
-    return !isAdminOrOwner
-      ? safeProjList.filter((p) => {
-          if (isSpecialDiscountProject(p)) return false
-          const shared = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
-          const isShared =
-            Array.isArray(shared) &&
-            (shared.includes(session.username) || (session.user_id && shared.includes(session.user_id)))
-          return (
-            p.created_by === session.user_id ||
-            p.created_by === session.username ||
-            isShared
-          )
-        })
-      : safeProjList
-  }
-  const [stats, setStats] = useState<DashboardStats | null>(null)
-  const [members, setMembers] = useState<Member[]>([])
   const savedClients = useMemo(() => {
     try {
       return getSavedClients(org.id)
@@ -46,6 +27,26 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
       return []
     }
   }, [org.id])
+  const filterProjectsForRole = (projList: Project[]) => {
+    const safeProjList = Array.isArray(projList) ? projList : []
+    const uLow = (session.username || '').trim().toLowerCase()
+    const idLow = (session.user_id || '').trim().toLowerCase()
+    return !isAdminOrOwner
+      ? safeProjList.filter((p) => {
+          if (isSpecialDiscountProject(p)) return false
+          const creatorLow = String(p.created_by || '').trim().toLowerCase()
+          const isMine = (Boolean(uLow) && creatorLow === uLow) || (Boolean(idLow) && creatorLow === idLow)
+          if (isMine) return true
+          const effectiveShared = getEffectiveProjectSharedWith(p, savedClients)
+          return (
+            isQuotationSharedWithUser(effectiveShared, session.username, session.user_id) &&
+            p.status?.toLowerCase() !== 'approved'
+          )
+        })
+      : safeProjList
+  }
+  const [stats, setStats] = useState<DashboardStats | null>(null)
+  const [members, setMembers] = useState<Member[]>([])
   const [myProjects, setMyProjects] = useState<Project[]>(() =>
     initialProjects && initialProjects.length > 0 ? filterProjectsForRole(initialProjects) : [],
   )
@@ -124,18 +125,19 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
     let created = 0
     let active = 0
     let shared = 0
+    const uLow = (session.username || '').trim().toLowerCase()
+    const idLow = (session.user_id || '').trim().toLowerCase()
 
     for (const p of myProjects) {
-      const sharedList = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
-      const isSharedWithMe =
-        Array.isArray(sharedList) &&
-        (sharedList.includes(session.username) || (session.user_id ? sharedList.includes(session.user_id) : false)) &&
-        p.created_by !== session.username &&
-        p.created_by !== session.user_id
-
+      const creatorLow = String(p.created_by || '').trim().toLowerCase()
       const isCreatedByMe =
-        p.created_by === session.username ||
-        p.created_by === session.user_id
+        (Boolean(uLow) && creatorLow === uLow) ||
+        (Boolean(idLow) && creatorLow === idLow)
+      const effectiveShared = getEffectiveProjectSharedWith(p, savedClients)
+      const isSharedWithMe =
+        !isCreatedByMe &&
+        isQuotationSharedWithUser(effectiveShared, session.username, session.user_id) &&
+        p.status?.toLowerCase() !== 'approved'
 
       if (isCreatedByMe) {
         created++
@@ -149,7 +151,7 @@ export function Dashboard({ session, org, initialProjects, onOpenProject, onNewP
     }
 
     return { createdCount: created, activeCount: active, sharedCount: shared }
-  }, [myProjects, session.username, session.user_id])
+  }, [myProjects, savedClients, session.username, session.user_id])
 
   const staffStats = useMemo(() => {
     const createdByMe = (myProjects || []).filter(

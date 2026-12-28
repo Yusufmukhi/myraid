@@ -646,7 +646,7 @@ export function isQuotationSharedWithUser(
   const uLower = (username || '').trim().toLowerCase()
   const idLower = (userId || '').trim().toLowerCase()
   return sharedWith.some((entry) => {
-    const clean = String(entry || '').trim().toLowerCase()
+    const clean = String(entry || '').trim().replace(/^@+/, '').toLowerCase()
     return (
       clean === 'all' ||
       clean === '*' ||

@@ -20,7 +20,7 @@ import {
 } from '../src/lib/calculatorCore'
 import { buildRevisionSummary } from '../src/lib/revision'
 import { isProjectSharedWithUser, resolveProjectClientName } from '../src/lib/clientDirectory'
-import { getAllowedQuoteSelectStatuses, getOrderStageLabel, sortOrdersNewestFirst } from '../src/lib/orderWorkflow'
+import { extractOrderFiscalYear, getAllowedQuoteSelectStatuses, getOrderFiscalYear, getOrderStageLabel, predictNextOrderNumber as predictOrderNoFn, sortOrdersNewestFirst, sortPipelineOrdersByOrderNo } from '../src/lib/orderWorkflow'
 import { computeUnitWiseBreakdown, generateDefaultBodyItems } from '../src/components/quotation/OfficialQuotationDocument'
 
 interface TestResult {
@@ -2221,7 +2221,9 @@ async function runAllTests() {
     // 2. Database Schema: Shared quotations accessible, approved quotations removed from shared side
     const schemaSql = fs.readFileSync('supabase/schema.sql', 'utf8')
     const migration12 = fs.existsSync('supabase/schema.sql') || fs.existsSync('supabase/schema_v2.sql')
-    const dbSupportsOwnerSharedQuotes = schemaSql.includes("p.summary->'shared_with' ? u_name")
+    const dbSupportsOwnerSharedQuotes =
+      schemaSql.includes("p.summary->'shared_with' ? u_name") ||
+      schemaSql.includes("public._is_json_array_shared_with(p.summary->'shared_with', uid, u_name)")
     const dbRemovesApprovedQuotesFromShared = schemaSql.includes("lower(coalesce(p.status, '')) != 'approved'")
 
     // 3. UI Level: Workspace and ProjectsPage remove approved quotes from shared views
@@ -4425,7 +4427,12 @@ async function runAllTests() {
       shareFailures.push('CalculatorPage or ProjectsPage missing shared_with inheritance/matching')
     }
     for (const [lbl, sText] of [['schema.sql', schema70Src], ['patch_client_auto_share_quotations.sql', patch70Src]] as const) {
-      if (!sText.includes("p.summary->'shared_with' ? 'all'") || !sText.includes('v_client_shared') || !sText.includes('or existing.id is null or existing.created_by = u_name')) {
+      const hasSharedCheck =
+        lbl === 'schema.sql'
+          ? (sText.includes("public._is_json_array_shared_with(p.summary->'shared_with', uid, u_name)") &&
+             sText.includes("lower(btrim(elem)) in ('all', '*')"))
+          : sText.includes("p.summary->'shared_with' ? 'all'")
+      if (!hasSharedCheck || !sText.includes('v_client_shared') || !sText.includes('or existing.id is null or existing.created_by = u_name')) {
         shareFailures.push(`${lbl} missing DB client auto-share / wildcard 'all' rules`)
       }
     }
@@ -8782,16 +8789,19 @@ async function runAllTests() {
       failures131.push('ManufacturingStartModal still contains Installation Fitter or Transportation controls')
     }
 
-    // 2. ColorComboField single-line manual input + dropdown with inline + Add and per-color Delete
+    // 2. ColorComboField single-line manual input + dropdown with auto-open on focus/typing, filtering, Add and Delete
     if (
       colorCompSrc131.includes('<select') ||
       !colorCompSrc131.includes('dropdownOpen') ||
+      !colorCompSrc131.includes('ensureDropdownOpen') ||
+      !colorCompSrc131.includes('visibleColorOptions') ||
+      !colorCompSrc131.includes('onFocus={() => ensureDropdownOpen') ||
       !colorCompSrc131.includes('onSaveColor') ||
       !colorCompSrc131.includes('onDeleteColor') ||
       !colorCompSrc131.includes('Add new color...') ||
       !colorCompSrc131.includes('Delete color')
     ) {
-      failures131.push('ColorComboField missing unified single-line input/dropdown with add and delete support')
+      failures131.push('ColorComboField missing unified single-line input/dropdown with type-to-open, filtering, add, and delete support')
     }
 
     // 3. Callers wire onDeleteColor
@@ -10095,6 +10105,7 @@ async function runAllTests() {
       parseDxfEntities,
       extractQtnSpecsForCad,
     } = await import('../src/lib/cadLayoutEngine')
+    const { buildCadPdfDocument } = await import('../src/lib/cadPdfExport')
     const failures150: string[] = []
 
     const kalamiti = solveCompactorCadLayouts({
@@ -10233,8 +10244,34 @@ async function runAllTests() {
         'Total cal!G4': 4,
       },
     } as any)
-    if (qtn3510.bayWidths.join(',') !== '1170,1170,1170') {
-      failures150.push(`extractQtnSpecsForCad 3510 split mismatch: ${JSON.stringify(qtn3510.bayWidths)}`)
+    if (qtn3510.bayWidths.join(',') !== '1170,1170,1170' || qtn3510.clientName !== '') {
+      failures150.push(`extractQtnSpecsForCad 3510/blank client mismatch: bays=${JSON.stringify(qtn3510.bayWidths)}, client=${JSON.stringify(qtn3510.clientName)}`)
+    }
+
+    const multiSysProj = {
+      name: 'QTN-MULTI',
+      summary: {
+        client_id: 'cli-1',
+        systems: [
+          { name: 'System A', bay: 3, height_mm: 2200, overrides: { 'Total cal!A3': 6, 'Total cal!D3': 2745, 'Total cal!G4': 3 } },
+          { name: 'System B', bay: 3, height_mm: 2400, overrides: { 'Total cal!A3': 6, 'Total cal!D3': 3510, 'Total cal!C3': 2400, 'Total cal!G4': 4 } },
+        ],
+      },
+    } as any
+    const extSysA = extractQtnSpecsForCad(multiSysProj, null, 0, 'Apex Industries')
+    const extSysB = extractQtnSpecsForCad(multiSysProj, null, 1, 'Apex Industries')
+    if (extSysA.clientName !== 'Apex Industries' || extSysA.bayWidths.join(',') !== '915,915,915' || extSysB.bayWidths.join(',') !== '1170,1170,1170' || extSysB.systemHeightMm !== 2400) {
+      failures150.push(`Multi-system QTN extraction mismatch: A=${JSON.stringify(extSysA.bayWidths)}, B=${JSON.stringify(extSysB.bayWidths)}`)
+    }
+
+    const multiPdf = buildCadPdfDocument([
+      { systemLabel: 'System A', result: kalamiti },
+      { systemLabel: 'System B', result: openFloor },
+    ])
+    const singlePdf = buildCadPdfDocument([{ systemLabel: 'System A', result: kalamiti }])
+    const multiPdfBytes = multiPdf.output('arraybuffer').byteLength
+    if (multiPdf.getNumberOfPages() !== 2 || singlePdf.getNumberOfPages() !== 1 || multiPdfBytes < 4000) {
+      failures150.push(`CAD PDF generation mismatch: multiPages=${multiPdf.getNumberOfPages()}, singlePages=${singlePdf.getNumberOfPages()}, bytes=${multiPdfBytes}`)
     }
 
     const navSrc150 = fs.readFileSync(path.join(process.cwd(), 'src/components/Navigation.tsx'), 'utf8')
@@ -10243,8 +10280,8 @@ async function runAllTests() {
     if (!navSrc150.includes("onSelectTab('cad_studio')") || !navSrc150.includes('isAdminOrOwner')) {
       failures150.push('Navigation.tsx missing Admin/Owner CAD Studio nav item')
     }
-    if (!wsSrc150.includes("'cad_studio'") || !wsSrc150.includes("{tab === 'cad_studio' && isAdminOrOwner")) {
-      failures150.push('Workspace.tsx missing Admin-only cad_studio guard & route')
+    if (!wsSrc150.includes("'cad_studio'") || !wsSrc150.includes("{tab === 'cad_studio' && isAdminOrOwner") || !wsSrc150.includes('savedClients={savedClients}')) {
+      failures150.push('Workspace.tsx missing Admin-only cad_studio guard, route, or savedClients prop')
     }
     if (
       cadPageSrc150.includes('Kalamiti 1928') ||
@@ -10252,9 +10289,14 @@ async function runAllTests() {
       cadPageSrc150.includes('15×20×9 ft') ||
       cadPageSrc150.includes('className="inp') ||
       !cadPageSrc150.includes('cad-input') ||
-      !cadPageSrc150.includes('cad-select')
+      !cadPageSrc150.includes('cad-select') ||
+      !cadPageSrc150.includes('SYSTEMS:') ||
+      !cadPageSrc150.includes('All Systems') ||
+      !cadPageSrc150.includes('This System') ||
+      !cadPageSrc150.includes('Download PDF') ||
+      !cadPageSrc150.includes('resolveProjectClientName')
     ) {
-      failures150.push('CadLayoutPage.tsx still contains sample presets or unstyled .inp inputs')
+      failures150.push('CadLayoutPage.tsx missing multi-system tabs, PDF scope/download, client resolution, or clean inputs')
     }
 
     if (failures150.length === 0) {
@@ -10265,6 +10307,308 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(150, 'Admin-Only CAD (.DXF) Studio & Engineering Layout Solver', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 151: Entire Order Pipeline Excel Export Sorted by Order No
+  // ============================================================================
+  try {
+    const failures151: string[] = []
+    const samplePipelineRows = [
+      { project: { id: 'p1', status: 'pending_order' } as any, details: { order_no: 'ORD-0242' } as any },
+      { project: { id: 'p2', status: 'completed' } as any, details: { order_no: 'ORD-0240' } as any },
+      { project: { id: 'p3', status: 'manufacturing' } as any, details: { order_no: 'ORD-0245' } as any },
+      { project: { id: 'p4', status: 'ready' } as any, details: { order_no: 'ORD-0241' } as any },
+      { project: { id: 'p5', status: 'dispatched' } as any, details: { order_no: 'ORD-0244' } as any },
+      { project: { id: 'p6', status: 'pending_order' } as any, details: { order_no: '' } as any },
+    ]
+    const sortedDesc = sortPipelineOrdersByOrderNo(samplePipelineRows, 'desc')
+    const sortedAsc = sortPipelineOrdersByOrderNo(samplePipelineRows, 'asc')
+    if (sortedDesc.map((r) => r.details.order_no || 'NONE').join(',') !== 'ORD-0245,ORD-0244,ORD-0242,ORD-0241,ORD-0240,NONE') {
+      failures151.push(`Descending Order No sort mismatch: ${sortedDesc.map((r) => r.details.order_no).join(',')}`)
+    }
+    if (sortedAsc.map((r) => r.details.order_no || 'NONE').join(',') !== 'ORD-0240,ORD-0241,ORD-0242,ORD-0244,ORD-0245,NONE') {
+      failures151.push(`Ascending Order No sort mismatch: ${sortedAsc.map((r) => r.details.order_no).join(',')}`)
+    }
+
+    const opSrc151 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    if (
+      !opSrc151.includes('handleExportPipelineExcel') ||
+      !opSrc151.includes('allPipelineExportRows') ||
+      !opSrc151.includes('sortPipelineOrdersByOrderNo') ||
+      !opSrc151.includes('Order_Pipeline_') ||
+      !opSrc151.includes("'Ready to Dispatch'") ||
+      !opSrc151.includes('Export Pipeline') ||
+      !opSrc151.includes('if (isOffice && (isPending || isComp)) return false')
+    ) {
+      failures151.push('OrderPipelinePage missing entire pipeline Excel export sorted by Order No or RBAC guards')
+    }
+
+    if (failures151.length === 0) {
+      logResult(151, 'Entire Order Pipeline Excel Export Sorted by Order No', 'PASSED',
+        'Verified top-bar Export Pipeline (.xlsx) across Pending, Manufacturing, Ready to Dispatch, On Hold, Dispatched, and Completed orders sorted strictly by Order No with Office/Floor RBAC scoping.')
+    } else {
+      logResult(151, 'Entire Order Pipeline Excel Export Sorted by Order No', 'FAILED', failures151.join(' | '))
+    }
+  } catch (e) {
+    logResult(151, 'Entire Order Pipeline Excel Export Sorted by Order No', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 152: FY Order Number Reset (0 -> 0001 on New FY) & FY Differentiation
+  // ============================================================================
+  try {
+    const failures152: string[] = []
+    const mixedFyProjects = [
+      { id: 'f1', created_at: '2026-12-28T10:00:00Z', summary: { order_details: { order_no: 'ORD-0240', order_date: '2026-12-28' } } },
+      { id: 'f2', created_at: '2027-03-31T10:00:00Z', summary: { order_details: { order_no: 'ORD-0285', order_date: '2027-03-31' } } },
+    ] as any[]
+
+    // March 31, 2027 is still FY 26-27 -> ORD-0286
+    const nextMar31 = predictOrderNoFn(mixedFyProjects, '2027-03-31')
+    // April 1, 2027 rolls into FY 27-28 -> counter resets to 0 -> ORD/27-28/0001
+    const nextApr01 = predictOrderNoFn(mixedFyProjects, '2027-04-01')
+    // Adding first 27-28 order increments within 27-28 to ORD/27-28/0002
+    const withOneNewFy = [
+      ...mixedFyProjects,
+      { id: 'f3', created_at: '2027-04-01T10:00:00Z', summary: { order_details: { order_no: 'ORD/27-28/0001', order_date: '2027-04-01' } } },
+    ] as any[]
+    const next2728Second = predictOrderNoFn(withOneNewFy, '2027-04-05')
+    // April 1, 2028 rolls into FY 28-29 -> counter resets again -> ORD/28-29/0001
+    const next2829 = predictOrderNoFn(withOneNewFy, '2028-04-01')
+
+    if (nextMar31 !== 'ORD-0286' || nextApr01 !== 'ORD/27-28/0001' || next2728Second !== 'ORD/27-28/0002' || next2829 !== 'ORD/28-29/0001') {
+      failures152.push(`FY reset sequence mismatch: mar31=${nextMar31}, apr01=${nextApr01}, second=${next2728Second}, fy2829=${next2829}`)
+    }
+    if (extractOrderFiscalYear('ORD/27-28/0001') !== '27-28' || getOrderFiscalYear(mixedFyProjects[0]) !== '26-27') {
+      failures152.push('extractOrderFiscalYear / getOrderFiscalYear mismatch')
+    }
+
+    // Cross-FY sorting: 27-28 orders appear before 26-27 orders even though 0001 < 0285
+    const crossFyRows = withOneNewFy.map((p) => ({ project: p, details: p.summary.order_details }))
+    const sortedCrossDesc = sortPipelineOrdersByOrderNo(crossFyRows, 'desc')
+    if (sortedCrossDesc.map((r) => r.details.order_no).join(',') !== 'ORD/27-28/0001,ORD-0285,ORD-0240') {
+      failures152.push(`Cross-FY sort mismatch: ${sortedCrossDesc.map((r) => r.details.order_no).join(',')}`)
+    }
+
+    const opSrc152 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
+    const schemaSrc152 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc152 = fs.readFileSync('supabase/patch_order_fy_reset.sql', 'utf8')
+    if (!opSrc152.includes('Financial Year') || !opSrc152.includes('orderFyOptions') || !opSrc152.includes('getOrderFiscalYear')) {
+      failures152.push('OrderPipelinePage missing Financial Year filter, column, or FY badge')
+    }
+    if (!schemaSrc152.includes('org_order_fy_counters') || !patchSrc152.includes('org_order_fy_counters')) {
+      failures152.push('SQL schema/patch missing org_order_fy_counters per-FY reset table')
+    }
+
+    if (failures152.length === 0) {
+      logResult(152, 'FY Order Number Reset (0 -> 0001 on New FY) & FY Differentiation', 'PASSED',
+        'Verified Apr 1 FY rollover resets counter to 0 (ORD/27-28/0001, ORD/28-29/0001), cross-FY sorting keeps newer FY first, and Order Pipeline shows Financial Year filter, badges & Excel column.')
+    } else {
+      logResult(152, 'FY Order Number Reset (0 -> 0001 on New FY) & FY Differentiation', 'FAILED', failures152.join(' | '))
+    }
+  } catch (e) {
+    logResult(152, 'FY Order Number Reset (0 -> 0001 on New FY) & FY Differentiation', 'FAILED', (e as Error).message)
+  }
+
+  // ============================================================================
+  // TEST 153: CAD Direct QTN Height/Faces/Tracks, 160mm Base, 200+600 Handle, Save & Activity Log
+  // ============================================================================
+  try {
+    const failures153: string[] = []
+    const {
+      solveCompactorCadLayouts,
+      buildCompactorDxfString,
+      parseDxfEntities,
+      extractQtnSpecsForCad,
+      findBestBayScenarios,
+    } = await import('../src/lib/cadLayoutEngine')
+
+    // 1. Direct System Height (2400) + 160mm Trolley/Track + 200mm Handle + 600mm Clear Space
+    const shopRes = solveCompactorCadLayouts({
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 2400,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: [1170, 915, 750],
+      autoUnits: false,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 3,
+      trackSideOffset: 400,
+      clientName: 'Shop Standard',
+      dwgNo: 'CAD-160',
+    })[0]
+    const shopDxf = buildCompactorDxfString(shopRes)
+    const shopParsed = parseDxfEntities(shopDxf)
+    if (
+      !shopRes ||
+      shopRes.heightMm !== 2400 ||
+      shopRes.bodyHeightMm !== 2240 ||
+      Math.round(shopRes.compartmentPitchMm) !== 448 ||
+      shopRes.handleDepthMm !== 200 ||
+      shopRes.handleClearMm !== 800 ||
+      shopRes.handleAfterMm !== 600 ||
+      shopParsed.layers.includes('WALLS') ||
+      shopParsed.entities.some((e) => e.layer === 'AISLE' && e.type === 'POLYLINE' && e.closed && e.pts.length === 4) ||
+      !shopDxf.includes('160 (TROLLEY+TRACK)') ||
+      !shopDxf.includes('HANDLE: 200 MM 3-ARM (+600 MM CLEAR)')
+    ) {
+      failures153.push(`160mm/200+600 CAD geometry mismatch: ht=${shopRes?.heightMm}/${shopRes?.bodyHeightMm}, hdl=${shopRes?.handleDepthMm}+${shopRes?.handleAfterMm}`)
+    }
+
+    // 2. Width -> Best Possible Bay Scenario Solver (1170, 915, 750)
+    const sc2835 = findBestBayScenarios(2835, [1170, 915, 750])
+    const sc3510 = findBestBayScenarios(3510, [1170, 915, 750], 3)
+    if (!sc2835[0] || sc2835[0].span !== 2835 || sc2835[0].bayWidths.join('+') !== '1170+915+750') {
+      failures153.push(`2835 bay split mismatch: ${JSON.stringify(sc2835[0])}`)
+    }
+    if (!sc3510[0] || sc3510[0].bayWidths.join('+') !== '1170+1170+1170') {
+      failures153.push(`3510 3-bay split mismatch: ${JSON.stringify(sc3510[0])}`)
+    }
+
+    // 3. Exact Faces, Depths & Tracks extraction (including zero-SFFU DFMU-only/DFMU-D cases)
+    const qtnDepthFaces = extractQtnSpecsForCad({
+      name: 'QTN-762',
+      inputs: {
+        'Total cal!A3': 6,
+        'Total cal!B3': 6,
+        'Total cal!C3': 2400,
+        'Total cal!D3': 2835,
+        'Total cal!E3': 762,
+        'Total cal!E7': 475,
+        'Total cal!E11': 406,
+        'Total cal!G4': 3,
+        'Total cal!G8': 1,
+        'Total cal!G12': 1,
+        'Total cal!I3': 3,
+      },
+    } as any)
+    if (
+      qtnDepthFaces.bayWidths.join('+') !== '1170+915+750' ||
+      qtnDepthFaces.dfmuDepth !== 762 ||
+      qtnDepthFaces.sfmuDepth !== 475 ||
+      qtnDepthFaces.sffuDepth !== 406 ||
+      qtnDepthFaces.totalFaces !== 8 ||
+      qtnDepthFaces.trackCount !== 3 ||
+      !qtnDepthFaces.includeStartSffu
+    ) {
+      failures153.push(`QTN depth/faces mismatch: ${JSON.stringify(qtnDepthFaces)}`)
+    }
+
+    const qtnNoSffu = extractQtnSpecsForCad({
+      name: 'QTN-NO-SFFU',
+      inputs: {
+        'Total cal!A3': 6,
+        'Total cal!D3': 2745,
+        'Total cal!G4': 3,
+        'Total cal!G8': 0,
+        'Total cal!G12': 0,
+        'Total cal!G20': 1,
+      },
+    } as any)
+    if (qtnNoSffu.includeStartSffu || qtnNoSffu.totalFaces !== 8 || qtnNoSffu.endUnitPref !== 'dfmu_door') {
+      failures153.push(`No-SFFU QTN extraction mismatch: startSffu=${qtnNoSffu.includeStartSffu}, faces=${qtnNoSffu.totalFaces}, end=${qtnNoSffu.endUnitPref}`)
+    }
+
+    // 4. UI Save Layout + CAD Activity Log wiring
+    const cadSrc153 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    const actSrc153 = fs.readFileSync('src/components/pages/ActivityPage.tsx', 'utf8')
+    if (
+      !cadSrc153.includes('handleSaveCadLayout') ||
+      !cadSrc153.includes('Save CAD') ||
+      !cadSrc153.includes('Activity Log') ||
+      !cadSrc153.includes('api.activityList') ||
+      !cadSrc153.includes('findBestBayScenarios') ||
+      !cadSrc153.includes("handleDepthMm: '200'") ||
+      !cadSrc153.includes("handleGapMm: '600'") ||
+      !cadSrc153.includes("baseTrackMm: '160'") ||
+      !actSrc153.includes("'CAD Saved'")
+    ) {
+      failures153.push('CadLayoutPage or ActivityPage missing Save CAD, Activity Log, 160mm track/trolley, or 200+600 handle defaults')
+    }
+
+    if (failures153.length === 0) {
+      logResult(153, 'CAD Direct Height/Faces/Tracks, 160mm Base, 200+600 Handle, Save & Activity Log', 'PASSED',
+        'Verified direct QTN/custom height calc, 160mm Trolley+Track deduction, 200mm handle + 600mm clear space, 1170/915/750 best bay splitter, exact QTN faces/depths/tracks, and Save + Activity Log.')
+    } else {
+      logResult(153, 'CAD Direct Height/Faces/Tracks, 160mm Base, 200+600 Handle, Save & Activity Log', 'FAILED', failures153.join(' | '))
+    }
+  } catch (e) {
+    logResult(153, 'CAD Direct Height/Faces/Tracks, 160mm Base, 200+600 Handle, Save & Activity Log', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 154: Staff Shared Quotation Access (Case/@/Wildcard/Client/Multi-FY/Pending-Order + Lock Release)
+  // -------------------------------------------------------------------------
+  try {
+    const { isQuotationSharedWithUser } = await import('../src/lib/clientDirectory')
+    const failures154: string[] = []
+
+    if (
+      !isQuotationSharedWithUser(['@Staff1'], 'staff1', 'u-1') ||
+      !isQuotationSharedWithUser([' * '], 'staff1', 'u-1') ||
+      !isQuotationSharedWithUser(['ALL'], 'staff1', 'u-1') ||
+      !isQuotationSharedWithUser(['U-1'], 'staff1', 'u-1') ||
+      isQuotationSharedWithUser(['other'], 'staff1', 'u-1')
+    ) {
+      failures154.push('isQuotationSharedWithUser failed case/@/wildcard normalization')
+    }
+
+    const projectsSrc154 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const dashboardSrc154 = fs.readFileSync('src/components/pages/Dashboard.tsx', 'utf8')
+    const workspaceSrc154 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const schemaSrc154 = fs.readFileSync('supabase/schema.sql', 'utf8')
+    const patchSrc154 = fs.readFileSync('supabase/patch_shared_qtn_staff_access.sql', 'utf8')
+    const edgeSrc154 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
+
+    if (
+      projectsSrc154.includes("isSharedWithMe && (p.status?.toLowerCase() === 'approved' || isWonOrderStatus(p.status))") ||
+      !projectsSrc154.includes("!(scopeFilter === 'shared' && !fyUserEdited)") ||
+      !projectsSrc154.includes('const effectiveShared = getEffectiveProjectSharedWith(p, savedClients)')
+    ) {
+      failures154.push('ProjectsPage shared quotation visibility or FY filter guard not updated')
+    }
+    if (!dashboardSrc154.includes('isQuotationSharedWithUser(effectiveShared, session.username, session.user_id)')) {
+      failures154.push('Dashboard missing normalized shared quotation helper')
+    }
+    if (!workspaceSrc154.includes('if (acquiredLockHere && activeLockProjectIdRef.current === projectId)')) {
+      failures154.push('Workspace missing lock cleanup on failed projectGet')
+    }
+    if (
+      !schemaSrc154.includes('function public._is_json_array_shared_with') ||
+      !patchSrc154.includes('function public._is_json_array_shared_with') ||
+      !patchSrc154.includes('create or replace function public.project_get') ||
+      !patchSrc154.includes('create or replace function public.project_acquire_lock') ||
+      !edgeSrc154.includes("replace(/^@+/, '')")
+    ) {
+      failures154.push('SQL schema/patch or Edge Function missing _is_json_array_shared_with normalization')
+    }
+
+    if (failures154.length === 0) {
+      logResult(154, 'Staff Shared Quotation Access (Case/@/Wildcard/Client/Multi-FY/Pending-Order + Lock Release)', 'PASSED',
+        'Verified @/case/wildcard share matching across frontend, Edge Function & SQL (_is_json_array_shared_with), ProjectsPage pending_order/multi-FY shared visibility, Dashboard alignment, and Workspace lock release on failed open.')
+    } else {
+      logResult(154, 'Staff Shared Quotation Access (Case/@/Wildcard/Client/Multi-FY/Pending-Order + Lock Release)', 'FAILED', failures154.join(' | '))
+    }
+  } catch (e) {
+    logResult(154, 'Staff Shared Quotation Access (Case/@/Wildcard/Client/Multi-FY/Pending-Order + Lock Release)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

@@ -103,6 +103,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   const [selectionMode, setSelectionMode] = useState(false)
   const currentFy = useMemo(() => getFiscalYear(), [])
   const [selectedFys, setSelectedFys] = useState<string[]>(() => [getFiscalYear()])
+  const [fyUserEdited, setFyUserEdited] = useState(false)
   const [fyDropdownOpen, setFyDropdownOpen] = useState(false)
   const fyDropdownRef = useRef<HTMLDivElement>(null)
 
@@ -128,10 +129,12 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   }, [projects, currentFy])
 
   const toggleAllFys = () => {
+    setFyUserEdited(true)
     setSelectedFys((prev) => (prev.includes('ALL') ? [currentFy] : ['ALL']))
   }
 
   const toggleSingleFy = (fy: string) => {
+    setFyUserEdited(true)
     setSelectedFys((prev) => {
       if (prev.includes('ALL')) {
         return [fy]
@@ -331,24 +334,26 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
   const { myProjectsCount, sharedProjectsCount } = useMemo(() => {
     let mine = 0
     let shared = 0
+    const uLow = (session.username || '').trim().toLowerCase()
+    const idLow = (session.user_id || '').trim().toLowerCase()
     for (const p of projects) {
       if (!showArchived && p.is_archived) continue
-      const sharedList = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
+      const effectiveShared = getEffectiveProjectSharedWith(p, savedClients)
+      const creatorLow = String(p.created_by || '').trim().toLowerCase()
+      const isMine = (Boolean(uLow) && creatorLow === uLow) || (Boolean(idLow) && creatorLow === idLow)
       const isSharedWithMe =
-        isQuotationSharedWithUser(sharedList, session.username, session.user_id) &&
-        p.created_by !== session.username &&
-        p.created_by !== session.user_id
+        !isMine && isQuotationSharedWithUser(effectiveShared, session.username, session.user_id)
 
       if (isSharedWithMe) {
         if (p.status?.toLowerCase() !== 'approved') {
           shared++
         }
-      } else if (p.created_by === session.username || p.created_by === session.user_id) {
+      } else if (isMine) {
         mine++
       }
     }
     return { myProjectsCount: mine, sharedProjectsCount: shared }
-  }, [projects, showArchived, session.username, session.user_id])
+  }, [projects, savedClients, showArchived, session.username, session.user_id])
 
   const remindersCount = useMemo(() => {
     return projects.filter((p) => p.summary?.reminder && !p.summary.reminder.dismissed).length
@@ -374,26 +379,25 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
 
   const filteredProjects = useMemo(() => {
     const q = debouncedSearch.toLowerCase().trim()
+    const uLow = (session.username || '').trim().toLowerCase()
+    const idLow = (session.user_id || '').trim().toLowerCase()
     return (projects || [])
       .filter((p) => {
-        const sharedList = (p.summary?.shared_with || (p as any).shared_with) as string[] | undefined
+        const effectiveShared = getEffectiveProjectSharedWith(p, savedClients)
+        const creatorLow = String(p.created_by || '').trim().toLowerCase()
+        const isMine = (Boolean(uLow) && creatorLow === uLow) || (Boolean(idLow) && creatorLow === idLow)
         const isSharedWithMe =
-          isQuotationSharedWithUser(sharedList, session.username, session.user_id) &&
-          p.created_by !== session.username &&
-          p.created_by !== session.user_id
+          !isMine && isQuotationSharedWithUser(effectiveShared, session.username, session.user_id)
 
-        const isMine =
-          p.created_by === session.user_id ||
-          p.created_by === session.username
-
-        // Staff can only see their own projects and active/quoted projects shared with them (approved quotations removed from shared view)
+        // Staff can only see their own projects and active/shared projects shared with them (approved quotations removed from shared view)
         if (!isAdminOrOwner) {
           if (!isMine && !isSharedWithMe) return false
-          if (isSharedWithMe && (p.status?.toLowerCase() === 'approved' || isWonOrderStatus(p.status))) return false
+          if (isSharedWithMe && p.status?.toLowerCase() === 'approved') return false
         }
 
-        // Financial Year filter (default: current FY only; user can select 'ALL' or multiple FYs)
-        if (!matchesFiscalYearFilter(p, selectedFys)) return false
+        // Financial Year filter (default: current FY only; user can select 'ALL' or multiple FYs;
+        // when viewing Shared with Me without an explicit FY pick, show all shared quotations across FYs)
+        if (!(scopeFilter === 'shared' && !fyUserEdited) && !matchesFiscalYearFilter(p, selectedFys)) return false
 
         // Custom date range filter (From / To)
         if ((dateFrom || dateTo) && !matchesDateRange(p.updated_at || p.created_at, dateFrom, dateTo)) return false
@@ -1632,6 +1636,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                     type="button"
                     className="link-inline tiny"
                     onClick={() => {
+                      setFyUserEdited(false)
                       setSelectedFys([currentFy])
                       setFyDropdownOpen(false)
                     }}

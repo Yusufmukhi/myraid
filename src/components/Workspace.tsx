@@ -849,6 +849,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   // Open an existing project and switch to calculator
   const handleOpenProject = async (projectId: string) => {
     if (isRestrictedPortalRole) return
+    let acquiredLockHere = false
     try {
       const existingRow = projects.find((item) => item.id === projectId)
       const lockRes = await api.projectAcquireLock(session.token, projectId)
@@ -860,6 +861,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         void loadProjects(undefined, { silent: true })
         return
       }
+      acquiredLockHere = true
       if (activeLockProjectIdRef.current && activeLockProjectIdRef.current !== projectId) {
         const prevLock = activeLockProjectIdRef.current
         void api.projectReleaseLock(session.token, prevLock)
@@ -912,6 +914,10 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setTab('calculator')
       setNavOpen(false)
     } catch (e) {
+      if (acquiredLockHere && activeLockProjectIdRef.current === projectId) {
+        activeLockProjectIdRef.current = null
+        void api.projectReleaseLock(session.token, projectId)
+      }
       toast((e as Error).message, 'err')
     }
   }
