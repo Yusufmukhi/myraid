@@ -10093,6 +10093,7 @@ async function runAllTests() {
       solveCompactorCadLayouts,
       buildCompactorDxfString,
       parseDxfEntities,
+      extractQtnSpecsForCad,
     } = await import('../src/lib/cadLayoutEngine')
     const failures150: string[] = []
 
@@ -10163,6 +10164,65 @@ async function runAllTests() {
       failures150.push(`Invalid DXF output: lines=${dxfLines.length}, entities=${parsedOut.entities.length}`)
     }
 
+    const openFloor = solveCompactorCadLayouts({
+      roomX: 0,
+      roomY: 0,
+      roomH: 2240,
+      doors: [{ wall: 'left', offset: 0, width: 900, swing: 'inward', gap: 0 }],
+      allowedBays: [915],
+      autoBays: true,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleGapMm: 550,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 4,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Open Floor QTN',
+      dwgNo: 'QTN-100',
+    })[0]
+    const openDxf = buildCompactorDxfString(openFloor)
+    if (!openFloor || openFloor.hasRoom || openFloor.clashes.length > 0 || !openDxf.includes('OPEN FLOOR (NO ROOM)') || openFloor.heightMm !== 2200) {
+      failures150.push(`Open-Floor 0x0 mismatch: hasRoom=${openFloor?.hasRoom}, clashes=${openFloor?.clashes?.length}, ht=${openFloor?.heightMm}`)
+    }
+
+    const qtnExtracted = extractQtnSpecsForCad({
+      name: 'QTN-505',
+      inputs: {
+        'Total cal!A3': 6,
+        'Total cal!B3': 5,
+        'Total cal!C3': 2200,
+        'Total cal!D3': 2745,
+        'Total cal!E3': 610,
+        'Total cal!E11': 330,
+        'Total cal!G4': 4,
+        'Total cal!G8': 1,
+        'Total cal!G12': 1,
+        'Total cal!I3': 3,
+      },
+      summary: {
+        client_info: { buyer_name: 'ACME CORP', qtn_no: 'QTN NO 505' },
+      },
+    } as any)
+    if (
+      qtnExtracted.bayWidths.join(',') !== '915,915,915' ||
+      qtnExtracted.compartments !== 5 ||
+      qtnExtracted.systemHeightMm !== 2200 ||
+      qtnExtracted.dfmuQty !== 4 ||
+      qtnExtracted.endUnitPref !== 'sfmu' ||
+      qtnExtracted.trackCount !== 3
+    ) {
+      failures150.push(`extractQtnSpecsForCad mismatch: ${JSON.stringify(qtnExtracted)}`)
+    }
+
     const navSrc150 = fs.readFileSync(path.join(process.cwd(), 'src/components/Navigation.tsx'), 'utf8')
     const wsSrc150 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
     if (!navSrc150.includes("onSelectTab('cad_studio')") || !navSrc150.includes('isAdminOrOwner')) {
@@ -10174,7 +10234,7 @@ async function runAllTests() {
 
     if (failures150.length === 0) {
       logResult(150, 'Admin-Only CAD (.DXF) Studio & Compactor Layout Solver', 'PASSED',
-        'Verified Kalamiti 1928 (39 Body, 3000/2940 height), 9ft -40/-60/÷compartments math, 400 mm track spacing, balanced AC1009 DXF generation, and strict isAdminOrOwner gating in Navigation & Workspace.')
+        'Verified Kalamiti 1928, 9ft -40/-60/÷compartments math, Open-Floor 0x0 mode, extractQtnSpecsForCad parity (bays/compartments/DFMU/tracks), balanced AC1009 DXF generation, and strict isAdminOrOwner gating.')
     } else {
       logResult(150, 'Admin-Only CAD (.DXF) Studio & Compactor Layout Solver', 'FAILED', failures150.join(' | '))
     }
