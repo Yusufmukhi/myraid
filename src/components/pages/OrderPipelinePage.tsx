@@ -30,7 +30,9 @@ import {
   computeOrderBodyTotal,
   computeOrderFinancials,
   formatOrderColorSummary,
+  getFiscalYearSortKey,
   getFloorTaskProgress,
+  getOrderFiscalYear,
   getOrderNumberSeq,
   getOrderStageColors,
   isSpecialDiscountProject,
@@ -47,6 +49,7 @@ import {
   validateDispatchOrder,
 } from '../../lib/orderWorkflow'
 import { isFloorOperatorRole } from '../../lib/permissions'
+import { getFiscalYear } from '../../lib/revision'
 import {
   fetchClientsFromSupabase,
   getEffectiveProjectSharedWith,
@@ -172,6 +175,9 @@ export function OrderPipelinePage({
   const [dateToFilter, setDateToFilter] = useState<string>(() =>
     getViewState<string>('order_pipeline:dateTo', ''),
   )
+  const [fyFilter, setFyFilter] = useState<string>(() =>
+    getViewState<string>('order_pipeline:fyFilter', 'all'),
+  )
   const [sortMode, setSortMode] = useState<PipelineSortMode>(() =>
     getViewState<PipelineSortMode>('order_pipeline:sortMode', 'default'),
   )
@@ -208,6 +214,9 @@ export function OrderPipelinePage({
   useEffect(() => {
     setViewState('order_pipeline:dateTo', dateToFilter)
   }, [dateToFilter])
+  useEffect(() => {
+    setViewState('order_pipeline:fyFilter', fyFilter)
+  }, [fyFilter])
   useEffect(() => {
     setViewState('order_pipeline:sortMode', sortMode)
   }, [sortMode])
@@ -468,9 +477,12 @@ export function OrderPipelinePage({
               : details.assigned_to
                 ? `@${details.assigned_to}`
                 : '—'
+      const qtnNo = resolveQtnNo(p)
+      const orderFy = getOrderFiscalYear(p, details)
       return {
         project: p,
         details,
+        orderFy,
         amounts,
         financials,
         isNoGst,
@@ -480,7 +492,7 @@ export function OrderPipelinePage({
         officeStaffLabel,
         clientName: resolveClientName(p),
         referralSource: resolveProjectReferralSource(p, savedClients),
-        qtnNo: resolveQtnNo(p),
+        qtnNo,
         progress: getFloorTaskProgress(details),
       }
     },
@@ -509,8 +521,18 @@ export function OrderPipelinePage({
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b))
   }, [savedClients, scopedProjects])
 
+  const orderFyOptions = useMemo(() => {
+    const set = new Set<string>([getFiscalYear()])
+    for (const p of scopedProjects) {
+      const fy = getOrderFiscalYear(p, p.summary?.order_details)
+      if (fy) set.add(fy)
+    }
+    return Array.from(set).sort((a, b) => getFiscalYearSortKey(b) - getFiscalYearSortKey(a))
+  }, [scopedProjects])
+
   const activeFilterCount = useMemo(() => {
     let n = 0
+    if (!isFloorOperator && fyFilter !== 'all') n++
     if (!isFloorOperator && paymentFilter !== 'all') n++
     if (!isFloorOperator && assignedFilter !== 'all') n++
     if (!isFloorOperator && fitterFilter !== 'all') n++
@@ -520,9 +542,10 @@ export function OrderPipelinePage({
     if (!isFloorOperator && (dateFromFilter || dateToFilter)) n++
     if (sortMode !== 'default') n++
     return n
-  }, [isFloorOperator, isOffice, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, referralFilter, dateFromFilter, dateToFilter, sortMode])
+  }, [isFloorOperator, isOffice, fyFilter, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, referralFilter, dateFromFilter, dateToFilter, sortMode])
 
   const resetPipelineFilters = () => {
+    setFyFilter('all')
     setPaymentFilter('all')
     setAssignedFilter('all')
     setFitterFilter('all')
@@ -537,6 +560,7 @@ export function OrderPipelinePage({
   const matchesPipelineFilters = useCallback(
     (row: ReturnType<typeof getEnrichedOrder>, stage: 'pending' | 'manufacturing' | 'dispatched' | 'completed' | 'payments'): boolean => {
       if (isFloorOperator) return true
+      if (fyFilter !== 'all' && row.orderFy !== fyFilter) return false
       if (paymentFilter === 'due' && row.financials.balanceAmount <= 0) return false
       if (paymentFilter === 'settled' && row.financials.balanceAmount > 0) return false
       if (assignedFilter !== 'all') {
@@ -591,7 +615,7 @@ export function OrderPipelinePage({
       }
       return true
     },
-    [isFloorOperator, isOffice, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, referralFilter, dateFromFilter, dateToFilter],
+    [isFloorOperator, isOffice, fyFilter, paymentFilter, assignedFilter, fitterFilter, transporterFilter, billTypeFilter, referralFilter, dateFromFilter, dateToFilter],
   )
 
   const applyPipelineSort = useCallback(
@@ -614,13 +638,23 @@ export function OrderPipelinePage({
         )
       return [...rows].sort((a, b) => {
         if (sortMode === 'order_desc') {
-          const diff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+          const aSeq = getOrderNumberSeq(a.details.order_no)
+          const bSeq = getOrderNumberSeq(b.details.order_no)
+          if (aSeq > 0 && bSeq > 0) {
+            const fyDiff = getFiscalYearSortKey(b.orderFy) - getFiscalYearSortKey(a.orderFy)
+            if (fyDiff !== 0) return fyDiff
+          }
+          const diff = bSeq - aSeq
           return diff !== 0 ? diff : getRowDateMs(b) - getRowDateMs(a)
         }
         if (sortMode === 'order_asc') {
           const aSeq = getOrderNumberSeq(a.details.order_no)
           const bSeq = getOrderNumberSeq(b.details.order_no)
           if (aSeq === 0 && bSeq > 0) return 1
+          if (bSeq > 0 && aSeq > 0) {
+            const fyDiff = getFiscalYearSortKey(a.orderFy) - getFiscalYearSortKey(b.orderFy)
+            if (fyDiff !== 0) return fyDiff
+          }
           if (bSeq === 0 && aSeq > 0) return -1
           const diff = aSeq - bSeq
           return diff !== 0 ? diff : getRowDateMs(a) - getRowDateMs(b)
@@ -979,6 +1013,7 @@ export function OrderPipelinePage({
       if (includeStageMeta) {
         return {
           'Order No': details.order_no || '—',
+          'Financial Year': `FY ${row.orderFy}`,
           Stage: stageLabel,
           'Floor Tasks': taskProg.total > 0 ? `${taskProg.completed}/${taskProg.total} Done` : '—',
           'Order Date': details.order_date || '—',
@@ -1015,6 +1050,7 @@ export function OrderPipelinePage({
 
       return {
         'Order No': details.order_no || '—',
+        'Financial Year': `FY ${row.orderFy}`,
         'Order Date': details.order_date || '—',
         'Dispatched Date': details.dispatched_at ? String(details.dispatched_at).slice(0, 10) : '—',
         'Completed Date': details.completed_at ? String(details.completed_at).slice(0, 10) : '—',
@@ -2564,6 +2600,21 @@ export function OrderPipelinePage({
           {!isFloorOperator && (
             <>
               <label className="field-stack" style={{ margin: 0 }}>
+                <span className="field-stack-label">Financial Year</span>
+                <select
+                  className="select-input compact"
+                  value={fyFilter}
+                  onChange={(e) => setFyFilter(e.target.value)}
+                  style={{ width: '100%', fontSize: 12 }}
+                >
+                  <option value="all">All FY</option>
+                  {orderFyOptions.map((fy) => (
+                    <option key={fy} value={fy}>FY {fy}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="field-stack" style={{ margin: 0 }}>
                 <span className="field-stack-label">Payment</span>
                 <select
                   className="select-input compact"
@@ -4062,6 +4113,7 @@ export function OrderPipelinePage({
                     <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         <div className="font-mono" style={{ fontWeight: 700, color: '#0f172a' }}>{details.order_no || '—'}</div>
+                        <span className="tiny font-mono" style={{ color: '#475569' }}>FY {row.orderFy}</span>
                         <div style={{ fontSize: 11, marginTop: 1 }}>
                           {details.bill_no ? (
                             <span className="font-mono" style={{ color: '#334155' }}>Bill: {details.bill_no}</span>
@@ -4289,6 +4341,7 @@ export function OrderPipelinePage({
                     <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         <div className="font-mono" style={{ fontWeight: 700, color: '#065f46' }}>{details.order_no || '—'}</div>
+                        <span className="tiny font-mono" style={{ color: '#047857' }}>FY {row.orderFy}</span>
                         <div style={{ fontSize: 11, marginTop: 1 }}>
                           {details.bill_no ? (
                             <span className="font-mono" style={{ color: '#334155' }}>Bill: {details.bill_no}</span>

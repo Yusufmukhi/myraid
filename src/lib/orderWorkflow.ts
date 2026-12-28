@@ -1,6 +1,7 @@
 import { Project } from './api'
 import { Overrides, Workbook } from './engine'
 import { resolveQuotationAmounts } from './format'
+import { getFiscalYear, getProjectFiscalYear } from './revision'
 
 export const ORDER_PIPELINE_STATUSES = [
   'pending_order',
@@ -738,14 +739,73 @@ export function getOrderNumberSeq(orderNo?: string | null): number {
   return m ? parseInt(m[1], 10) || 0 : 0
 }
 
-export function predictNextOrderNumber(projects?: Array<Partial<Project>> | null): string {
+/**
+ * Extracts explicit FY tag from FY-prefixed Order Nos (e.g. "ORD/27-28/0001" or "ORD-27-28-0001").
+ */
+export function extractOrderFiscalYear(orderNo?: string | null): string | null {
+  const s = String(orderNo || '').trim()
+  if (!s) return null
+  const m = s.match(/^ORD[\/-](\d{2}-\d{2})(?:[\/-]|$)/i) || s.match(/\b(\d{2}-\d{2})\//)
+  return m ? m[1] : null
+}
+
+export function getFiscalYearSortKey(fy?: string | null): number {
+  const m = String(fy || '').trim().match(/^(\d{2})-(\d{2})$/)
+  return m ? parseInt(m[1], 10) * 100 + parseInt(m[2], 10) : 0
+}
+
+/**
+ * Resolves the Financial Year ("26-27", "27-28", ...) an Order belongs to:
+ * 1. Explicit FY embedded inside order_no (e.g. "ORD/27-28/0001")
+ * 2. Order/Pipeline date (order_date / pending_at / manufacturing_started_at / dispatched_at / completed_at)
+ * 3. Legacy plain "ORD-XXXX" without dates -> "26-27"
+ * 4. Quotation project FY (getProjectFiscalYear)
+ */
+export function getOrderFiscalYear(project?: Partial<Project> | null, details?: OrderDetails | null): string {
+  const od = details ?? project?.summary?.order_details
+  const explicitFromOrd = extractOrderFiscalYear(od?.order_no)
+  if (explicitFromOrd) return explicitFromOrd
+
+  const dateCandidate =
+    od?.order_date ||
+    od?.pending_at ||
+    od?.manufacturing_started_at ||
+    od?.dispatched_at ||
+    od?.completed_at
+  if (dateCandidate) {
+    return getFiscalYear(dateCandidate)
+  }
+  if (project?.created_at || project?.summary?.fy || project?.summary?.client_info?.qtn_no || project?.summary?.client_info?.date) {
+    return getProjectFiscalYear(project)
+  }
+  if (od?.order_no && /^ORD-\d+$/i.test(String(od.order_no).trim())) {
+    return '26-27'
+  }
+  return getFiscalYear()
+}
+
+export function predictNextOrderNumber(
+  projects?: Array<Partial<Project>> | null,
+  targetDate?: Date | string,
+): string {
+  const targetFy = getFiscalYear(targetDate)
   let maxSeq = 0
   for (const p of projects || []) {
-    const seq = getOrderNumberSeq(p?.summary?.order_details?.order_no)
+    const od = p?.summary?.order_details
+    if (!od?.order_no) continue
+    const ordFy = getOrderFiscalYear(p, od)
+    if (ordFy !== targetFy) continue
+    const seq = getOrderNumberSeq(od.order_no)
     if (seq > maxSeq) maxSeq = seq
   }
-  const nextSeq = Math.max(maxSeq + 1, 240)
-  return `ORD-${String(nextSeq).padStart(4, '0')}`
+
+  // Keep FY 26-27 sequence floor at 240 (ORD-0240+); reset to 0001 cleanly on every subsequent FY
+  if (targetFy === '26-27') {
+    const nextSeq = Math.max(maxSeq + 1, 240)
+    return `ORD-${String(nextSeq).padStart(4, '0')}`
+  }
+  const nextSeq = maxSeq + 1
+  return `ORD/${targetFy}/${String(nextSeq).padStart(4, '0')}`
 }
 
 export function sortOrdersNewestFirst<T extends { project: Project; details: OrderDetails }>(
@@ -757,6 +817,17 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
     const t = new Date(iso).getTime()
     return Number.isNaN(t) ? 0 : t
   }
+  const compareOrderNoDesc = (a: T, b: T): number => {
+    const aSeq = getOrderNumberSeq(a.details.order_no)
+    const bSeq = getOrderNumberSeq(b.details.order_no)
+    if (aSeq > 0 && bSeq > 0) {
+      const fyDiff =
+        getFiscalYearSortKey(getOrderFiscalYear(b.project, b.details)) -
+        getFiscalYearSortKey(getOrderFiscalYear(a.project, a.details))
+      if (fyDiff !== 0) return fyDiff
+    }
+    return bSeq - aSeq
+  }
   return [...rows].sort((a, b) => {
     if (stage === 'manufacturing') {
       const aSort = typeof a.details.sort_order === 'number' && Number.isFinite(a.details.sort_order) ? a.details.sort_order : null
@@ -766,7 +837,7 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
       }
       if (aSort === null && bSort !== null) return -1
       if (aSort !== null && bSort === null) return 1
-      const seqDiff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+      const seqDiff = compareOrderNoDesc(a, b)
       if (seqDiff !== 0) return seqDiff
       const mfgDiff =
         toMs(b.details.manufacturing_started_at || b.project.updated_at || b.project.created_at) -
@@ -774,7 +845,7 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
       return mfgDiff
     }
     if (stage === 'dispatched' || stage === 'completed') {
-      const seqDiff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+      const seqDiff = compareOrderNoDesc(a, b)
       if (seqDiff !== 0) return seqDiff
       const timeB = stage === 'completed'
         ? (b.details.completed_at || b.details.dispatched_at || b.project.updated_at)
@@ -784,7 +855,7 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
         : (a.details.dispatched_at || a.project.updated_at)
       return toMs(timeB) - toMs(timeA)
     }
-    const pendingSeqDiff = getOrderNumberSeq(b.details.order_no) - getOrderNumberSeq(a.details.order_no)
+    const pendingSeqDiff = compareOrderNoDesc(a, b)
     if (pendingSeqDiff !== 0) return pendingSeqDiff
     const pendDiff =
       toMs(b.details.pending_at || b.details.order_date || b.project.updated_at || b.project.created_at) -
@@ -794,7 +865,7 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
 }
 
 /**
- * Sorts an entire multi-stage Order Pipeline list strictly by Order No sequence
+ * Sorts an entire multi-stage Order Pipeline list strictly by (FY, Order No) sequence
  * (putting numbered orders ahead of unnumbered ones, descending by default).
  */
 export function sortPipelineOrdersByOrderNo<T extends { project: Project; details: OrderDetails }>(
@@ -823,8 +894,15 @@ export function sortPipelineOrdersByOrderNo<T extends { project: Project; detail
     const bSeq = getOrderNumberSeq(b.details.order_no)
     if (aSeq > 0 && bSeq === 0) return -1
     if (bSeq > 0 && aSeq === 0) return 1
-    if (aSeq !== bSeq) {
-      return direction === 'asc' ? aSeq - bSeq : bSeq - aSeq
+    if (aSeq > 0 && bSeq > 0) {
+      const aFy = getFiscalYearSortKey(getOrderFiscalYear(a.project, a.details))
+      const bFy = getFiscalYearSortKey(getOrderFiscalYear(b.project, b.details))
+      if (aFy !== bFy) {
+        return direction === 'asc' ? aFy - bFy : bFy - aFy
+      }
+      if (aSeq !== bSeq) {
+        return direction === 'asc' ? aSeq - bSeq : bSeq - aSeq
+      }
     }
     const aStr = String(a.details.order_no || '').trim()
     const bStr = String(b.details.order_no || '').trim()
