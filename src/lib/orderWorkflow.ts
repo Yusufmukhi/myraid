@@ -794,6 +794,48 @@ export function sortOrdersNewestFirst<T extends { project: Project; details: Ord
 }
 
 /**
+ * Sorts an entire multi-stage Order Pipeline list strictly by Order No sequence
+ * (putting numbered orders ahead of unnumbered ones, descending by default).
+ */
+export function sortPipelineOrdersByOrderNo<T extends { project: Project; details: OrderDetails }>(
+  rows: T[],
+  direction: 'desc' | 'asc' = 'desc',
+): T[] {
+  const toMs = (iso?: string | null) => {
+    if (!iso) return 0
+    const t = new Date(iso).getTime()
+    return Number.isNaN(t) ? 0 : t
+  }
+  const getDateMs = (r: T) =>
+    toMs(
+      r.details.order_date ||
+        r.details.pending_at ||
+        r.details.manufacturing_started_at ||
+        r.details.ready_at ||
+        r.details.dispatched_at ||
+        r.details.completed_at ||
+        r.project.updated_at ||
+        r.project.created_at,
+    )
+
+  return [...rows].sort((a, b) => {
+    const aSeq = getOrderNumberSeq(a.details.order_no)
+    const bSeq = getOrderNumberSeq(b.details.order_no)
+    if (aSeq > 0 && bSeq === 0) return -1
+    if (bSeq > 0 && aSeq === 0) return 1
+    if (aSeq !== bSeq) {
+      return direction === 'asc' ? aSeq - bSeq : bSeq - aSeq
+    }
+    const aStr = String(a.details.order_no || '').trim()
+    const bStr = String(b.details.order_no || '').trim()
+    if (aStr !== bStr) {
+      return direction === 'asc' ? aStr.localeCompare(bStr) : bStr.localeCompare(aStr)
+    }
+    return direction === 'asc' ? getDateMs(a) - getDateMs(b) : getDateMs(b) - getDateMs(a)
+  })
+}
+
+/**
  * Returns valid step-by-step status dropdown options for a quotation.
  * Quoted / Negotiating -> Pending Order -> (Manufacturing -> Ready -> Dispatched in Order Pipeline).
  */

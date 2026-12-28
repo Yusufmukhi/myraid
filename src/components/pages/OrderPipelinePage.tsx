@@ -42,6 +42,7 @@ import {
   removeOrderPayment,
   resolveOrderColorParts,
   sortOrdersNewestFirst,
+  sortPipelineOrdersByOrderNo,
   updateFloorTaskNote,
   validateDispatchOrder,
 } from '../../lib/orderWorkflow'
@@ -178,6 +179,7 @@ export function OrderPipelinePage({
   const [payStageFilter, setPayStageFilter] = useState<'all' | 'pending' | 'manufacturing' | 'dispatched' | 'completed' | 'hold_cancel'>('all')
   const [exportingPayments, setExportingPayments] = useState(false)
   const [exportingCompleted, setExportingCompleted] = useState(false)
+  const [exportingPipeline, setExportingPipeline] = useState(false)
 
   useEffect(() => {
     setViewState('order_pipeline:showFilters', showFilters)
@@ -745,6 +747,46 @@ export function OrderPipelinePage({
     return applyPipelineSort(rows, 'completed')
   }, [isFloorOperator, isOffice, scopedProjects, search, savedClients, members, getEnrichedOrder, matchesPipelineFilters, applyPipelineSort])
 
+  const allPipelineExportRows = useMemo(() => {
+    if (isFloorOperator) return []
+    const q = search.trim().toLowerCase()
+    const rows = scopedProjects
+      .filter((p) => {
+        if (p.is_archived) return false
+        const st = String(p.status || '').toLowerCase()
+        if (st === 'cancelled' || st === 'quoted' || st === 'negotiating' || st === 'draft' || st === 'shared' || st === 'lost' || st === 'loss') {
+          return false
+        }
+        const isPending = st === 'pending_order' || st === 'won' || st === 'approved'
+        const isMfg = st === 'manufacturing' || st === 'ready' || st === 'on_hold'
+        const isDisp = st === 'dispatched'
+        const isComp = st === 'completed'
+        if (!isPending && !isMfg && !isDisp && !isComp) return false
+        if (isOffice && (isPending || isComp)) return false
+        if (!q) return true
+        const od = p.summary?.order_details || {}
+        const remNote = p.summary?.reminder?.note || ''
+        const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
+        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.completion_note || ''} ${od.hold_reason || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+          .toLowerCase()
+          .includes(q)
+      })
+      .map(getEnrichedOrder)
+      .filter((row) => {
+        const st = String(row.project.status || '').toLowerCase()
+        const filterStage: 'pending' | 'manufacturing' | 'dispatched' | 'completed' =
+          st === 'completed'
+            ? 'completed'
+            : st === 'dispatched'
+              ? 'dispatched'
+              : st === 'manufacturing' || st === 'ready' || st === 'on_hold'
+                ? 'manufacturing'
+                : 'pending'
+        return matchesPipelineFilters(row, filterStage)
+      })
+    return sortPipelineOrdersByOrderNo(rows, sortMode === 'order_asc' ? 'asc' : 'desc')
+  }, [isFloorOperator, isOffice, scopedProjects, search, savedClients, members, wb, getEnrichedOrder, matchesPipelineFilters, sortMode])
+
   const paymentLedgerRows = useMemo(() => {
     if (isFloorOperator) return []
     const q = search.trim().toLowerCase()
@@ -922,22 +964,26 @@ export function OrderPipelinePage({
     }
   }
 
-  const handleExportCompletedExcel = async () => {
-    if (completedOrders.length === 0) {
-      toast('No completed orders match the current filter', 'err')
-      return
-    }
-    setExportingCompleted(true)
-    try {
-      const mod = await import('xlsx-js-style')
-      const XLSX = (mod as any).default || mod
-      const rows = completedOrders.map((row) => {
-        const { project: p, details, financials, heightStr, bodyTotal, clientName, referralSource, qtnNo, sharedLabel, isNoGst } = row
-        const colorParts = resolveOrderColorParts(details)
-        const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
+  const buildOrderExportRow = useCallback(
+    (row: ReturnType<typeof getEnrichedOrder>, includeStageMeta = false) => {
+      const { project: p, details, financials, heightStr, bodyTotal, clientName, referralSource, qtnNo, sharedLabel, isNoGst } = row
+      const colorParts = resolveOrderColorParts(details)
+      const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
+      const st = String(p.status || '').toLowerCase()
+      const stageLabel =
+        st === 'ready'
+          ? 'Ready to Dispatch'
+          : formatPipelineStageLabel(p.status)
+      const taskProg = getFloorTaskProgress(details)
+
+      if (includeStageMeta) {
         return {
           'Order No': details.order_no || '—',
+          Stage: stageLabel,
+          'Floor Tasks': taskProg.total > 0 ? `${taskProg.completed}/${taskProg.total} Done` : '—',
           'Order Date': details.order_date || '—',
+          'Mfg Started Date': details.manufacturing_started_at ? String(details.manufacturing_started_at).slice(0, 10) : '—',
+          'Ready Date': details.ready_at ? String(details.ready_at).slice(0, 10) : '—',
           'Dispatched Date': details.dispatched_at ? String(details.dispatched_at).slice(0, 10) : '—',
           'Completed Date': details.completed_at ? String(details.completed_at).slice(0, 10) : '—',
           'QTN No': qtnNo,
@@ -947,7 +993,7 @@ export function OrderPipelinePage({
           'PI No': details.pi_no || '—',
           'PO No': details.po_no || '—',
           'Bill No': details.bill_no || '—',
-          'Bill Type': isNoGst ? 'Special Discount' : 'GST',
+          ...(!isOffice ? { 'Bill Type': isNoGst ? 'Special Discount' : 'GST' } : {}),
           Height: heightStr || '—',
           'Body Total': bodyTotal || 0,
           Color: formatOrderColorSummary(details) || '—',
@@ -963,9 +1009,54 @@ export function OrderPipelinePage({
           'Balance Left (INR)': financials.balanceAmount,
           'Payment Status': isSettled ? 'Settled' : financials.balanceAmount > 0 ? 'Due' : 'Settled',
           'Special Notes': details.special_notes || '',
-          'Completion Note': details.completion_note || '',
+          'Stage / Completion Note': details.completion_note || details.hold_reason || '',
         }
-      })
+      }
+
+      return {
+        'Order No': details.order_no || '—',
+        'Order Date': details.order_date || '—',
+        'Dispatched Date': details.dispatched_at ? String(details.dispatched_at).slice(0, 10) : '—',
+        'Completed Date': details.completed_at ? String(details.completed_at).slice(0, 10) : '—',
+        'QTN No': qtnNo,
+        'Quotation Name': p.name || qtnNo,
+        Client: clientName,
+        Reference: referralSource || '—',
+        'PI No': details.pi_no || '—',
+        'PO No': details.po_no || '—',
+        'Bill No': details.bill_no || '—',
+        'Bill Type': isNoGst ? 'Special Discount' : 'GST',
+        Height: heightStr || '—',
+        'Body Total': bodyTotal || 0,
+        Color: formatOrderColorSummary(details) || '—',
+        'Body Color': colorParts.bodyColor || '—',
+        'Trolley Color': colorParts.trolleyColor || '—',
+        'Drive Color': colorParts.driveColor || '—',
+        Fitter: details.fitter_name || '—',
+        Transportation: details.transporter_name || '—',
+        'Assigned Staff': details.assigned_to || '—',
+        'Shared With': sharedLabel || '—',
+        'Total Amount (INR)': financials.totalAmount,
+        'Paid Amount (INR)': financials.paidAmount,
+        'Balance Left (INR)': financials.balanceAmount,
+        'Payment Status': isSettled ? 'Settled' : financials.balanceAmount > 0 ? 'Due' : 'Settled',
+        'Special Notes': details.special_notes || '',
+        'Completion Note': details.completion_note || '',
+      }
+    },
+    [isOffice],
+  )
+
+  const handleExportCompletedExcel = async () => {
+    if (completedOrders.length === 0) {
+      toast('No completed orders match the current filter', 'err')
+      return
+    }
+    setExportingCompleted(true)
+    try {
+      const mod = await import('xlsx-js-style')
+      const XLSX = (mod as any).default || mod
+      const rows = completedOrders.map((row) => buildOrderExportRow(row, false))
       const ws = XLSX.utils.json_to_sheet(rows)
       const wbOut = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wbOut, ws, 'Completed Orders')
@@ -976,6 +1067,33 @@ export function OrderPipelinePage({
       toast((e as Error).message || 'Failed to export completed orders', 'err')
     } finally {
       setExportingCompleted(false)
+    }
+  }
+
+  const handleExportPipelineExcel = async () => {
+    if (allPipelineExportRows.length === 0) {
+      toast('No pipeline orders match the current filter', 'err')
+      return
+    }
+    setExportingPipeline(true)
+    try {
+      const mod = await import('xlsx-js-style')
+      const XLSX = (mod as any).default || mod
+      const rows = allPipelineExportRows.map((row) => buildOrderExportRow(row, true))
+      const ws = XLSX.utils.json_to_sheet(rows)
+      const headers = Object.keys(rows[0] || {})
+      ws['!cols'] = headers.map((h) => ({
+        wch: Math.min(36, Math.max(h.length + 3, ...rows.slice(0, 100).map((r: any) => String(r[h] ?? '').length + 2))),
+      }))
+      const wbOut = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wbOut, ws, 'Order Pipeline')
+      const today = new Date().toISOString().slice(0, 10)
+      XLSX.writeFile(wbOut, `Order_Pipeline_${today}.xlsx`)
+      toast(`Exported ${rows.length} pipeline order${rows.length === 1 ? '' : 's'} by Order No`)
+    } catch (e) {
+      toast((e as Error).message || 'Failed to export order pipeline', 'err')
+    } finally {
+      setExportingPipeline(false)
     }
   }
 
@@ -2403,6 +2521,18 @@ export function OrderPipelinePage({
           >
             {loading ? 'Refreshing…' : '🔄 Refresh'}
           </button>
+          {!isFloorOperator && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={handleExportPipelineExcel}
+              disabled={exportingPipeline || allPipelineExportRows.length === 0}
+              title="Download entire Order Pipeline (Pending, Manufacturing, Ready, Dispatched, Completed) in Excel sorted by Order No"
+              style={{ fontSize: 12 }}
+            >
+              {exportingPipeline ? 'Exporting…' : `⬇ Export Pipeline (${allPipelineExportRows.length})`}
+            </button>
+          )}
           {(isAdminOrOwner || isStaffMember) && (
             <button
               type="button"
