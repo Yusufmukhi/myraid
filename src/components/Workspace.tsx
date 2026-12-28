@@ -2595,6 +2595,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
           {tab === 'cad_studio' && isAdminOrOwner && (
             <CadLayoutPage
               session={session}
+              orgId={org.id}
               wb={baseWb}
               projects={projects}
               currentProject={currentProject}

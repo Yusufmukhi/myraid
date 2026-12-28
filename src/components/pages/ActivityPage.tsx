@@ -1222,10 +1222,13 @@ function isFloorProductionUpdate(details?: any, actorRole?: string): boolean {
 function getActionShortTag(action: string, details?: any, actorRole?: string): string {
   switch (action) {
     case 'project_created': return 'Created'
-    case 'pdf_downloaded': return 'PDF Download'
+    case 'pdf_downloaded':
+      return details?.source === 'cad_studio' || details?.log_kind === 'cad_layout' ? 'CAD Export' : 'PDF Download'
     case 'excel_downloaded': return 'Excel Download'
-    case 'pdf_saved': return 'Edit PDF'
+    case 'pdf_saved':
+      return details?.source === 'cad_studio' || details?.log_kind === 'cad_layout' ? 'CAD Saved' : 'Edit PDF'
     case 'project_updated': {
+      if (details?.source === 'cad_studio' || details?.log_kind === 'cad_layout') return 'CAD Saved'
       if (isFloorProductionUpdate(details, actorRole)) return 'Production'
       if (
         details?.log_kind === 'order_pipeline' ||
@@ -1267,8 +1270,14 @@ function getActionMeta(action: string, details?: any, actorRole?: string): { bad
     case 'excel_downloaded':
       return { badgeClass: 'badge-indigo', label: 'downloaded' }
     case 'pdf_saved':
-      return { badgeClass: 'badge-blue', label: 'saved quotation details' }
+      return {
+        badgeClass: 'badge-blue',
+        label: details?.source === 'cad_studio' || details?.log_kind === 'cad_layout' ? 'saved CAD layout' : 'saved quotation details',
+      }
     case 'project_updated': {
+      if (details?.source === 'cad_studio' || details?.log_kind === 'cad_layout') {
+        return { badgeClass: 'badge-blue', label: 'saved CAD layout' }
+      }
       if (isFloorProductionUpdate(details, actorRole)) {
         return { badgeClass: 'badge-amber', label: 'updated production task' }
       }

@@ -10,7 +10,7 @@ import type { Overrides, Workbook } from './engine'
 export type DoorWall = 'left' | 'right' | 'top' | 'bottom'
 export type DoorSwing = 'inward' | 'double_inward' | 'outward'
 export type UnitType = 'SFFU' | 'DFMU' | 'SFMU' | 'DFMU-D'
-export type EndUnitPref = 'auto' | 'sfmu' | 'dfmu_door' | 'dual_sffu'
+export type EndUnitPref = 'auto' | 'sfmu' | 'dfmu_door' | 'dual_sffu' | 'none'
 export type OrientationPref = 'auto' | 'horizontal' | 'vertical'
 export type SidePref = 'auto' | 'start' | 'end'
 
@@ -64,14 +64,19 @@ export interface CompactorCadParams {
   backGapMm: number
   sffuDepth: number
   dfmuDepth: number
+  sfmuDepth?: number
+  includeStartSffu?: boolean
   endUnitPref: EndUnitPref
   manualDfmuQty: number
   compartmentsPref: 'auto' | number
   walkingMm: number
   trackCount: number
   trackSideOffset: number
+  systemHeightMm?: number
   topClearMm?: number
   baseTrackMm?: number
+  handleDepthMm?: number
+  handleAfterMm?: number
   systemLabel?: string
   clientName: string
   dwgNo: string
@@ -82,6 +87,8 @@ export interface CompactorCadResult {
   systemLabel?: string
   topClearMm: number
   baseTrackMm: number
+  handleDepthMm: number
+  handleAfterMm: number
   orientation: 'horizontal' | 'vertical'
   endTypeMode: Exclude<EndUnitPref, 'auto'>
   aisleSide: 'start' | 'end'
@@ -236,14 +243,14 @@ export function enumerateBayCombinations(maxBodySpan: number, allowedBays: numbe
   const results: Array<{ bayWidths: number[]; span: number; filesPerShelfRow: number; distinctCount: number; isPure915: boolean }> = []
   const sizes = [...allowedBays].sort((a, b) => b - a)
   if (sizes.length === 0) sizes.push(915)
-  const has1170 = sizes.includes(1170) ? Math.min(10, Math.floor(maxBodySpan / 1170)) : 0
-  const has915 = sizes.includes(915) ? Math.min(12, Math.floor(maxBodySpan / 915)) : 0
-  const has750 = sizes.includes(750) ? Math.min(12, Math.floor(maxBodySpan / 750)) : 0
+  const has1170 = sizes.includes(1170) ? Math.min(12, Math.floor(maxBodySpan / 1170)) : 0
+  const has915 = sizes.includes(915) ? Math.min(14, Math.floor(maxBodySpan / 915)) : 0
+  const has750 = sizes.includes(750) ? Math.min(16, Math.floor(maxBodySpan / 750)) : 0
   for (let c1 = 0; c1 <= has1170; c1++) {
     for (let c2 = 0; c2 <= has915; c2++) {
       for (let c3 = 0; c3 <= has750; c3++) {
         const totalBays = c1 + c2 + c3
-        if (totalBays < 1 || totalBays > 12) continue
+        if (totalBays < 1 || totalBays > 16) continue
         const span = c1 * 1170 + c2 * 915 + c3 * 750
         if (span > maxBodySpan) continue
         const arr = [...Array(c1).fill(1170), ...Array(c2).fill(915), ...Array(c3).fill(750)]
@@ -268,6 +275,76 @@ export function enumerateBayCombinations(maxBodySpan: number, allowedBays: numbe
   return results
 }
 
+export interface BayScenarioOption {
+  bayWidths: number[]
+  span: number
+  bayCount: number
+  diffMm: number
+  filesPerShelfRow: number
+  label: string
+}
+
+/**
+ * Finds the best possible bay-width breakdown scenarios from standard widths (1170, 915, 750 mm)
+ * for any given Total System Width, optionally preferring a target bay count.
+ */
+export function findBestBayScenarios(
+  totalWidthMm: number,
+  allowedBays: number[] = [1170, 915, 750],
+  preferredBayCount?: number,
+): BayScenarioOption[] {
+  const safeTarget = Math.max(750, Math.round(totalWidthMm || 0))
+  const validSizes = allowedBays.length > 0 ? allowedBays : [1170, 915, 750]
+  const rawCombos = enumerateBayCombinations(safeTarget, validSizes)
+  const sorted = [...rawCombos].sort((a, b) => {
+    const aExact = a.span === safeTarget ? 1 : 0
+    const bExact = b.span === safeTarget ? 1 : 0
+    if (aExact !== bExact) return bExact - aExact
+    const aPref = preferredBayCount && a.bayWidths.length === preferredBayCount ? 1 : 0
+    const bPref = preferredBayCount && b.bayWidths.length === preferredBayCount ? 1 : 0
+    if (aPref !== bPref) return bPref - aPref
+    const aDiff = safeTarget - a.span
+    const bDiff = safeTarget - b.span
+    if (aDiff !== bDiff) return aDiff - bDiff
+    if (a.distinctCount !== b.distinctCount) return a.distinctCount - b.distinctCount
+    return b.filesPerShelfRow - a.filesPerShelfRow
+  })
+
+  const seen = new Set<string>()
+  const out: BayScenarioOption[] = []
+  for (const c of sorted) {
+    const key = c.bayWidths.join('+')
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      bayWidths: c.bayWidths,
+      span: c.span,
+      bayCount: c.bayWidths.length,
+      diffMm: safeTarget - c.span,
+      filesPerShelfRow: c.filesPerShelfRow,
+      label: `${c.bayWidths.join(' + ')} = ${c.span} mm (${c.bayWidths.length}B)`,
+    })
+    if (out.length >= 6) break
+  }
+
+  if (preferredBayCount && preferredBayCount >= 1) {
+    const equalBay = Math.max(450, Math.round(safeTarget / preferredBayCount))
+    const equalArr = Array.from({ length: preferredBayCount }, () => equalBay)
+    const equalKey = equalArr.join('+')
+    if (!seen.has(equalKey)) {
+      out.push({
+        bayWidths: equalArr,
+        span: equalBay * preferredBayCount,
+        bayCount: preferredBayCount,
+        diffMm: safeTarget - equalBay * preferredBayCount,
+        filesPerShelfRow: equalArr.reduce((acc, w) => acc + filesPerShelfForBay(w), 0),
+        label: `Even Split (${preferredBayCount} × ${equalBay} mm = ${equalBay * preferredBayCount} mm)`,
+      })
+    }
+  }
+  return out
+}
+
 function computePlacementAlongBayAxis(
   roomX: number,
   roomY: number,
@@ -275,7 +352,7 @@ function computePlacementAlongBayAxis(
   unitMinDepthCoord: number,
   unitMaxDepthCoord: number,
   handleSide: 'start' | 'end',
-  handleGapMm: number,
+  totalHandleSpaceMm: number,
   backGapMm: number,
   doors: DoorSpec[],
 ) {
@@ -300,8 +377,8 @@ function computePlacementAlongBayAxis(
       .reduce((mx, z) => Math.max(mx, z.depth), 0)
   }
 
-  const baseStartGap = handleSide === 'start' ? Math.max(200, handleGapMm) : Math.max(100, backGapMm)
-  const baseEndGap = handleSide === 'end' ? Math.max(200, handleGapMm) : Math.max(100, backGapMm)
+  const baseStartGap = handleSide === 'start' ? Math.max(200, totalHandleSpaceMm) : Math.max(100, backGapMm)
+  const baseEndGap = handleSide === 'end' ? Math.max(200, totalHandleSpaceMm) : Math.max(100, backGapMm)
   const bayStartOffset = Math.max(baseStartGap, doorStartReserve > 0 ? doorStartReserve + 100 : 100)
   const bayEndClear = Math.max(baseEndGap, doorEndReserve > 0 ? doorEndReserve + 100 : 100)
   const bayEndLimit = wallSpan - bayEndClear
@@ -314,26 +391,40 @@ function packDepthSegments(
   endMode: Exclude<EndUnitPref, 'auto'>,
   actualAisle: number,
   flipAisle: boolean,
+  hasStartSffu = true,
 ) {
   const segs: Array<{ unit: CompactorUnitSpec; d1: number; d2: number }> = []
   let aisleInterval: [number, number] = [0, actualAisle]
   let pos = depthLen
-  const sffu1 = units[0]
-  segs.push({ unit: sffu1, d1: pos - sffu1.depth, d2: pos })
-  pos -= sffu1.depth
-  for (let i = 1; i < units.length - 1; i++) {
+  if (units.length === 0) {
+    return { segs, aisleInterval: [0, Math.round(depthLen)] as [number, number], unitMinD: 0, unitMaxD: depthLen }
+  }
+  const hasSeparateEndUnit = endMode !== 'none' && (hasStartSffu ? units.length >= 2 : units.length >= 1)
+  const movEndIdx = hasSeparateEndUnit ? units.length - 1 : units.length
+  const startIdx = hasStartSffu ? 1 : 0
+
+  if (hasStartSffu) {
+    const sffu1 = units[0]
+    segs.push({ unit: sffu1, d1: pos - sffu1.depth, d2: pos })
+    pos -= sffu1.depth
+  }
+  for (let i = startIdx; i < movEndIdx; i++) {
     const u = units[i]
     segs.push({ unit: u, d1: pos - u.depth, d2: pos })
     pos -= u.depth
   }
-  const endU = units[units.length - 1]
-  if (endMode === 'dfmu_door') {
-    segs.push({ unit: endU, d1: pos - endU.depth, d2: pos })
-    pos -= endU.depth
-    aisleInterval = [0, Math.max(0, pos)]
+  if (hasSeparateEndUnit) {
+    const endU = units[units.length - 1]
+    if (endMode === 'dfmu_door') {
+      segs.push({ unit: endU, d1: pos - endU.depth, d2: pos })
+      pos -= endU.depth
+      aisleInterval = [0, Math.max(0, pos)]
+    } else {
+      segs.push({ unit: endU, d1: 0, d2: endU.depth })
+      aisleInterval = [endU.depth, Math.max(endU.depth, pos)]
+    }
   } else {
-    segs.push({ unit: endU, d1: 0, d2: endU.depth })
-    aisleInterval = [endU.depth, Math.max(endU.depth, pos)]
+    aisleInterval = [0, Math.max(0, pos)]
   }
 
   if (flipAisle) {
@@ -383,11 +474,16 @@ function solveCandidate(
   const hasRoom = roomX > 0 && roomY > 0
   const topClearMm = Math.max(0, Number(params.topClearMm ?? 40))
   const baseTrackMm = Math.max(0, Number(params.baseTrackMm ?? 60))
-  const hasRoomHeight = roomH > 0
-  const safeRoomH = hasRoomHeight ? Math.max(1200 + topClearMm, roomH) : 2200 + topClearMm
+  const handleDepthMm = Math.max(0, Number(params.handleDepthMm ?? (params.handleAfterMm !== undefined ? 200 : 100)))
+  const directSysH = Number(params.systemHeightMm || 0)
+  const hasRoomHeight = roomH > 0 || directSysH > 0
+  const safeRoomH = directSysH > 0
+    ? (roomH > 0 ? Math.max(directSysH, roomH) : directSysH + topClearMm)
+    : (roomH > 0 ? Math.max(1200 + topClearMm, roomH) : 2200 + topClearMm)
 
   const dfmuDoorDepth = dfmuDepth + 30
-  const sfmuDepth = 475
+  const sfmuDepth = Math.max(150, Number(params.sfmuDepth ?? 475))
+  const hasStartSffu = params.includeStartSffu !== false
   const effectiveAutoUnits = hasRoom ? autoUnits : false
   const effectiveAutoBays = hasRoom ? autoBays : false
 
@@ -400,20 +496,25 @@ function solveCandidate(
   if (effectiveAutoUnits) {
     const depthRunRaw = orientation === 'vertical' ? roomX : roomY
     const avail = Math.max(900, depthRunRaw - walkingMm)
-    if (endTypeMode === 'sfmu') dfmuCount = Math.max(0, Math.floor((avail - sffuDepth - sfmuDepth) / dfmuDepth))
-    else if (endTypeMode === 'dfmu_door') dfmuCount = Math.max(0, Math.floor((avail - sffuDepth - dfmuDoorDepth) / dfmuDepth))
-    else dfmuCount = Math.max(0, Math.floor((avail - sffuDepth - sffuDepth) / dfmuDepth))
+    const startConsume = hasStartSffu ? sffuDepth : 0
+    if (endTypeMode === 'sfmu') dfmuCount = Math.max(0, Math.floor((avail - startConsume - sfmuDepth) / dfmuDepth))
+    else if (endTypeMode === 'dfmu_door') dfmuCount = Math.max(0, Math.floor((avail - startConsume - dfmuDoorDepth) / dfmuDepth))
+    else if (endTypeMode === 'dual_sffu') dfmuCount = Math.max(0, Math.floor((avail - startConsume - sffuDepth) / dfmuDepth))
+    else dfmuCount = Math.max(0, Math.floor((avail - startConsume) / dfmuDepth))
   }
 
-  const units: CompactorUnitSpec[] = [{ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }]
+  const units: CompactorUnitSpec[] = []
+  if (hasStartSffu) units.push({ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 })
   for (let i = 1; i <= dfmuCount; i++) units.push({ label: `DFMU 0${i}`, type: 'DFMU', depth: dfmuDepth, faces: 2 })
   if (endTypeMode === 'sfmu') units.push({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 })
   else if (endTypeMode === 'dfmu_door') units.push({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 })
-  else units.push({ label: 'SFFU 02 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 })
+  else if (endTypeMode === 'dual_sffu') units.push({ label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 })
 
   const unitsDepthSum = units.reduce((a, u) => a + u.depth, 0)
   const fallbackBaySpan = (bayWidthsTemp || [915]).reduce((a, b) => a + b, 0)
-  const effHandleGap = Math.max(200, handleGapMm || 550)
+  const effHandleGap = params.handleAfterMm !== undefined
+    ? Math.max(handleDepthMm, handleDepthMm + Math.max(0, Number(params.handleAfterMm)))
+    : Math.max(handleDepthMm, handleGapMm || 800)
   const effBackGap = Math.max(100, backGapMm || 100)
   const effRoomX = hasRoom
     ? roomX
@@ -425,14 +526,14 @@ function solveCandidate(
   const depthRunMm = orientation === 'vertical' ? effRoomX : effRoomY
   const bayWallLen = orientation === 'vertical' ? effRoomY : effRoomX
   const actualAisle = effectiveAutoUnits ? Math.max(walkingMm, depthRunMm - unitsDepthSum) : Math.max(0, depthRunMm - unitsDepthSum)
-  const packed = packDepthSegments(depthRunMm, units, endTypeMode, actualAisle, aisleSide === 'end')
+  const packed = packDepthSegments(depthRunMm, units, endTypeMode, actualAisle, aisleSide === 'end', hasStartSffu)
 
-  const mainBlockUnits = endTypeMode === 'dfmu_door' ? packed.segs : packed.segs.slice(0, -1)
+  const mainBlockUnits = endTypeMode === 'dfmu_door' || endTypeMode === 'none' ? packed.segs : packed.segs.slice(0, -1)
   const mainMinD = mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD
   const mainMaxD = mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD
 
   const activeDoors = hasRoom ? doors : []
-  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, handleGapMm, backGapMm, activeDoors)
+  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors)
   const safeBaySpan = Math.max(750, env.bayEndLimit - env.bayStartOffset)
   const bayWidths = effectiveAutoBays
     ? (enumerateBayCombinations(safeBaySpan, allowedBays)[0]?.bayWidths || [allowedBays[0] || 915])
@@ -442,11 +543,11 @@ function solveCandidate(
   const numBays = bayWidths.length
   const bodies = totalFaces * numBays
 
-  // Height formula: Room H - Top Space (default 40 mm) = Total System H; Total H - Trolley+Track (default 60 mm) = Body H; Body H / N = Compartment H
-  const heightMm = Math.max(1200, safeRoomH - topClearMm)
+  // Height formula: if direct System Height entered use it; else Room H - Top Space; Body H = Total H - Trolley+Track; Compartment H = Body H / N
+  const heightMm = directSysH > 0 ? Math.max(600, Math.round(directSysH)) : Math.max(1200, safeRoomH - topClearMm)
   const trackH = Math.round(baseTrackMm * (25 / 60))
   const baseH = Math.max(0, baseTrackMm - trackH)
-  const bodyH = Math.max(600, heightMm - (trackH + baseH))
+  const bodyH = Math.max(400, heightMm - (trackH + baseH))
   const compartments =
     params.compartmentsPref === 'auto'
       ? Math.max(4, Math.min(9, Math.round(bodyH / 400)))
@@ -471,11 +572,11 @@ function solveCandidate(
   const handleBox =
     orientation === 'horizontal'
       ? handleSide === 'start'
-        ? { x1: Math.max(0, bayStart - 100), y1: mainMinD, x2: bayStart, y2: mainMaxD, label: 'Handle Swing' }
-        : { x1: bayEnd, y1: mainMinD, x2: Math.min(effRoomX, bayEnd + 100), y2: mainMaxD, label: 'Handle Swing' }
+        ? { x1: Math.max(0, bayStart - handleDepthMm), y1: mainMinD, x2: bayStart, y2: mainMaxD, label: 'Handle Swing' }
+        : { x1: bayEnd, y1: mainMinD, x2: Math.min(effRoomX, bayEnd + handleDepthMm), y2: mainMaxD, label: 'Handle Swing' }
       : handleSide === 'start'
-        ? { x1: mainMinD, y1: Math.max(0, bayStart - 100), x2: mainMaxD, y2: bayStart, label: 'Handle Swing' }
-        : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(effRoomY, bayEnd + 100), label: 'Handle Swing' }
+        ? { x1: mainMinD, y1: Math.max(0, bayStart - handleDepthMm), x2: mainMaxD, y2: bayStart, label: 'Handle Swing' }
+        : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(effRoomY, bayEnd + handleDepthMm), label: 'Handle Swing' }
 
   const clashes = hasRoom ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors) : []
   if (hasRoom) {
@@ -486,6 +587,7 @@ function solveCandidate(
   }
 
   const handleClearMm = handleSide === 'start' ? bayStart : Math.round(bayWallLen - bayEnd)
+  const handleAfterMm = Math.max(0, Math.round(handleClearMm - handleDepthMm))
   const trackOffsets = computeTrackPositions(systemSpan, trackCount, trackSideOffset)
 
   const now = new Date()
@@ -496,6 +598,8 @@ function solveCandidate(
     systemLabel: params.systemLabel || '',
     topClearMm,
     baseTrackMm,
+    handleDepthMm,
+    handleAfterMm,
     orientation,
     endTypeMode,
     aisleSide,
@@ -550,7 +654,7 @@ export function solveCompactorCadLayouts(params: CompactorCadParams): CompactorC
     for (const aSide of aisleSides) {
       for (const hSide of handleSides) {
         for (const em of endModes) {
-          const emLabel = em === 'sfmu' ? 'SFMU' : em === 'dfmu_door' ? 'DFMU-D' : 'Dual SFFU'
+          const emLabel = em === 'sfmu' ? 'SFMU' : em === 'dfmu_door' ? 'DFMU-D' : em === 'none' ? 'DFMU Only' : 'Dual SFFU'
           const oriLabel = orient === 'horizontal' ? 'H' : 'V'
           const dirTag =
             orient === 'horizontal'
@@ -955,31 +1059,35 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     }
   })
 
-  const drawHandle3Arm = (bx: number, by: number, nx: number, ny: number) => {
+  const drawHandle3Arm = (bx: number, by: number, nx: number, ny: number, depthMm = cfg.handleDepthMm || 200) => {
     const tx = -ny
     const ty = nx
+    const hProj = Math.max(80, depthMm)
+    const hubDist = Math.round(hProj * 0.48)
+    const armTip = Math.round(hProj * 0.94)
+    const armSpread = Math.round(Math.min(90, Math.max(48, hProj * 0.42)))
     dxf.polyline(
       [
         [bx - tx * 35, by - ty * 35],
         [bx + tx * 35, by + ty * 35],
-        [bx + nx * 28 + tx * 35, by + ny * 28 + ty * 35],
-        [bx + nx * 28 - tx * 35, by + ny * 28 - ty * 35],
+        [bx + nx * 36 + tx * 35, by + ny * 36 + ty * 35],
+        [bx + nx * 36 - tx * 35, by + ny * 36 - ty * 35],
       ],
       'TRACKS',
       true,
       7,
     )
-    const mx = bx + nx * 38
-    const my = by + ny * 38
+    const mx = bx + nx * hubDist
+    const my = by + ny * hubDist
     const tips: Array<[number, number]> = [
-      [bx + nx * 98, by + ny * 98],
-      [bx + nx * 92 + tx * 52, by + ny * 92 + ty * 52],
-      [bx + nx * 92 - tx * 52, by + ny * 92 - ty * 52],
+      [bx + nx * hProj, by + ny * hProj],
+      [bx + nx * armTip + tx * armSpread, by + ny * armTip + ty * armSpread],
+      [bx + nx * armTip - tx * armSpread, by + ny * armTip - ty * armSpread],
     ]
-    dxf.line(bx + nx * 28, by + ny * 28, mx, my, 'TRACKS', 7)
+    dxf.line(bx + nx * 36, by + ny * 36, mx, my, 'TRACKS', 7)
     for (const [kx, ky] of tips) {
       dxf.line(mx, my, kx, ky, 'TRACKS', 7)
-      dxf.circle(kx, ky, 11, 'TRACKS', 7)
+      dxf.circle(kx, ky, 13, 'TRACKS', 7)
     }
   }
 
@@ -1036,14 +1144,19 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       dxf.text(bx0 + systemSpan * 0.5, (ay1 + ay2) * 0.5, `AISLE SPACE (${cfg.aisleBox.width})`, 125, 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
       dxf.dimV(rx1, rx1 - 320, ay1, ay2, String(cfg.aisleBox.width), 'DIMENSIONS', 105, 6)
     }
-    const hTipX = cfg.handleSide === 'start' ? bx0 - 100 : bx1 + 100
+    const hTipX = cfg.handleSide === 'start' ? bx0 - cfg.handleDepthMm : bx1 + cfg.handleDepthMm
     const midMovH = cfg.positionedUnits.find((p) => p.type === 'DFMU') || cfg.positionedUnits[0]
     if (midMovH) {
       drawOperatorPlan(hTipX + hNormX * 190, ry1 + (midMovH.y1 + midMovH.y2) / 2, -hNormX, 0)
     }
     const hcX1 = cfg.handleSide === 'start' ? rx1 : bx1
     const hcX2 = cfg.handleSide === 'start' ? bx0 : rx2
-    dxf.dimH(hEdgeX, hTipX, ry2, ry2 + 220, '100', 'DIMENSIONS', 85, 4)
+    dxf.dimH(hEdgeX, hTipX, ry2, ry2 + 220, String(cfg.handleDepthMm), 'DIMENSIONS', 85, 4)
+    if (cfg.handleAfterMm >= 100) {
+      const clearX1 = cfg.handleSide === 'start' ? rx1 : hTipX
+      const clearX2 = cfg.handleSide === 'start' ? hTipX : rx2
+      dxf.dimH(clearX1, clearX2, ry2, ry2 + 220, String(cfg.handleAfterMm), 'DIMENSIONS', 85, 4)
+    }
     if (cfg.handleClearMm >= 200) {
       dxf.dimH(hcX1, hcX2, ry2, ry2 + 760, `HANDLE SPACE ${cfg.handleClearMm}`, 'DIMENSIONS', 95, 4)
     }
@@ -1093,14 +1206,19 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       dxf.text((ax1 + ax2) * 0.5, by0 + systemSpan * 0.5, `AISLE SPACE (${cfg.aisleBox.width})`, 125, 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
       dxf.dimH(ax1, ax2, ry1, ry1 - 300, String(cfg.aisleBox.width), 'DIMENSIONS', 105, 6)
     }
-    const hTipY = cfg.handleSide === 'start' ? by0 - 100 : by1 + 100
+    const hTipY = cfg.handleSide === 'start' ? by0 - cfg.handleDepthMm : by1 + cfg.handleDepthMm
     const midMovV = cfg.positionedUnits.find((p) => p.type === 'DFMU') || cfg.positionedUnits[0]
     if (midMovV) {
       drawOperatorPlan(rx1 + (midMovV.x1 + midMovV.x2) / 2, hTipY + hNormY * 190, 0, -hNormY)
     }
     const hcY1 = cfg.handleSide === 'start' ? ry1 : by1
     const hcY2 = cfg.handleSide === 'start' ? by0 : ry2
-    dxf.dimV(rx2, rx2 + 200, hEdgeY, hTipY, '100', 'DIMENSIONS', 85, 4)
+    dxf.dimV(rx2, rx2 + 200, hEdgeY, hTipY, String(cfg.handleDepthMm), 'DIMENSIONS', 85, 4)
+    if (cfg.handleAfterMm >= 100) {
+      const clearY1 = cfg.handleSide === 'start' ? ry1 : hTipY
+      const clearY2 = cfg.handleSide === 'start' ? hTipY : ry2
+      dxf.dimV(rx2, rx2 + 200, clearY1, clearY2, String(cfg.handleAfterMm), 'DIMENSIONS', 85, 4)
+    }
     if (cfg.handleClearMm >= 200) {
       dxf.dimV(rx2, rx2 + 650, hcY1, hcY2, `HANDLE SPACE ${cfg.handleClearMm}`, 'DIMENSIONS', 95, 4)
     }
@@ -1127,11 +1245,11 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   const eyCeiling = eyFloor + cfg.roomHeightH
 
   dxf.line(ex0 - 150, eyCeiling, ex0 + systemSpan + 250, eyCeiling, 'WALLS', 3)
-  dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 240, eyTop, eyCeiling, '40 TOP', 'DIMENSIONS', 90, 3)
+  dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 240, eyTop, eyCeiling, `${cfg.topClearMm} TOP`, 'DIMENSIONS', 90, 3)
   dxf.line(ex0 - 100, eyFloor, ex0 + systemSpan + 100, eyFloor, 'TRACKS', 7)
   dxf.line(ex0 - 100, eyTrackTop, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
   dxf.rect(ex0 - 30, eyTrackTop, systemSpan + 60, cfg.baseHeightMm, 'ELEVATION', 5)
-  dxf.text(ex0 + systemSpan + 130, eyFloor + 30, '60 (TROLLEY+TRACK)', 85, 'DIMENSIONS', { color: 1, hAlign: 0, vAlign: 2 })
+  dxf.text(ex0 + systemSpan + 130, eyFloor + 30, `${cfg.baseTrackMm} (TROLLEY+TRACK)`, 85, 'DIMENSIONS', { color: 1, hAlign: 0, vAlign: 2 })
   for (const toff of cfg.trackOffsets) dxf.circle(ex0 + toff, eyTrackTop + 12, 34, 'TRACKS', 2)
   dxf.rect(ex0, eyBaseTop, systemSpan, cfg.bodyHeightMm, 'ELEVATION', 5)
   for (let b = 1; b < numBays; b++) dxf.line(ex0 + bayCum[b], eyBaseTop, ex0 + bayCum[b], eyTop, 'ELEVATION', 5)
@@ -1139,9 +1257,10 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   const midBayX = ex0 + systemSpan / 2
   for (let c = 0; c < cfg.compartments; c++) dxf.text(midBayX, eyBaseTop + (c + 0.5) * cfg.compartmentPitchMm, String(c + 1), 130, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   const ehY = eyBaseTop + cfg.bodyHeightMm * 0.42
+  const eHandleW = Math.max(80, cfg.handleDepthMm || 200)
   dxf.rect(ex0 + systemSpan, ehY - 120, 55, 240, 'TRACKS', 7)
-  dxf.line(ex0 + systemSpan + 55, ehY, ex0 + systemSpan + 170, ehY, 'TRACKS', 7)
-  dxf.circle(ex0 + systemSpan + 170, ehY, 85, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + 55, ehY, ex0 + systemSpan + eHandleW, ehY, 'TRACKS', 7)
+  dxf.circle(ex0 + systemSpan + eHandleW, ehY, 85, 'TRACKS', 7)
   for (let b = 0; b < numBays; b++) dxf.dimH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 260, String(bayWidths[b]), 'DIMENSIONS', 110, 1)
   dxf.dimH(ex0, ex0 + systemSpan, eyTop, eyTop + 500, String(systemSpan), 'DIMENSIONS', 125, 1)
   dxf.dimH(ex0 - 100, ex0 + systemSpan + 100, eyTop, eyTop + 750, String(trackTotal), 'DIMENSIONS', 130, 1)
@@ -1245,7 +1364,7 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     `TRACKS: ${cfg.trackCount} NOS @ ${cfg.trackSideOffset} MM EACH SIDE`,
     `TRACK C-TO-C DIST: ${trackGaps.join(' / ')} MM`,
     'STRUCTURE: 0.8 MM CRCA / 2.5 MM HR TROLLEY',
-    'HANDLE: 3 ARM WITH LOCKING MECHANISM',
+    `HANDLE: ${cfg.handleDepthMm} MM 3-ARM (+${cfg.handleAfterMm} MM CLEAR)`,
     `LOAD: ${cfg.compartments} COMPARTMENT @ ${Math.round(cfg.compartmentPitchMm)} MM / 60 KG UDL`,
   ].forEach((t, i) => dxf.text(rxT1 + 160, 9600 - i * 360, t, 82, 'TEXT', { vAlign: 2 }))
 
@@ -1352,10 +1471,18 @@ export interface QtnCadSpecs {
   roomH: number
   systemHeightMm: number
   compartments: number | 'auto'
+  totalWidthMm: number
   bayWidths: number[]
+  bestBayScenarios: BayScenarioOption[]
   dfmuDepth: number
   sffuDepth: number
+  sfmuDepth: number
   dfmuQty: number
+  sffuQty: number
+  sfmuQty: number
+  dfmudQty: number
+  totalFaces: number
+  includeStartSffu: boolean
   endUnitPref: Exclude<EndUnitPref, 'auto'>
   trackCount: number
   isManualSystem: boolean
@@ -1364,6 +1491,7 @@ export interface QtnCadSpecs {
   hasExplicitCompartments: boolean
   hasExplicitDfmuDepth: boolean
   hasExplicitSffuDepth: boolean
+  hasExplicitSfmuDepth: boolean
   hasExplicitDfmuQty: boolean
   hasExplicitTracks: boolean
   systemName: string
@@ -1372,7 +1500,7 @@ export interface QtnCadSpecs {
 
 /**
  * Accurately extracts dimensions, bay count, per-bay width, compartment count,
- * depths, and unit quantities from single-system or multi-system Myriad quotations.
+ * depths, faces, and tracks from single-system or multi-system Myriad quotations.
  */
 export function extractQtnSpecsForCad(
   proj: Partial<Project>,
@@ -1439,27 +1567,24 @@ export function extractQtnSpecsForCad(
   const explicitBay = explicitA3Bay || cleanPropBay || explicitModelBay
 
   const rawD3 = numFromOvOrWb('Total cal!D3', (explicitBay || 3) * 915)
+  const bestBayScenarios = findBestBayScenarios(rawD3, [1170, 915, 750], explicitBay || undefined)
   let bayWidths: number[]
-  if (explicitBay > 1 && rawD3 >= explicitBay * 480 && rawD3 / explicitBay <= 1500) {
+  const exactScenario =
+    bestBayScenarios.find((s) => s.diffMm === 0 && (!explicitBay || s.bayCount === explicitBay)) ||
+    bestBayScenarios.find((s) => s.diffMm === 0)
+  if (rawD3 > 1500 && exactScenario?.bayWidths?.length) {
+    // Prefer exact [1170, 915, 750] bay breakdown (e.g. 2835 -> 1170+915+750, 3510 -> 1170x3, 2745 -> 915x3)
+    bayWidths = exactScenario.bayWidths
+  } else if (explicitBay > 1 && rawD3 >= explicitBay * 480 && rawD3 / explicitBay <= 1500) {
     const perBay = Math.max(500, Math.round(rawD3 / explicitBay))
     bayWidths = Array.from({ length: explicitBay }, () => perBay)
   } else if (rawD3 > 1500) {
-    // Total span across multiple bays (e.g. 3510 = 3x1170, 2745 = 3x915) — never create a >1500mm single bay
-    const exact1170 = rawD3 % 1170 === 0 ? rawD3 / 1170 : 0
-    const exact915 = rawD3 % 915 === 0 ? rawD3 / 915 : 0
-    const exact750 = rawD3 % 750 === 0 ? rawD3 / 750 : 0
-    if (exact1170 >= 2 && exact1170 <= 12) bayWidths = Array.from({ length: exact1170 }, () => 1170)
-    else if (exact915 >= 2 && exact915 <= 12) bayWidths = Array.from({ length: exact915 }, () => 915)
-    else if (exact750 >= 2 && exact750 <= 12) bayWidths = Array.from({ length: exact750 }, () => 750)
-    else {
-      const comb = enumerateBayCombinations(rawD3, [1170, 915, 750])[0]?.bayWidths
-      if (comb && comb.length > 0) {
-        bayWidths = comb
-      } else {
-        const fallbackCount = explicitBay > 1 ? explicitBay : (detectSystemBayCount(sys, ov) || 3)
-        const perBay = Math.min(1500, Math.max(500, Math.round(rawD3 / fallbackCount)))
-        bayWidths = Array.from({ length: fallbackCount }, () => perBay)
-      }
+    if (bestBayScenarios[0]?.bayWidths?.length) {
+      bayWidths = bestBayScenarios[0].bayWidths
+    } else {
+      const fallbackCount = explicitBay > 1 ? explicitBay : (detectSystemBayCount(sys, ov) || 3)
+      const perBay = Math.min(1500, Math.max(500, Math.round(rawD3 / fallbackCount)))
+      bayWidths = Array.from({ length: fallbackCount }, () => perBay)
     }
   } else {
     const fallbackCount = explicitBay || detectSystemBayCount(sys, ov) || 3
@@ -1471,13 +1596,15 @@ export function extractQtnSpecsForCad(
   const compartments: number | 'auto' = rawB3 >= 2 && rawB3 <= 12 ? Math.round(rawB3) : 'auto'
 
   const rawC3 = numFromOvOrWb('Total cal!C3', Number(sys?.height_mm) || 2200)
-  const systemHeightMm = rawC3 >= 1200 ? Math.round(rawC3) : 2200
+  const systemHeightMm = rawC3 >= 600 ? Math.round(rawC3) : 2200
   const roomH = systemHeightMm + 40
 
   const rawDfmuD = numFromOvOrWb('Total cal!E3', 610)
-  const dfmuDepth = rawDfmuD >= 830 ? 900 : rawDfmuD >= 685 ? 762 : rawDfmuD > 0 ? Math.round(rawDfmuD) : 610
+  const dfmuDepth = rawDfmuD > 0 ? Math.round(rawDfmuD) : 610
+  const rawSfmuD = numFromOvOrWb('Total cal!E7', 475)
+  const sfmuDepth = rawSfmuD > 0 ? Math.round(rawSfmuD) : 475
   const rawSffuD = numFromOvOrWb('Total cal!E11', 330)
-  const sffuDepth = rawSffuD >= 440 ? 475 : rawSffuD >= 370 ? 406 : rawSffuD > 0 ? Math.round(rawSffuD) : 330
+  const sffuDepth = rawSffuD > 0 ? Math.round(rawSffuD) : 330
 
   const qtyOf = (code: string, fallbackCell: string) => {
     const m = calc.models.find((x) => x.code === code)
@@ -1487,10 +1614,22 @@ export function extractQtnSpecsForCad(
   const dfmuQty = qtyOf('DFMU', 'Total cal!G4')
   const sfmuQty = qtyOf('SFMU', 'Total cal!G8')
   const sffuQty = qtyOf('SFFU', 'Total cal!G12')
+  const dffuQty = qtyOf('DFFU', 'Total cal!G16')
   const dfmudQty = qtyOf('DFMU-D', 'Total cal!G20')
 
+  const totalFaces = sffuQty * 1 + sfmuQty * 1 + dfmuQty * 2 + dffuQty * 2 + dfmudQty * 2
+  const hasAnyUnits = sffuQty > 0 || dfmuQty > 0 || sfmuQty > 0 || dfmudQty > 0
+  const includeStartSffu = sffuQty >= 1 || !hasAnyUnits
   const endUnitPref: Exclude<EndUnitPref, 'auto'> =
-    dfmudQty > 0 ? 'dfmu_door' : sfmuQty > 0 ? 'sfmu' : sffuQty >= 2 ? 'dual_sffu' : 'dfmu_door'
+    dfmudQty > 0
+      ? 'dfmu_door'
+      : sfmuQty > 0
+        ? 'sfmu'
+        : sffuQty >= 2
+          ? 'dual_sffu'
+          : hasAnyUnits
+            ? 'none'
+            : 'dfmu_door'
 
   const rawTrack = numFromOvOrWb('Total cal!I3', 2)
   const trackCount = Math.max(2, Math.min(8, Math.round(rawTrack || 2)))
@@ -1517,10 +1656,18 @@ export function extractQtnSpecsForCad(
     roomH,
     systemHeightMm,
     compartments,
+    totalWidthMm: Math.round(rawD3),
     bayWidths,
+    bestBayScenarios,
     dfmuDepth,
     sffuDepth,
+    sfmuDepth,
     dfmuQty,
+    sffuQty,
+    sfmuQty,
+    dfmudQty,
+    totalFaces,
+    includeStartSffu,
     endUnitPref,
     trackCount,
     isManualSystem,
@@ -1529,6 +1676,7 @@ export function extractQtnSpecsForCad(
     hasExplicitCompartments: !isManualSystem || hasOvNum('Total cal!B3'),
     hasExplicitDfmuDepth: !isManualSystem || hasOvNum('Total cal!E3'),
     hasExplicitSffuDepth: !isManualSystem || hasOvNum('Total cal!E11'),
+    hasExplicitSfmuDepth: !isManualSystem || hasOvNum('Total cal!E7'),
     hasExplicitDfmuQty: !isManualSystem || hasOvNum('Total cal!G4'),
     hasExplicitTracks: !isManualSystem || hasOvNum('Total cal!I3'),
     systemName: sysLabel || 'Main System',

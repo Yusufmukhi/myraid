@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, Project, Session } from '../../lib/api'
+import { ActivityItem, api, Project, Session } from '../../lib/api'
 import { SavedClient } from '../../lib/clientDirectory'
 import {
   ACI_DARK,
@@ -12,6 +12,7 @@ import {
   DoorWall,
   EndUnitPref,
   extractQtnSpecsForCad,
+  findBestBayScenarios,
   getDoorClearDepth,
   OrientationPref,
   parseDxfEntities,
@@ -20,10 +21,12 @@ import {
 } from '../../lib/cadLayoutEngine'
 import { downloadCadPdf } from '../../lib/cadPdfExport'
 import { Workbook } from '../../lib/engine'
+import { timeAgo } from '../../lib/format'
 import { useUI } from '../ui'
 
 interface Props {
   session: Session
+  orgId?: string
   wb?: Workbook | null
   projects: Project[]
   currentProject: Project | null
@@ -48,20 +51,25 @@ interface CadSystemState {
   roomX: string
   roomY: string
   roomH: string
+  systemHeightMm: string
   topClearMm: string
   baseTrackMm: string
+  totalWidthInput: string
   doors: EditableDoorSpec[]
   autoBays: boolean
   allowedBays: number[]
   manualBayWidths: string[]
   autoUnits: boolean
+  includeStartSffu: boolean
   orientationPref: OrientationPref
   aisleSidePref: SidePref
   handleSidePref: SidePref
+  handleDepthMm: string
   handleGapMm: string
   backGapMm: string
   sffuDepth: string
   dfmuDepth: string
+  sfmuDepth: string
   endUnitPref: EndUnitPref
   manualDfmuQty: string
   compartmentsPref: string
@@ -69,6 +77,21 @@ interface CadSystemState {
   trackCount: string
   trackSideOffset: string
   selectedRankIdx: number
+  qtnFacesSummary?: string
+}
+
+interface SavedCadSnapshot {
+  id: string
+  title: string
+  qtnId?: string
+  qtnNo?: string
+  clientName: string
+  dwgNo: string
+  systemCount: number
+  totalBodies: number
+  systems: CadSystemState[]
+  savedAt: string
+  savedBy: string
 }
 
 const parseNum = (val: string, fallback: number): number => {
@@ -80,26 +103,53 @@ const parseNum = (val: string, fallback: number): number => {
 
 const parseNonNeg = (val: string, fallback: number): number => Math.max(0, parseNum(val, fallback))
 
+const CAD_STORE_PREFIX = 'examcalc_saved_cad_layouts:'
+
+function loadLocalSavedCad(orgKey: string): SavedCadSnapshot[] {
+  if (typeof window === 'undefined') return []
+  try {
+    const raw = localStorage.getItem(`${CAD_STORE_PREFIX}${orgKey}`)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function saveLocalSavedCad(orgKey: string, items: SavedCadSnapshot[]) {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem(`${CAD_STORE_PREFIX}${orgKey}`, JSON.stringify(items.slice(0, 60)))
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
 function createDefaultSystemState(index = 0, name?: string): CadSystemState {
   return {
     systemName: name || `System ${String.fromCharCode(65 + index)}`,
     roomX: '',
     roomY: '',
-    roomH: '2240',
+    roomH: '',
+    systemHeightMm: '2200',
     topClearMm: '40',
-    baseTrackMm: '60',
+    baseTrackMm: '160',
+    totalWidthInput: '2745',
     doors: [],
     autoBays: false,
-    allowedBays: [915, 1170, 750],
+    allowedBays: [1170, 915, 750],
     manualBayWidths: ['915', '915', '915'],
     autoUnits: false,
+    includeStartSffu: true,
     orientationPref: 'horizontal',
     aisleSidePref: 'start',
     handleSidePref: 'end',
-    handleGapMm: '550',
+    handleDepthMm: '200',
+    handleGapMm: '600',
     backGapMm: '100',
     sffuDepth: '330',
     dfmuDepth: '610',
+    sfmuDepth: '475',
     endUnitPref: 'sfmu',
     manualDfmuQty: '3',
     compartmentsPref: '5',
@@ -133,25 +183,33 @@ function buildParamsForSystem(
       ? 'auto'
       : Math.max(1, Math.min(20, Math.round(parseNum(compRaw, 5))))
 
+  const directSysH = parseNonNeg(sys.systemHeightMm, 0)
+  const rawRoomH = parseNonNeg(sys.roomH, 0)
+
   return {
     roomX: parseNonNeg(sys.roomX, 0),
     roomY: parseNonNeg(sys.roomY, 0),
-    roomH: parseNonNeg(sys.roomH, 2240),
+    roomH: rawRoomH > 0 ? rawRoomH : (directSysH > 0 ? 0 : 2240),
+    systemHeightMm: directSysH > 0 ? directSysH : undefined,
     topClearMm: parseNonNeg(sys.topClearMm, 40),
-    baseTrackMm: parseNonNeg(sys.baseTrackMm, 60),
+    baseTrackMm: parseNonNeg(sys.baseTrackMm, 160),
     systemLabel: isMultiSystem ? sys.systemName : '',
     doors,
-    allowedBays: sys.allowedBays.length > 0 ? sys.allowedBays : [915],
+    allowedBays: sys.allowedBays.length > 0 ? sys.allowedBays : [1170, 915, 750],
     autoBays: sys.autoBays,
     manualBayWidths: bayWidths,
     autoUnits: sys.autoUnits,
+    includeStartSffu: sys.includeStartSffu,
     orientationPref: sys.orientationPref,
     aisleSidePref: sys.aisleSidePref,
     handleSidePref: sys.handleSidePref,
-    handleGapMm: Math.max(100, parseNum(sys.handleGapMm, 550)),
+    handleDepthMm: Math.max(0, parseNum(sys.handleDepthMm, 200)),
+    handleAfterMm: Math.max(0, parseNum(sys.handleGapMm, 600)),
+    handleGapMm: Math.max(0, parseNum(sys.handleDepthMm, 200)) + Math.max(0, parseNum(sys.handleGapMm, 600)),
     backGapMm: Math.max(0, parseNum(sys.backGapMm, 100)),
     sffuDepth: Math.max(150, parseNum(sys.sffuDepth, 330)),
     dfmuDepth: Math.max(200, parseNum(sys.dfmuDepth, 610)),
+    sfmuDepth: Math.max(150, parseNum(sys.sfmuDepth, 475)),
     endUnitPref: sys.endUnitPref,
     manualDfmuQty: Math.max(0, Math.round(parseNum(sys.manualDfmuQty, 3))),
     compartmentsPref,
@@ -165,6 +223,7 @@ function buildParamsForSystem(
 
 export function CadLayoutPage({
   session,
+  orgId,
   wb,
   projects,
   currentProject,
@@ -173,6 +232,7 @@ export function CadLayoutPage({
   onToggleSidebar,
 }: Props) {
   const { toast } = useUI()
+  const resolvedOrgId = orgId || currentProject?.org_id || projects[0]?.org_id || 'default'
   const [controlsHidden, setControlsHidden] = useState(false)
 
   const [clientName, setClientName] = useState('')
@@ -189,6 +249,17 @@ export function CadLayoutPage({
 
   const [importQtnId, setImportQtnId] = useState<string>(currentProject?.id || '')
   const [loadingQtn, setLoadingQtn] = useState(false)
+  const [savingLayout, setSavingLayout] = useState(false)
+  const [savedLayouts, setSavedLayouts] = useState<SavedCadSnapshot[]>(() => loadLocalSavedCad(resolvedOrgId))
+  const [showSavedDrawer, setShowSavedDrawer] = useState(false)
+  const [showActivityModal, setShowActivityModal] = useState(false)
+  const [activityItems, setActivityItems] = useState<ActivityItem[]>([])
+  const [activityLoading, setActivityLoading] = useState(false)
+  const [showAllOrgActivity, setShowAllOrgActivity] = useState(false)
+
+  useEffect(() => {
+    setSavedLayouts(loadLocalSavedCad(resolvedOrgId))
+  }, [resolvedOrgId])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -239,7 +310,6 @@ export function CadLayoutPage({
         if (dirName) return dirName
       }
 
-      // Check revisions array or matching QTN no in projects if active summary omitted buyer_name
       if (Array.isArray(proj.revisions)) {
         for (const rev of proj.revisions) {
           const rName = String(rev?.summary?.client_info?.buyer_name || rev?.summary?.client_name || '').trim()
@@ -267,7 +337,6 @@ export function CadLayoutPage({
     [clientById, projects],
   )
 
-  // Solve every system so top tabs, export (current or all systems), and viewport stay live & in sync
   const allSystemLayouts = useMemo(() => {
     return systems.map((sys) => {
       const p = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem)
@@ -282,6 +351,13 @@ export function CadLayoutPage({
   const chosen = activeBundle?.chosen
 
   const hasRoom = parseNonNeg(activeSys.roomX, 0) > 0 && parseNonNeg(activeSys.roomY, 0) > 0
+
+  const widthScenarios = useMemo(() => {
+    const w = parseNonNeg(activeSys.totalWidthInput, 0)
+    if (w < 750) return []
+    const baysCount = activeSys.manualBayWidths.length > 0 ? activeSys.manualBayWidths.length : undefined
+    return findBestBayScenarios(w, activeSys.allowedBays.length > 0 ? activeSys.allowedBays : [1170, 915, 750], baysCount)
+  }, [activeSys.totalWidthInput, activeSys.allowedBays, activeSys.manualBayWidths.length])
 
   const generatedDxfStr = useMemo(() => (chosen ? buildCompactorDxfString(chosen) : ''), [chosen])
   const activeDxfStr = importedDxfStr ?? generatedDxfStr
@@ -429,6 +505,25 @@ export function CadLayoutPage({
     return () => window.removeEventListener('resize', onResize)
   }, [activeCamMode, applyCameraPreset])
 
+  const loadCadActivity = useCallback(async () => {
+    if (!session?.token || !resolvedOrgId || resolvedOrgId === 'default') return
+    setActivityLoading(true)
+    try {
+      const list = await api.activityList(session.token, resolvedOrgId, 120)
+      setActivityItems(Array.isArray(list) ? list : [])
+    } catch {
+      /* ignore transient fetch errors */
+    } finally {
+      setActivityLoading(false)
+    }
+  }, [session?.token, resolvedOrgId])
+
+  useEffect(() => {
+    if (showActivityModal) {
+      void loadCadActivity()
+    }
+  }, [showActivityModal, loadCadActivity])
+
   const resetDefaults = (openFloorOnly = false) => {
     if (openFloorOnly) {
       updateActiveSys((prev) => ({
@@ -452,7 +547,18 @@ export function CadLayoutPage({
     setExportScope('current')
   }
 
-  const applyAllSystemsFromQtn = (proj: Project) => {
+  const applyAllSystemsFromQtn = (proj: Project, ignoreSavedCad = false) => {
+    const savedOnProj = proj.summary?.cad_layout
+    if (!ignoreSavedCad && savedOnProj && Array.isArray(savedOnProj.systems) && savedOnProj.systems.length > 0) {
+      setClientName(String(savedOnProj.clientName ?? resolveProjectClientName(proj) ?? ''))
+      setDwgNo(String(savedOnProj.dwgNo ?? proj.summary?.client_info?.qtn_no ?? proj.name ?? ''))
+      setSystems(savedOnProj.systems)
+      setActiveSysIdx(0)
+      setExportScope(savedOnProj.systems.length > 1 ? 'all' : 'current')
+      toast(`Loaded saved CAD layout for ${proj.summary?.client_info?.qtn_no || proj.name}`)
+      return
+    }
+
     const rawSysList: any[] = Array.isArray(proj.summary?.systems) ? proj.summary.systems : []
     const count = Math.max(1, rawSysList.length)
     const fallbackClient = resolveProjectClientName(proj)
@@ -467,26 +573,41 @@ export function CadLayoutPage({
         resolvedClient = specs.clientName
         resolvedDwg = specs.dwgNo
       }
+      const parts: string[] = []
+      if (specs.sffuQty > 0) parts.push(`${specs.sffuQty} SFFU`)
+      if (specs.dfmuQty > 0) parts.push(`${specs.dfmuQty} DFMU`)
+      if (specs.sfmuQty > 0) parts.push(`${specs.sfmuQty} SFMU`)
+      if (specs.dfmudQty > 0) parts.push(`${specs.dfmudQty} DFMU-D`)
+      const qtnFacesSummary =
+        specs.totalFaces > 0
+          ? `${parts.join(' + ')} = ${specs.totalFaces} Faces · ${specs.trackCount} Tracks`
+          : undefined
+
       nextSystems.push({
         systemName: String(rawSysList[i]?.name || `System ${String.fromCharCode(65 + i)}`),
-        // Leave fields blank when the QTN does not provide them (Room X/Y, Doors, Room Clearances)
+        // Room X/Y/H & clearances stay blank when QTN has no room values; System Height takes QTN C3
         roomX: '',
         roomY: '',
-        roomH: specs.hasExplicitHeight ? String(specs.roomH) : '',
+        roomH: '',
+        systemHeightMm: specs.hasExplicitHeight ? String(specs.systemHeightMm) : '',
         topClearMm: '',
-        baseTrackMm: '',
+        baseTrackMm: '160',
+        totalWidthInput: specs.hasExplicitBays && specs.totalWidthMm > 0 ? String(specs.totalWidthMm) : '',
         doors: [],
         autoBays: false,
-        allowedBays: [915, 1170, 750],
+        allowedBays: [1170, 915, 750],
         manualBayWidths: specs.hasExplicitBays ? specs.bayWidths.map(String) : [''],
         autoUnits: false,
+        includeStartSffu: specs.includeStartSffu,
         orientationPref: 'horizontal',
         aisleSidePref: 'start',
         handleSidePref: 'end',
-        handleGapMm: '',
+        handleDepthMm: '200',
+        handleGapMm: '600',
         backGapMm: '',
         sffuDepth: specs.hasExplicitSffuDepth ? String(specs.sffuDepth) : '',
         dfmuDepth: specs.hasExplicitDfmuDepth ? String(specs.dfmuDepth) : '',
+        sfmuDepth: specs.hasExplicitSfmuDepth ? String(specs.sfmuDepth) : '',
         endUnitPref: specs.endUnitPref,
         manualDfmuQty: specs.hasExplicitDfmuQty ? String(specs.dfmuQty) : '',
         compartmentsPref: specs.hasExplicitCompartments ? String(specs.compartments) : '',
@@ -494,6 +615,7 @@ export function CadLayoutPage({
         trackCount: specs.hasExplicitTracks ? String(specs.trackCount) : '',
         trackSideOffset: '',
         selectedRankIdx: 0,
+        qtnFacesSummary,
       })
     }
 
@@ -507,11 +629,11 @@ export function CadLayoutPage({
     toast(
       `Loaded ${resolvedDwg || proj.name || 'QTN'}${resolvedClient ? ` · ${resolvedClient}` : ''} (${nextSystems.length} ${
         nextSystems.length === 1 ? 'System' : 'Systems'
-      }${first?.manualBayWidths?.[0] ? `, ${first.manualBayWidths.length}B` : ''})`,
+      }${first?.systemHeightMm ? `, ${first.systemHeightMm}mm H` : ''})`,
     )
   }
 
-  const handleImportFromQtn = async (projId: string) => {
+  const handleImportFromQtn = async (projId: string, ignoreSavedCad = false) => {
     if (!projId) {
       toast('Select a quotation first.', 'err')
       return
@@ -521,12 +643,131 @@ export function CadLayoutPage({
       const existing = currentProject?.id === projId ? currentProject : projects.find((p) => p.id === projId)
       const hasInputs = Boolean(existing?.inputs && Object.keys(existing.inputs).length > 0 && existing?.summary)
       const fullProj = hasInputs && existing ? existing : await api.projectGet(session.token, projId)
-      applyAllSystemsFromQtn(fullProj)
+      applyAllSystemsFromQtn(fullProj, ignoreSavedCad)
     } catch (e) {
       toast(`Failed to load quotation: ${(e as Error).message}`, 'err')
     } finally {
       setLoadingQtn(false)
     }
+  }
+
+  const handleSaveCadLayout = async () => {
+    setSavingLayout(true)
+    try {
+      const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
+      const nowIso = new Date().toISOString()
+      const linkedProj = importQtnId ? projects.find((p) => p.id === importQtnId) : undefined
+      const title =
+        dwgNo.trim() ||
+        clientName.trim() ||
+        linkedProj?.summary?.client_info?.qtn_no ||
+        linkedProj?.name ||
+        `CAD Layout ${new Date().toLocaleDateString('en-IN')}`
+
+      const snap: SavedCadSnapshot = {
+        id: importQtnId ? `qtn_${importQtnId}` : `cad_${Date.now()}`,
+        title,
+        qtnId: importQtnId || undefined,
+        qtnNo: linkedProj?.summary?.client_info?.qtn_no || linkedProj?.name || undefined,
+        clientName: clientName.trim(),
+        dwgNo: dwgNo.trim(),
+        systemCount: systems.length,
+        totalBodies,
+        systems,
+        savedAt: nowIso,
+        savedBy: session.username,
+      }
+
+      const nextSaved = [snap, ...savedLayouts.filter((s) => s.id !== snap.id)]
+      setSavedLayouts(nextSaved)
+      saveLocalSavedCad(resolvedOrgId, nextSaved)
+
+      const summaryLines = allSystemLayouts.map((b) => {
+        const res = b.chosen
+        return `${b.sys.systemName}: ${res?.bayWidths.join('+') || '—'} mm (${res?.bodies || 0} Body, H=${res?.heightMm || '—'}mm, ${res?.trackCount || 2} Tracks)`
+      })
+
+      let persistedToQtn = false
+      if (importQtnId && resolvedOrgId !== 'default') {
+        try {
+          const fullProj = await api.projectGet(session.token, importQtnId)
+          const nextSummary = {
+            ...(fullProj.summary || {}),
+            cad_layout: {
+              clientName: clientName.trim(),
+              dwgNo: dwgNo.trim(),
+              systems,
+              savedAt: nowIso,
+              savedBy: session.username,
+            },
+          }
+          await api.projectUpdate(
+            session.token,
+            fullProj.id,
+            fullProj.name,
+            fullProj.status,
+            fullProj.inputs,
+            fullProj.formula_overrides || {},
+            fullProj.total,
+            nextSummary,
+            `Saved CAD Layout (${summaryLines.join(' | ')})`,
+          )
+          persistedToQtn = true
+        } catch {
+          /* Fall back cleanly to org Activity Log if project lock/permission blocks projectUpdate */
+        }
+      }
+
+      if (resolvedOrgId !== 'default') {
+        await api
+          .logActivity(
+            session.token,
+            resolvedOrgId,
+            'pdf_saved',
+            {
+              source: 'cad_studio',
+              log_kind: 'cad_layout',
+              name: title,
+              what: `CAD Layout Saved (${systems.length} ${systems.length === 1 ? 'System' : 'Systems'})`,
+              ...(clientName.trim() ? { buyer_name: clientName.trim() } : {}),
+              ...(dwgNo.trim() ? { qtn_no: dwgNo.trim() } : {}),
+              total_bodies: totalBodies,
+              changes: summaryLines,
+            },
+            importQtnId || undefined,
+          )
+          .catch(() => {})
+      }
+
+      toast(
+        persistedToQtn
+          ? `Saved CAD layout "${title}" to Quotation & Activity Log.`
+          : `Saved CAD layout "${title}" (${systems.length} Sys, ${totalBodies} Body) & logged.`,
+      )
+      if (showActivityModal) void loadCadActivity()
+    } catch (e) {
+      toast(`Failed to save CAD layout: ${(e as Error).message}`, 'err')
+    } finally {
+      setSavingLayout(false)
+    }
+  }
+
+  const handleLoadSavedSnapshot = (snap: SavedCadSnapshot) => {
+    setClientName(snap.clientName || '')
+    setDwgNo(snap.dwgNo || '')
+    setSystems(snap.systems)
+    if (snap.qtnId) setImportQtnId(snap.qtnId)
+    setActiveSysIdx(0)
+    setExportScope(snap.systems.length > 1 ? 'all' : 'current')
+    setShowSavedDrawer(false)
+    toast(`Opened saved CAD layout "${snap.title}".`)
+  }
+
+  const handleDeleteSavedSnapshot = (id: string) => {
+    const next = savedLayouts.filter((s) => s.id !== id)
+    setSavedLayouts(next)
+    saveLocalSavedCad(resolvedOrgId, next)
+    toast('Removed saved CAD snapshot.')
   }
 
   const handleAddBlankSystem = () => {
@@ -558,11 +799,10 @@ export function CadLayoutPage({
 
   const handleDownloadDxf = () => {
     const base = (dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    let exportedName = `${base}.dxf`
     if (importedDxfStr) {
-      triggerDxfDownload(importedDxfStr, `${base}.dxf`)
-      return
-    }
-    if (exportScope === 'all' && isMultiSystem) {
+      triggerDxfDownload(importedDxfStr, exportedName)
+    } else if (exportScope === 'all' && isMultiSystem) {
       allSystemLayouts.forEach((item, idx) => {
         if (!item.chosen) return
         const sysSlug = item.sys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -570,23 +810,38 @@ export function CadLayoutPage({
           triggerDxfDownload(buildCompactorDxfString(item.chosen), `${base}_${sysSlug}.dxf`)
         }, idx * 180)
       })
+      exportedName = `${base}_All_${allSystemLayouts.length}_Systems.dxf`
       toast(`Downloading ${allSystemLayouts.length} system-wise .DXF files…`)
-      return
+    } else {
+      const sysSuffix = isMultiSystem ? `_${activeSys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''
+      exportedName = `${base}${sysSuffix}.dxf`
+      triggerDxfDownload(generatedDxfStr, exportedName)
     }
-    const sysSuffix = isMultiSystem ? `_${activeSys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''
-    triggerDxfDownload(generatedDxfStr, `${base}${sysSuffix}.dxf`)
+
+    if (resolvedOrgId !== 'default') {
+      void api.logDownloadActivity(session.token, resolvedOrgId, {
+        kind: 'pdf',
+        what: 'CAD Drawing (.DXF)',
+        fileName: exportedName,
+        projectId: importQtnId || undefined,
+        projectName: dwgNo || clientName || exportedName,
+        buyerName: clientName || undefined,
+        qtnNo: dwgNo || undefined,
+        source: 'cad_studio',
+        logKind: 'cad_layout',
+      })
+    }
   }
 
   const handleDownloadPdf = () => {
     const base = (dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    let pdfFile = `${base}.pdf`
     if (importedDxfStr) {
       downloadCadPdf(
         [{ systemLabel: importedFileName || 'IMPORTED DXF', dxfStr: importedDxfStr, hiddenLayers }],
         base,
       )
-      return
-    }
-    if (exportScope === 'all' && isMultiSystem) {
+    } else if (exportScope === 'all' && isMultiSystem) {
       const sheets = allSystemLayouts
         .filter((item) => Boolean(item.chosen))
         .map((item) => ({
@@ -594,17 +849,33 @@ export function CadLayoutPage({
           result: item.chosen,
           hiddenLayers,
         }))
+      pdfFile = `${base}_All_Systems.pdf`
       downloadCadPdf(sheets, `${base}_All_Systems`)
       toast(`Downloaded system-wise CAD PDF (${sheets.length} pages).`)
-      return
+    } else {
+      if (!chosen) return
+      const sysSuffix = isMultiSystem ? `_${activeSys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''
+      pdfFile = `${base}${sysSuffix}.pdf`
+      downloadCadPdf(
+        [{ systemLabel: activeSys.systemName || 'Layout', result: chosen, hiddenLayers }],
+        `${base}${sysSuffix}`,
+      )
+      toast(`Downloaded ${activeSys.systemName} CAD PDF.`)
     }
-    if (!chosen) return
-    const sysSuffix = isMultiSystem ? `_${activeSys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''
-    downloadCadPdf(
-      [{ systemLabel: activeSys.systemName || 'Layout', result: chosen, hiddenLayers }],
-      `${base}${sysSuffix}`,
-    )
-    toast(`Downloaded ${activeSys.systemName} CAD PDF.`)
+
+    if (resolvedOrgId !== 'default') {
+      void api.logDownloadActivity(session.token, resolvedOrgId, {
+        kind: 'pdf',
+        what: 'CAD Layout PDF',
+        fileName: pdfFile,
+        projectId: importQtnId || undefined,
+        projectName: dwgNo || clientName || pdfFile,
+        buyerName: clientName || undefined,
+        qtnNo: dwgNo || undefined,
+        source: 'cad_studio',
+        logKind: 'cad_layout',
+      })
+    }
   }
 
   const toggleAllowedBay = (val: number, checked: boolean) => {
@@ -624,6 +895,17 @@ export function CadLayoutPage({
       trackGaps.push(chosen.trackOffsets[t + 1] - chosen.trackOffsets[t])
     }
   }
+
+  const visibleCadActivities = useMemo(() => {
+    if (showAllOrgActivity) return activityItems
+    return activityItems.filter(
+      (item) =>
+        item.details?.source === 'cad_studio' ||
+        item.details?.log_kind === 'cad_layout' ||
+        String(item.details?.what || '').toLowerCase().includes('cad') ||
+        String(item.details?.note || '').toLowerCase().includes('cad'),
+    )
+  }, [activityItems, showAllOrgActivity])
 
   const fieldLabelStyle = { fontSize: 11, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } as const
   const captionStyle = { color: '#475569', fontWeight: 600, fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const
@@ -685,7 +967,7 @@ export function CadLayoutPage({
                 className="cad-select"
                 value={importQtnId}
                 onChange={(e) => setImportQtnId(e.target.value)}
-                style={{ width: 225, height: 28, fontSize: 11.5 }}
+                style={{ width: 215, height: 28, fontSize: 11.5 }}
                 aria-label="Choose quotation to import specs"
               >
                 <option value="">Select Quotation...</option>
@@ -706,11 +988,23 @@ export function CadLayoutPage({
                 type="button"
                 className="btn ghost xs"
                 disabled={!importQtnId || loadingQtn}
-                onClick={() => handleImportFromQtn(importQtnId)}
+                onClick={() => handleImportFromQtn(importQtnId, false)}
                 style={{ whiteSpace: 'nowrap', height: 28 }}
               >
                 {loadingQtn ? 'Loading…' : '⬇ Load QTN'}
               </button>
+              {importQtnId && (
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  disabled={loadingQtn}
+                  title="Re-extract fresh specs directly from Quotation ignoring saved CAD overrides"
+                  onClick={() => handleImportFromQtn(importQtnId, true)}
+                  style={{ height: 28 }}
+                >
+                  ↻
+                </button>
+              )}
             </div>
           )}
 
@@ -784,6 +1078,29 @@ export function CadLayoutPage({
           <button type="button" className="btn ghost sm" onClick={() => setDarkCad((v) => !v)}>
             {darkCad ? '☀ Paper White' : '☾ AutoCAD Dark'}
           </button>
+          <button
+            type="button"
+            className="btn ghost sm"
+            style={{ borderColor: '#16a34a', color: '#15803d', fontWeight: 700 }}
+            disabled={savingLayout}
+            onClick={handleSaveCadLayout}
+          >
+            {savingLayout ? 'Saving…' : '💾 Save CAD'}
+          </button>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setShowSavedDrawer((v) => !v)}
+          >
+            📂 Saved ({savedLayouts.length})
+          </button>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setShowActivityModal(true)}
+          >
+            📜 Activity Log
+          </button>
           <button type="button" className="btn ghost sm" style={{ borderColor: '#dc2626', color: '#b91c1c', fontWeight: 700 }} onClick={handleDownloadPdf}>
             {isMultiSystem && exportScope === 'all' && !importedDxfStr ? `⬇ PDF (All ${systems.length} Sys)` : '⬇ Download PDF'}
           </button>
@@ -792,6 +1109,37 @@ export function CadLayoutPage({
           </button>
         </div>
       </div>
+
+      {/* Saved CAD Snapshots Drawer */}
+      {showSavedDrawer && (
+        <div className="card" style={{ padding: '10px 14px', background: '#ffffff', border: '1px solid #cbd5e1' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <strong style={{ fontSize: 12.5 }}>Saved CAD Layouts ({savedLayouts.length})</strong>
+            <button type="button" className="btn ghost xs" onClick={() => setShowSavedDrawer(false)}>Close ✕</button>
+          </div>
+          {savedLayouts.length === 0 ? (
+            <div className="tiny muted">No saved CAD layouts yet. Click <strong>💾 Save CAD</strong> to save your current drawing.</div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 8 }}>
+              {savedLayouts.map((snap) => (
+                <div key={snap.id} style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <strong style={{ fontSize: 12, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{snap.title}</strong>
+                    <span className="font-mono" style={{ fontSize: 10.5, color: '#1d4ed8', fontWeight: 700 }}>{snap.systemCount} Sys · {snap.totalBodies}B</span>
+                  </div>
+                  <div className="tiny muted">
+                    {snap.clientName || '—'} · Saved by @{snap.savedBy} · {timeAgo(snap.savedAt)}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                    <button type="button" className="btn primary xs" onClick={() => handleLoadSavedSnapshot(snap)}>Open</button>
+                    <button type="button" className="btn ghost xs" style={{ color: '#dc2626' }} onClick={() => handleDeleteSavedSnapshot(snap.id)}>Delete</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Multi-System Top Tabs Bar */}
       <div
@@ -903,17 +1251,17 @@ export function CadLayoutPage({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(335px, 390px) minmax(0, 1fr)',
+          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(345px, 400px) minmax(0, 1fr)',
           gap: 12,
           alignItems: 'start',
         }}
       >
         {!controlsHidden && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'calc(100vh - 195px)', overflowY: 'auto', paddingRight: 4 }}>
-            {/* 1. Room / Floor Size & Height */}
+            {/* 1. Room / System Height & Clearances */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
-                <strong style={{ fontSize: 12, letterSpacing: '0.02em', color: '#0f172a' }}>1. ROOM &amp; PROJECT DETAILS (MM)</strong>
+                <strong style={{ fontSize: 12, letterSpacing: '0.02em', color: '#0f172a' }}>1. HEIGHT, ROOM &amp; PROJECT (MM)</strong>
                 <div style={{ display: 'flex', gap: 5 }}>
                   <button
                     type="button"
@@ -947,25 +1295,43 @@ export function CadLayoutPage({
                   <input className="cad-input font-mono" type="number" placeholder="Blank / 0" value={activeSys.roomY} onChange={(e) => updateActiveSys({ roomY: e.target.value })} />
                 </label>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Room Height H</span>
-                  <input className="cad-input font-mono" type="number" placeholder="e.g. 2240" value={activeSys.roomH} onChange={(e) => updateActiveSys({ roomH: e.target.value })} />
+                  <span style={captionStyle}>Room Ceiling H</span>
+                  <input className="cad-input font-mono" type="number" placeholder="Optional" value={activeSys.roomH} onChange={(e) => updateActiveSys({ roomH: e.target.value })} />
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Top Clearance (-mm)</span>
+                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>System H (QTN)</span>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    placeholder="2200"
+                    style={{ borderColor: '#2563eb', fontWeight: 700 }}
+                    value={activeSys.systemHeightMm}
+                    onChange={(e) => updateActiveSys({ systemHeightMm: e.target.value })}
+                  />
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Top Clear (-mm)</span>
                   <input className="cad-input font-mono" type="number" placeholder="40" value={activeSys.topClearMm} onChange={(e) => updateActiveSys({ topClearMm: e.target.value })} />
                 </label>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Trolley + Track (-mm)</span>
-                  <input className="cad-input font-mono" type="number" placeholder="60" value={activeSys.baseTrackMm} onChange={(e) => updateActiveSys({ baseTrackMm: e.target.value })} />
+                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>Trolley+Track</span>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    placeholder="160"
+                    style={{ borderColor: '#2563eb' }}
+                    value={activeSys.baseTrackMm}
+                    onChange={(e) => updateActiveSys({ baseTrackMm: e.target.value })}
+                  />
                 </label>
               </div>
 
               {chosen && (
                 <div className="font-mono" style={{ padding: '6px 9px', borderRadius: 6, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 11, color: '#334155', lineHeight: 1.45 }}>
-                  Total H: <strong>{chosen.heightMm}</strong> (−{chosen.topClearMm} Top) · Body: <strong>{chosen.bodyHeightMm}</strong> (−{chosen.baseTrackMm} TR/TK) ·{' '}
+                  System H: <strong>{chosen.heightMm}</strong> · Body: <strong>{chosen.bodyHeightMm}</strong> (−{chosen.baseTrackMm} TR/TK) ·{' '}
                   <strong>{chosen.compartments} × {Math.round(chosen.compartmentPitchMm)} mm</strong>
                   {!hasRoom && (
                     <div style={{ color: '#166534', marginTop: 2 }}>
@@ -1157,10 +1523,10 @@ export function CadLayoutPage({
               </div>
             )}
 
-            {/* 3. Bays & Individual Widths */}
+            {/* 3. Total Width Scenarios + Bays & Per-Bay Width */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
-                <strong style={{ fontSize: 12, color: '#0f172a' }}>3. BAYS &amp; PER-BAY WIDTH (MM)</strong>
+                <strong style={{ fontSize: 12, color: '#0f172a' }}>3. WIDTH SPLIT &amp; BAYS (1170 / 915 / 750)</strong>
                 <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
                   <input
                     type="checkbox"
@@ -1168,12 +1534,74 @@ export function CadLayoutPage({
                     disabled={!hasRoom}
                     onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoBays: e.target.checked })}
                   />
-                  Auto Optimize
+                  Auto Fit Room
                 </label>
               </div>
+
+              {/* Total Width -> Best Scenario Solver */}
+              <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6 }}>
+                <label style={{ ...fieldLabelStyle, flex: 1 }}>
+                  <span style={captionStyle}>Total Width (mm) → Auto Bay Split</span>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    placeholder="e.g. 2745, 3510, 2835"
+                    value={activeSys.totalWidthInput}
+                    onChange={(e) => updateActiveSys({ totalWidthInput: e.target.value })}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn primary xs"
+                  style={{ height: 30, whiteSpace: 'nowrap' }}
+                  disabled={widthScenarios.length === 0}
+                  onClick={() => {
+                    const best = widthScenarios[0]
+                    if (!best) return
+                    updateActiveSys({ autoBays: false, manualBayWidths: best.bayWidths.map(String), selectedRankIdx: 0 })
+                  }}
+                >
+                  Best Split
+                </button>
+              </div>
+
+              {widthScenarios.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {widthScenarios.slice(0, 4).map((sc, sIdx) => {
+                    const isCur = activeSys.manualBayWidths.join('+') === sc.bayWidths.join('+')
+                    return (
+                      <button
+                        key={sIdx}
+                        type="button"
+                        className="font-mono"
+                        onClick={() =>
+                          updateActiveSys({
+                            autoBays: false,
+                            manualBayWidths: sc.bayWidths.map(String),
+                            selectedRankIdx: 0,
+                          })
+                        }
+                        style={{
+                          fontSize: 10.5,
+                          padding: '3px 7px',
+                          borderRadius: 6,
+                          cursor: 'pointer',
+                          border: isCur ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                          background: isCur ? '#eff6ff' : '#f8fafc',
+                          color: isCur ? '#1d4ed8' : '#334155',
+                          fontWeight: isCur ? 700 : 500,
+                        }}
+                      >
+                        {sc.bayWidths.join('+')}={sc.span} ({sc.bayCount}B)
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, gap: 8 }}>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  {[915, 1170, 750].map((v) => (
+                  {[1170, 915, 750].map((v) => (
                     <label key={v} className="font-mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
                       <input type="checkbox" checked={activeSys.allowedBays.includes(v)} onChange={(e) => toggleAllowedBay(v, e.target.checked)} />
                       {v}
@@ -1226,10 +1654,10 @@ export function CadLayoutPage({
               </div>
             </div>
 
-            {/* 4. Direction, Handle Side, Depths, Tracks */}
+            {/* 4. Faces, Handles (200+600), Depths & Tracks */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
-                <strong style={{ fontSize: 12, color: '#0f172a' }}>4. DIRECTION, FACES &amp; TRACKS</strong>
+                <strong style={{ fontSize: 12, color: '#0f172a' }}>4. FACES, HANDLES (200+600) &amp; TRACKS</strong>
                 <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
                   <input
                     type="checkbox"
@@ -1240,6 +1668,12 @@ export function CadLayoutPage({
                   Auto Pack
                 </label>
               </div>
+
+              {activeSys.qtnFacesSummary && (
+                <div className="font-mono" style={{ padding: '5px 8px', borderRadius: 6, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 11, color: '#1e40af', fontWeight: 600 }}>
+                  QTN Specs: {activeSys.qtnFacesSummary}
+                </div>
+              )}
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
@@ -1268,20 +1702,24 @@ export function CadLayoutPage({
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
-                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>Handle Space (mm)</span>
-                  <input className="cad-input font-mono" style={{ borderColor: '#2563eb' }} type="number" placeholder="550" value={activeSys.handleGapMm} onChange={(e) => updateActiveSys({ handleGapMm: e.target.value })} />
+                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>Handle (mm)</span>
+                  <input className="cad-input font-mono" style={{ borderColor: '#2563eb' }} type="number" placeholder="200" value={activeSys.handleDepthMm} onChange={(e) => updateActiveSys({ handleDepthMm: e.target.value })} />
                 </label>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Back Space (mm)</span>
+                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>From Handle</span>
+                  <input className="cad-input font-mono" style={{ borderColor: '#2563eb' }} type="number" placeholder="600" value={activeSys.handleGapMm} onChange={(e) => updateActiveSys({ handleGapMm: e.target.value })} />
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Back Space</span>
                   <input className="cad-input font-mono" type="number" placeholder="100" value={activeSys.backGapMm} onChange={(e) => updateActiveSys({ backGapMm: e.target.value })} />
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>SFFU Depth (mm)</span>
+                  <span style={captionStyle}>SFFU Depth</span>
                   <input
                     className="cad-input font-mono"
                     type="number"
@@ -1297,7 +1735,7 @@ export function CadLayoutPage({
                   </datalist>
                 </label>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>DFMU Depth (mm)</span>
+                  <span style={captionStyle}>DFMU Depth</span>
                   <input
                     className="cad-input font-mono"
                     type="number"
@@ -1312,9 +1750,31 @@ export function CadLayoutPage({
                     <option value="900" />
                   </datalist>
                 </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>SFMU Depth</span>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    list="cad-sffu-depths"
+                    placeholder="475"
+                    value={activeSys.sfmuDepth}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, sfmuDepth: e.target.value })}
+                  />
+                </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Fixed SFFU</span>
+                  <select
+                    className="cad-select"
+                    value={activeSys.includeStartSffu ? 'yes' : 'no'}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, includeStartSffu: e.target.value === 'yes' })}
+                  >
+                    <option value="yes">1 SFFU</option>
+                    <option value="no">None</option>
+                  </select>
+                </label>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Aisle End</span>
                   <select className="cad-select" value={activeSys.endUnitPref} onChange={(e) => updateActiveSys({ selectedRankIdx: 0, endUnitPref: e.target.value as EndUnitPref })}>
@@ -1322,6 +1782,7 @@ export function CadLayoutPage({
                     <option value="sfmu">SFMU</option>
                     <option value="dfmu_door">DFMU-D</option>
                     <option value="dual_sffu">Dual SFFU</option>
+                    <option value="none">None</option>
                   </select>
                 </label>
                 <label style={fieldLabelStyle}>
@@ -1340,7 +1801,7 @@ export function CadLayoutPage({
                     className="cad-input font-mono"
                     type="text"
                     list="cad-comp-opts"
-                    placeholder="5 or auto"
+                    placeholder="5"
                     value={activeSys.compartmentsPref}
                     onChange={(e) => updateActiveSys({ compartmentsPref: e.target.value })}
                   />
@@ -1431,7 +1892,7 @@ export function CadLayoutPage({
                     </span>
                   </div>
                   <div className="font-mono" style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                    {opt.totalFaces} Faces × {opt.bayWidths.length}B = {opt.bodies} Body · Aisle {opt.aisleWidthMm} mm
+                    {opt.totalFaces} Faces × {opt.bayWidths.length}B = {opt.bodies} Body · Hdl {opt.handleDepthMm}+{opt.handleAfterMm} mm
                   </div>
                 </button>
               ))}
@@ -1503,7 +1964,7 @@ export function CadLayoutPage({
                   {chosen.bayWidths.length}B ({chosen.systemSpan} mm)
                 </span>
                 <span className="chip sm font-mono" style={{ background: '#f0fdf4', color: '#166534', fontWeight: 700 }}>
-                  {chosen.bodies} Body · {chosen.approxFiles} Files
+                  {chosen.totalFaces}F · {chosen.bodies} Body · {chosen.approxFiles} Files
                 </span>
                 <span className="chip sm font-mono" style={{ background: '#f8fafc', color: '#334155', border: '1px solid #cbd5e1' }}>
                   H {chosen.heightMm} ({chosen.compartments}×{Math.round(chosen.compartmentPitchMm)})
@@ -1566,6 +2027,68 @@ export function CadLayoutPage({
           )}
         </div>
       </div>
+
+      {/* CAD Studio Activity Log Modal */}
+      {showActivityModal && (
+        <div className="overlay" onMouseDown={() => setShowActivityModal(false)}>
+          <div
+            className="dialog"
+            role="dialog"
+            aria-label="CAD Activity Log"
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ maxWidth: 680, width: '94vw', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }}
+          >
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16 }}>CAD Studio Activity Log</h3>
+                <span className="tiny muted">Tracks saved CAD layouts, `.DXF` downloads, and CAD `.PDF` exports</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label className="tiny" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={showAllOrgActivity} onChange={(e) => setShowAllOrgActivity(e.target.checked)} />
+                  Show all org activity
+                </label>
+                <button type="button" className="btn ghost xs" onClick={loadCadActivity} disabled={activityLoading}>
+                  {activityLoading ? 'Refreshing…' : '↻ Refresh'}
+                </button>
+                <button type="button" className="btn ghost sm" onClick={() => setShowActivityModal(false)}>✕</button>
+              </div>
+            </div>
+            <div className="dialog-body" style={{ overflowY: 'auto', padding: '10px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {activityLoading && visibleCadActivities.length === 0 ? (
+                <div className="tiny muted" style={{ padding: 20, textAlign: 'center' }}>Loading activity log…</div>
+              ) : visibleCadActivities.length === 0 ? (
+                <div className="tiny muted" style={{ padding: 20, textAlign: 'center' }}>
+                  No CAD saves or exports recorded yet. Save a layout or download `.DXF` / `PDF` to record an entry.
+                </div>
+              ) : (
+                visibleCadActivities.map((item) => (
+                  <div key={item.id} style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: '#0f172a' }}>
+                        @{item.user_name} · {item.details?.what || item.action.replace(/_/g, ' ')}
+                      </div>
+                      <span className="tiny muted font-mono">{timeAgo(item.created_at)}</span>
+                    </div>
+                    <div className="tiny" style={{ color: '#475569', marginTop: 2 }}>
+                      {item.details?.name || item.details?.project_name || 'CAD Layout'}
+                      {item.details?.buyer_name ? ` · ${item.details.buyer_name}` : ''}
+                      {item.details?.file_name ? ` · File: ${item.details.file_name}` : ''}
+                    </div>
+                    {Array.isArray(item.details?.changes) && item.details.changes.length > 0 && (
+                      <div className="font-mono" style={{ fontSize: 11, color: '#334155', marginTop: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        {item.details.changes.map((c: string, i: number) => (
+                          <div key={i}>• {c}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
