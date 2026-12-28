@@ -35,32 +35,30 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
   const { toast } = useUI()
   const [controlsHidden, setControlsHidden] = useState(false)
 
-  const [roomX, setRoomX] = useState(3993)
-  const [roomY, setRoomY] = useState(4920)
-  const [roomH, setRoomH] = useState(3040)
-  const [clientName, setClientName] = useState('Kalamiti EPC Pvt Ltd')
-  const [dwgNo, setDwgNo] = useState('MSSLP/26-27/MT-SL/1928')
+  // Clean production defaults (starts in 0x0 Open-Floor mode with standard 3x915 bays)
+  const [roomX, setRoomX] = useState(0)
+  const [roomY, setRoomY] = useState(0)
+  const [roomH, setRoomH] = useState(2240)
+  const [clientName, setClientName] = useState('')
+  const [dwgNo, setDwgNo] = useState('')
 
-  const [doors, setDoors] = useState<DoorSpec[]>([
-    { wall: 'left', offset: 0, width: 900, swing: 'inward', gap: 0 },
-    { wall: 'right', offset: 3872, width: 1048, swing: 'inward', gap: 0 },
-  ])
+  const [doors, setDoors] = useState<DoorSpec[]>([])
 
-  const [autoBays, setAutoBays] = useState(true)
+  const [autoBays, setAutoBays] = useState(false)
   const [allowedBays, setAllowedBays] = useState<number[]>([915, 1170, 750])
   const [manualBayWidths, setManualBayWidths] = useState<number[]>([915, 915, 915])
 
-  const [autoUnits, setAutoUnits] = useState(true)
+  const [autoUnits, setAutoUnits] = useState(false)
   const [orientationPref, setOrientationPref] = useState<OrientationPref>('horizontal')
   const [aisleSidePref, setAisleSidePref] = useState<SidePref>('start')
   const [handleSidePref, setHandleSidePref] = useState<SidePref>('end')
-  const [handleGapMm, setHandleGapMm] = useState(1148)
+  const [handleGapMm, setHandleGapMm] = useState(550)
   const [backGapMm, setBackGapMm] = useState(100)
   const [sffuDepth, setSffuDepth] = useState(330)
   const [dfmuDepth, setDfmuDepth] = useState(610)
-  const [endUnitPref, setEndUnitPref] = useState<EndUnitPref>('dfmu_door')
-  const [manualDfmuQty, setManualDfmuQty] = useState(5)
-  const [compartmentsPref, setCompartmentsPref] = useState<'auto' | number>(7)
+  const [endUnitPref, setEndUnitPref] = useState<EndUnitPref>('sfmu')
+  const [manualDfmuQty, setManualDfmuQty] = useState(3)
+  const [compartmentsPref, setCompartmentsPref] = useState<'auto' | number>(5)
   const [walkingMm, setWalkingMm] = useState(900)
   const [trackCount, setTrackCount] = useState(2)
   const [trackSideOffset, setTrackSideOffset] = useState(400)
@@ -107,8 +105,8 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
       walkingMm: Math.max(600, walkingMm || 750),
       trackCount,
       trackSideOffset: Math.max(150, trackSideOffset || 400),
-      clientName: clientName || 'CLIENT',
-      dwgNo: dwgNo || 'MSSLP/26-27/CAD',
+      clientName: clientName.trim() || 'CLIENT',
+      dwgNo: dwgNo.trim() || 'MSSLP/26-27/CAD',
     }),
     [
       roomX,
@@ -286,88 +284,35 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
     return () => window.removeEventListener('resize', onResize)
   }, [activeCamMode, applyCameraPreset])
 
-  const loadPreset = (preset: 'kalamiti' | 'vikram' | 'abba9ft' | 'openfloor') => {
+  const resetDefaults = (openFloorOnly = false) => {
     setSelectedRankIdx(0)
-    if (preset === 'kalamiti') {
-      setRoomX(3993)
-      setRoomY(4920)
-      setRoomH(3040)
-      setClientName('Kalamiti EPC Pvt Ltd')
-      setDwgNo('MSSLP/26-27/MT-SL/1928')
-      setDoors([
-        { wall: 'left', offset: 0, width: 900, swing: 'inward', gap: 0 },
-        { wall: 'right', offset: 3872, width: 1048, swing: 'inward', gap: 0 },
-      ])
-      setOrientationPref('horizontal')
-      setAisleSidePref('start')
-      setHandleSidePref('end')
-      setHandleGapMm(1148)
-      setBackGapMm(100)
-      setCompartmentsPref(7)
-      setAutoBays(true)
-      setAutoUnits(true)
-      setSffuDepth(330)
-      setDfmuDepth(610)
-      setEndUnitPref('dfmu_door')
-      setWalkingMm(900)
-      setTrackCount(2)
-      setTrackSideOffset(400)
-    } else if (preset === 'vikram') {
-      setRoomX(4612)
-      setRoomY(5734)
-      setRoomH(3040)
-      setClientName('VIKRAM SOLAR.')
-      setDwgNo('MSSLP/26-27/MT-SL/1935')
-      setDoors([{ wall: 'top', offset: 200, width: 1160, swing: 'double_inward', gap: 0 }])
-      setOrientationPref('vertical')
-      setAisleSidePref('start')
-      setHandleSidePref('end')
-      setHandleGapMm(1059)
-      setBackGapMm(100)
-      setCompartmentsPref(7)
-      setAutoBays(true)
-      setAutoUnits(true)
+    setRoomX(0)
+    setRoomY(0)
+    setDoors([])
+    setAutoBays(false)
+    setAutoUnits(false)
+    setOrientationPref('horizontal')
+    setAisleSidePref('start')
+    setHandleSidePref('end')
+    setHandleGapMm(550)
+    setBackGapMm(100)
+    if (!openFloorOnly) {
+      setRoomH(2240)
+      setClientName('')
+      setDwgNo('')
+      setManualBayWidths([915, 915, 915])
       setSffuDepth(330)
       setDfmuDepth(610)
       setEndUnitPref('sfmu')
-      setWalkingMm(757)
+      setManualDfmuQty(3)
+      setCompartmentsPref(5)
+      setWalkingMm(900)
       setTrackCount(2)
-      setTrackSideOffset(400)
-    } else if (preset === 'openfloor') {
-      setRoomX(0)
-      setRoomY(0)
-      setAutoBays(false)
-      setAutoUnits(false)
-      setOrientationPref('horizontal')
-      setAisleSidePref('start')
-      setHandleSidePref('end')
-      setHandleGapMm(550)
-      setBackGapMm(100)
-    } else {
-      setRoomX(4572)
-      setRoomY(6096)
-      setRoomH(2743)
-      setClientName('15x20x9 FT ROOM')
-      setDwgNo('MSSLP/26-27/15X20-9FT')
-      setDoors([{ wall: 'left', offset: 200, width: 900, swing: 'outward', gap: 150 }])
-      setOrientationPref('auto')
-      setAisleSidePref('auto')
-      setHandleSidePref('auto')
-      setHandleGapMm(550)
-      setBackGapMm(100)
-      setCompartmentsPref('auto')
-      setAutoBays(true)
-      setAutoUnits(true)
-      setSffuDepth(330)
-      setDfmuDepth(610)
-      setEndUnitPref('auto')
-      setWalkingMm(750)
-      setTrackCount(3)
       setTrackSideOffset(400)
     }
   }
 
-  const applyExtractedSpecs = (proj: Project, sysIdx: number, clearRoom = false) => {
+  const applyExtractedSpecs = (proj: Project, sysIdx: number) => {
     const specs = extractQtnSpecsForCad(proj, wb || null, sysIdx)
     setClientName(specs.clientName)
     setDwgNo(specs.dwgNo)
@@ -381,13 +326,9 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
     setManualDfmuQty(specs.dfmuQty)
     setEndUnitPref(specs.endUnitPref)
     setTrackCount(specs.trackCount)
-    if (clearRoom) {
-      setRoomX(0)
-      setRoomY(0)
-    }
     setSelectedRankIdx(0)
     toast(
-      `Loaded ${specs.dwgNo}: ${specs.bayWidths.length}×${specs.bayWidths[0]} mm bays, ${specs.systemHeightMm} mm H, ${specs.compartments} comp, DFMU=${specs.dfmuQty}`,
+      `Loaded ${specs.dwgNo}: ${specs.bayWidths.length} × ${specs.bayWidths[0]} mm bays, ${specs.systemHeightMm} mm H, ${specs.compartments} comp, DFMU=${specs.dfmuQty}`,
     )
   }
 
@@ -405,9 +346,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
       const fullProj = hasInputs && existing ? existing : await api.projectGet(session.token, projId)
       setLoadedFullProj(fullProj)
       setImportSysIdx(sysIdx)
-      // Default to Open-Floor (0x0) if importing fresh so layout strictly mirrors QTN specs without guessing a room
-      const shouldZeroRoom = roomX === 3993 && roomY === 4920
-      applyExtractedSpecs(fullProj, sysIdx, shouldZeroRoom)
+      applyExtractedSpecs(fullProj, sysIdx)
     } catch (e) {
       toast(`Failed to load quotation: ${(e as Error).message}`, 'err')
     } finally {
@@ -450,9 +389,12 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
       : []
   }, [loadedFullProj, importQtnId])
 
+  const fieldLabelStyle = { fontSize: 11, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } as const
+  const captionStyle = { color: '#475569', fontWeight: 600, fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {/* Sleek Top Control Strip */}
+      {/* Top Action Toolbar */}
       <div
         className="card"
         style={{
@@ -462,38 +404,28 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
           justifyContent: 'space-between',
           gap: 10,
           padding: '10px 14px',
-          background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',
+          background: '#ffffff',
           border: '1px solid #e2e8f0',
           boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {onToggleSidebar && (
-            <button
-              type="button"
-              className="btn ghost sm"
-              onClick={onToggleSidebar}
-              title={sidebarHidden ? 'Show Website Navigation Menu' : 'Hide Website Navigation Menu'}
-            >
+            <button type="button" className="btn ghost sm" onClick={onToggleSidebar}>
               {sidebarHidden ? '☰ Menu' : '◀ Hide Menu'}
             </button>
           )}
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={() => setControlsHidden((v) => !v)}
-            title={controlsHidden ? 'Show CAD Inputs Panel' : 'Hide CAD Inputs for Full-Screen Drawing'}
-          >
+          <button type="button" className="btn ghost sm" onClick={() => setControlsHidden((v) => !v)}>
             {controlsHidden ? '⚙ Show Inputs' : '◀ Hide Inputs'}
           </button>
           <div style={{ borderLeft: '1px solid #cbd5e1', paddingLeft: 10 }}>
-            <div style={{ fontWeight: 700, fontSize: 14.5, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ fontWeight: 700, fontSize: 14.5, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 7 }}>
               <span>AutoCAD (.DXF) Studio</span>
               <span
                 className="font-mono"
                 style={{
                   fontSize: 10.5,
-                  padding: '1px 7px',
+                  padding: '2px 8px',
                   borderRadius: 999,
                   background: hasRoom ? '#eff6ff' : '#f0fdf4',
                   color: hasRoom ? '#1d4ed8' : '#166534',
@@ -501,29 +433,29 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                   fontWeight: 700,
                 }}
               >
-                {hasRoom ? `ROOM ${roomX}×${roomY}` : 'OPEN FLOOR (NO ROOM)'}
+                {hasRoom ? `ROOM ${roomX} × ${roomY} MM` : 'OPEN FLOOR (NO ROOM)'}
               </span>
             </div>
             <div style={{ fontSize: 11.5, color: '#64748b' }}>
-              Admin Only · Door Clearances · 400 mm Tracks · 3-Arm Handles · Height (−40 Top / −60 TR+TK)
+              Admin Only · Parametric Compactor Layout · Editable 1:1 mm `.DXF` Export
             </div>
           </div>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
           {projects.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4, background: '#f8fafc', padding: '3px 6px', borderRadius: 7, border: '1px solid #e2e8f0' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, background: '#f8fafc', padding: '4px 7px', borderRadius: 8, border: '1px solid #cbd5e1' }}>
               <select
-                className="select-input compact"
+                className="cad-select"
                 value={importQtnId}
                 onChange={(e) => {
                   setImportQtnId(e.target.value)
                   setImportSysIdx(0)
                 }}
-                style={{ maxWidth: 195, fontSize: 11.5, background: '#fff' }}
+                style={{ width: 205, height: 28, fontSize: 11.5 }}
                 aria-label="Choose quotation to import specs"
               >
-                <option value="">Select QTN to Load...</option>
+                <option value="">Select Quotation...</option>
                 {projects.slice(0, 75).map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.summary?.client_info?.qtn_no || p.name} ({p.summary?.client_info?.buyer_name || p.summary?.client_name || 'Client'})
@@ -532,14 +464,14 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
               </select>
               {loadedSystemsList.length > 1 && (
                 <select
-                  className="select-input compact"
+                  className="cad-select"
                   value={importSysIdx}
                   onChange={(e) => {
                     const idx = Number(e.target.value) || 0
                     setImportSysIdx(idx)
-                    if (loadedFullProj) applyExtractedSpecs(loadedFullProj, idx, !hasRoom)
+                    if (loadedFullProj) applyExtractedSpecs(loadedFullProj, idx)
                   }}
-                  style={{ maxWidth: 105, fontSize: 11.5, background: '#fff' }}
+                  style={{ width: 105, height: 28, fontSize: 11.5 }}
                   aria-label="Select system within quotation"
                 >
                   {loadedSystemsList.map((s) => (
@@ -554,6 +486,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 className="btn ghost xs"
                 disabled={!importQtnId || loadingQtn}
                 onClick={() => handleImportFromQtn(importQtnId, 0)}
+                style={{ whiteSpace: 'nowrap', height: 28 }}
               >
                 {loadingQtn ? 'Loading…' : '⬇ Load QTN'}
               </button>
@@ -591,84 +524,75 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(320px, 375px) minmax(0, 1fr)',
+          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(330px, 385px) minmax(0, 1fr)',
           gap: 12,
           alignItems: 'start',
         }}
       >
         {!controlsHidden && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'calc(100vh - 150px)', overflowY: 'auto', paddingRight: 4 }}>
-            {/* 1. Room Size (Supports 0x0 Open Floor!) & Height */}
-            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {/* 1. Room / Floor Size & Height */}
+            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
-                <strong style={{ fontSize: 12, letterSpacing: '0.02em' }}>1. ROOM / FLOOR SIZE (MM)</strong>
-                <span className="tiny muted">0 = No Room</span>
-              </div>
-
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                {(
-                  [
-                    ['kalamiti', 'Kalamiti 1928'],
-                    ['vikram', 'Vikram 1935'],
-                    ['abba9ft', '15×20×9 ft'],
-                    ['openfloor', 'Open Floor (0×0)'],
-                  ] as const
-                ).map(([key, label]) => (
+                <strong style={{ fontSize: 12, letterSpacing: '0.02em', color: '#0f172a' }}>1. ROOM &amp; PROJECT DETAILS (MM)</strong>
+                <div style={{ display: 'flex', gap: 5 }}>
                   <button
-                    key={key}
                     type="button"
                     className="btn ghost xs"
                     style={{
-                      fontSize: 11,
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      borderColor: key === 'openfloor' && !hasRoom ? '#16a34a' : '#cbd5e1',
-                      background: key === 'openfloor' && !hasRoom ? '#f0fdf4' : '#f8fafc',
-                      color: key === 'openfloor' && !hasRoom ? '#166534' : '#334155',
+                      fontSize: 10.5,
+                      padding: '2px 7px',
+                      borderRadius: 6,
+                      borderColor: !hasRoom ? '#16a34a' : '#cbd5e1',
+                      background: !hasRoom ? '#f0fdf4' : '#fff',
+                      color: !hasRoom ? '#166534' : '#475569',
                       fontWeight: 600,
                     }}
-                    onClick={() => loadPreset(key)}
+                    onClick={() => resetDefaults(true)}
                   >
-                    {label}
+                    Open Floor (0×0)
                   </button>
-                ))}
+                  <button type="button" className="btn ghost xs" style={{ fontSize: 10.5, padding: '2px 7px', borderRadius: 6 }} onClick={() => resetDefaults(false)}>
+                    Reset
+                  </button>
+                </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Width X</span>
-                  <input className="inp font-mono" type="number" min={0} step={10} value={roomX} onChange={(e) => setRoomX(Math.max(0, Number(e.target.value) || 0))} />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Room Width X</span>
+                  <input className="cad-input font-mono" type="number" min={0} step={10} placeholder="0 = None" value={roomX} onChange={(e) => setRoomX(Math.max(0, Number(e.target.value) || 0))} />
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Length Y</span>
-                  <input className="inp font-mono" type="number" min={0} step={10} value={roomY} onChange={(e) => setRoomY(Math.max(0, Number(e.target.value) || 0))} />
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Room Length Y</span>
+                  <input className="cad-input font-mono" type="number" min={0} step={10} placeholder="0 = None" value={roomY} onChange={(e) => setRoomY(Math.max(0, Number(e.target.value) || 0))} />
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Room Ht H</span>
-                  <input className="inp font-mono" type="number" min={0} step={10} value={roomH} onChange={(e) => setRoomH(Math.max(0, Number(e.target.value) || 0))} />
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Room Height H</span>
+                  <input className="cad-input font-mono" type="number" min={0} step={10} value={roomH} onChange={(e) => setRoomH(Math.max(0, Number(e.target.value) || 0))} />
                 </label>
               </div>
 
               {chosen && (
-                <div className="font-mono" style={{ padding: '5px 8px', borderRadius: 6, background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: 11, color: '#334155', lineHeight: 1.4 }}>
-                  Total: <strong>{chosen.heightMm}</strong> (−40 Top) · Body: <strong>{chosen.bodyHeightMm}</strong> (−60 TR/TK) ·{' '}
+                <div className="font-mono" style={{ padding: '6px 9px', borderRadius: 6, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 11, color: '#334155', lineHeight: 1.45 }}>
+                  Total H: <strong>{chosen.heightMm}</strong> (−40 Top) · Body: <strong>{chosen.bodyHeightMm}</strong> (−60 TR/TK) ·{' '}
                   <strong>{chosen.compartments} × {Math.round(chosen.compartmentPitchMm)} mm</strong>
                   {!hasRoom && (
                     <div style={{ color: '#166534', marginTop: 2 }}>
-                      Min Floor Needed: <strong>{chosen.roomWidthX} × {chosen.roomLengthY} mm</strong>
+                      Min Floor Required: <strong>{chosen.roomWidthX} × {chosen.roomLengthY} mm</strong>
                     </div>
                   )}
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Client Name</span>
-                  <input className="inp" type="text" value={clientName} onChange={(e) => setClientName(e.target.value)} />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Client Name</span>
+                  <input className="cad-input" type="text" placeholder="Enter client name" value={clientName} onChange={(e) => setClientName(e.target.value)} />
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Drawing / QTN No</span>
-                  <input className="inp font-mono" type="text" value={dwgNo} onChange={(e) => setDwgNo(e.target.value)} />
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Drawing / QTN No</span>
+                  <input className="cad-input font-mono" type="text" placeholder="e.g. QTN-101" value={dwgNo} onChange={(e) => setDwgNo(e.target.value)} />
                 </label>
               </div>
             </div>
@@ -677,97 +601,103 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
             {hasRoom ? (
               <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
-                  <strong style={{ fontSize: 12 }}>2. DOOR LOCATION &amp; GAP</strong>
+                  <strong style={{ fontSize: 12, color: '#0f172a' }}>2. DOOR LOCATION &amp; GAP</strong>
                   <button
                     type="button"
                     className="btn ghost xs"
-                    onClick={() => setDoors((d) => [...d, { wall: 'bottom', offset: 200, width: 900, swing: 'inward', gap: 150 }])}
+                    onClick={() => setDoors((d) => [...d, { wall: 'left', offset: 0, width: 900, swing: 'inward', gap: 150 }])}
                   >
                     + Add Door
                   </button>
                 </div>
 
-                {doors.map((d, idx) => (
-                  <div key={idx} style={{ padding: 8, borderRadius: 6, background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
-                      <span>
-                        <strong>Door {idx + 1}</strong>{' '}
-                        <span className="font-mono" style={{ color: '#64748b' }}>(Clear: {getDoorClearDepth(d)} mm)</span>
-                      </span>
-                      <button
-                        type="button"
-                        className="btn ghost xs"
-                        style={{ color: '#dc2626', padding: '0 6px' }}
-                        onClick={() => setDoors((prev) => prev.filter((_, i) => i !== idx))}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                      <label style={{ fontSize: 11 }}>
-                        <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Wall</span>
-                        <select
-                          className="select-input compact"
-                          value={d.wall}
-                          onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, wall: e.target.value as DoorWall } : x)))}
-                        >
-                          <option value="left">Left Wall</option>
-                          <option value="right">Right Wall</option>
-                          <option value="top">Top Wall</option>
-                          <option value="bottom">Bottom Wall</option>
-                        </select>
-                      </label>
-                      <label style={{ fontSize: 11 }}>
-                        <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Swing</span>
-                        <select
-                          className="select-input compact"
-                          value={d.swing}
-                          onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, swing: e.target.value as DoorSwing } : x)))}
-                        >
-                          <option value="inward">Inward</option>
-                          <option value="double_inward">In (Double)</option>
-                          <option value="outward">Outward</option>
-                        </select>
-                      </label>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
-                      <label style={{ fontSize: 11 }}>
-                        <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Offset</span>
-                        <input
-                          className="inp font-mono"
-                          type="number"
-                          min={0}
-                          step={50}
-                          value={d.offset}
-                          onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, offset: Math.max(0, Number(e.target.value) || 0) } : x)))}
-                        />
-                      </label>
-                      <label style={{ fontSize: 11 }}>
-                        <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Width</span>
-                        <input
-                          className="inp font-mono"
-                          type="number"
-                          min={500}
-                          step={50}
-                          value={d.width}
-                          onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, width: Math.max(500, Number(e.target.value) || 900) } : x)))}
-                        />
-                      </label>
-                      <label style={{ fontSize: 11 }}>
-                        <span style={{ color: '#1d4ed8', fontWeight: 700, display: 'block', marginBottom: 2 }}>Gap (mm)</span>
-                        <input
-                          className="inp font-mono"
-                          type="number"
-                          min={0}
-                          step={50}
-                          value={d.gap}
-                          style={{ borderColor: '#2563eb' }}
-                          onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, gap: Math.max(0, Number(e.target.value) || 0) } : x)))}
-                        />
-                      </label>
-                    </div>
+                {doors.length === 0 ? (
+                  <div className="tiny muted" style={{ padding: '4px 0' }}>
+                    No doors added yet. Click <strong>+ Add Door</strong> to define door position &amp; clearance gap.
                   </div>
-                ))}
+                ) : (
+                  doors.map((d, idx) => (
+                    <div key={idx} style={{ padding: 8, borderRadius: 7, background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+                        <span>
+                          <strong>Door {idx + 1}</strong>{' '}
+                          <span className="font-mono" style={{ color: '#64748b' }}>(Clear: {getDoorClearDepth(d)} mm)</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ color: '#dc2626', padding: '0 6px' }}
+                          onClick={() => setDoors((prev) => prev.filter((_, i) => i !== idx))}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>Wall</span>
+                          <select
+                            className="cad-select"
+                            value={d.wall}
+                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, wall: e.target.value as DoorWall } : x)))}
+                          >
+                            <option value="left">Left Wall</option>
+                            <option value="right">Right Wall</option>
+                            <option value="top">Top Wall</option>
+                            <option value="bottom">Bottom Wall</option>
+                          </select>
+                        </label>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>Swing</span>
+                          <select
+                            className="cad-select"
+                            value={d.swing}
+                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, swing: e.target.value as DoorSwing } : x)))}
+                          >
+                            <option value="inward">Inward</option>
+                            <option value="double_inward">In (Double)</option>
+                            <option value="outward">Outward</option>
+                          </select>
+                        </label>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>Offset</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            min={0}
+                            step={50}
+                            value={d.offset}
+                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, offset: Math.max(0, Number(e.target.value) || 0) } : x)))}
+                          />
+                        </label>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>Width</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            min={500}
+                            step={50}
+                            value={d.width}
+                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, width: Math.max(500, Number(e.target.value) || 900) } : x)))}
+                          />
+                        </label>
+                        <label style={fieldLabelStyle}>
+                          <span style={{ ...captionStyle, color: '#1d4ed8' }}>Gap (mm)</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            min={0}
+                            step={50}
+                            value={d.gap}
+                            style={{ borderColor: '#2563eb' }}
+                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, gap: Math.max(0, Number(e.target.value) || 0) } : x)))}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))
+                )}
 
                 {chosen && (
                   <div
@@ -786,21 +716,21 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 )}
               </div>
             ) : (
-              <div className="card" style={{ padding: 10, background: '#f0fdf4', borderColor: '#bbf7d0', fontSize: 11.5, color: '#166534' }}>
-                <strong>Open-Floor Mode Active (0×0 Room):</strong> Walls &amp; doors hidden. Drawing exact compactor bays, units, tracks &amp; minimum floor space needed. Enter Width X &amp; Length Y above anytime to check room fit.
+              <div className="card" style={{ padding: '9px 12px', background: '#f0fdf4', borderColor: '#bbf7d0', fontSize: 11.5, color: '#166534', lineHeight: 1.4 }}>
+                <strong>Open-Floor Mode (0×0 Room):</strong> No room walls or doors drawn. Enter <strong>Room Width X &amp; Length Y</strong> above whenever room dimensions are available.
               </div>
             )}
 
             {/* 3. Bays & Individual Widths */}
-            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
-                <strong style={{ fontSize: 12 }}>3. BAYS &amp; PER-BAY WIDTH (MM)</strong>
-                <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <strong style={{ fontSize: 12, color: '#0f172a' }}>3. BAYS &amp; PER-BAY WIDTH (MM)</strong>
+                <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
                   <input type="checkbox" checked={autoBays && hasRoom} disabled={!hasRoom} onChange={(e) => { setSelectedRankIdx(0); setAutoBays(e.target.checked) }} />
                   Auto Optimize
                 </label>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, gap: 8 }}>
                 <div style={{ display: 'flex', gap: 8 }}>
                   {[915, 1170, 750].map((v) => (
                     <label key={v} className="font-mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
@@ -809,14 +739,14 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                     </label>
                   ))}
                 </div>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span style={{ color: '#64748b' }}>Count:</span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ color: '#475569', fontWeight: 600 }}>Bays:</span>
                   <input
-                    className="inp font-mono"
+                    className="cad-input font-mono"
                     type="number"
                     min={1}
                     max={10}
-                    style={{ width: 48, textAlign: 'center', padding: '2px 4px' }}
+                    style={{ width: 58, textAlign: 'center' }}
                     value={chosen ? chosen.bayWidths.length : manualBayWidths.length}
                     onChange={(e) => {
                       setAutoBays(false)
@@ -827,18 +757,18 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                   />
                 </label>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 {(chosen ? chosen.bayWidths : manualBayWidths).map((bw, idx) => (
-                  <label key={idx} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '3px 6px', borderRadius: 5, background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: 11 }}>
-                    <span className="font-mono" style={{ color: '#64748b' }}>B{idx + 1}:</span>
+                  <label key={idx} style={fieldLabelStyle}>
+                    <span style={{ ...captionStyle, fontFamily: 'monospace' }}>Bay {idx + 1}</span>
                     <input
-                      className="font-mono"
+                      className="cad-input font-mono"
                       type="number"
                       min={500}
                       max={1500}
                       step={5}
                       value={bw}
-                      style={{ width: '100%', border: 'none', background: 'transparent', fontWeight: 700, textAlign: 'right', outline: 'none', fontSize: 11.5 }}
+                      style={{ fontWeight: 700, textAlign: 'center' }}
                       onChange={(e) => {
                         const base = [...(chosen ? chosen.bayWidths : manualBayWidths)]
                         base[idx] = Math.max(500, Number(e.target.value) || 915)
@@ -852,35 +782,35 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
             </div>
 
             {/* 4. Direction, Handle Side, Depths, Tracks */}
-            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
-                <strong style={{ fontSize: 12 }}>4. DIRECTION, FACES &amp; TRACKS</strong>
-                <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <strong style={{ fontSize: 12, color: '#0f172a' }}>4. DIRECTION, FACES &amp; TRACKS</strong>
+                <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
                   <input type="checkbox" checked={autoUnits && hasRoom} disabled={!hasRoom} onChange={(e) => { setSelectedRankIdx(0); setAutoUnits(e.target.checked) }} />
                   Auto Pack
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Bay Direction</span>
-                  <select className="select-input compact" value={orientationPref} onChange={(e) => { setSelectedRankIdx(0); setOrientationPref(e.target.value as OrientationPref) }}>
-                    <option value="auto">Auto (Best)</option>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Bay Direction</span>
+                  <select className="cad-select" value={orientationPref} onChange={(e) => { setSelectedRankIdx(0); setOrientationPref(e.target.value as OrientationPref) }}>
+                    <option value="auto">Auto</option>
                     <option value="horizontal">Horiz (L↔R)</option>
                     <option value="vertical">Vert (B↕T)</option>
                   </select>
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Aisle Flip</span>
-                  <select className="select-input compact" value={aisleSidePref} onChange={(e) => { setSelectedRankIdx(0); setAisleSidePref(e.target.value as SidePref) }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Aisle Flip</span>
+                  <select className="cad-select" value={aisleSidePref} onChange={(e) => { setSelectedRankIdx(0); setAisleSidePref(e.target.value as SidePref) }}>
                     <option value="auto">Auto</option>
                     <option value="start">Left / Bot</option>
                     <option value="end">Right / Top 180°</option>
                   </select>
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Handle Side</span>
-                  <select className="select-input compact" value={handleSidePref} onChange={(e) => { setSelectedRankIdx(0); setHandleSidePref(e.target.value as SidePref) }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Handle Side</span>
+                  <select className="cad-select" value={handleSidePref} onChange={(e) => { setSelectedRankIdx(0); setHandleSidePref(e.target.value as SidePref) }}>
                     <option value="auto">Auto</option>
                     <option value="start">Bot / Left</option>
                     <option value="end">Top / Right</option>
@@ -888,29 +818,29 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#1d4ed8', fontWeight: 700, display: 'block', marginBottom: 2 }}>Handle Space (mm)</span>
-                  <input className="inp font-mono" style={{ borderColor: '#2563eb' }} type="number" min={150} max={2000} step={50} value={handleGapMm} onChange={(e) => setHandleGapMm(Math.max(150, Number(e.target.value) || 550))} />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>Handle Space (mm)</span>
+                  <input className="cad-input font-mono" style={{ borderColor: '#2563eb' }} type="number" min={150} max={2000} step={50} value={handleGapMm} onChange={(e) => setHandleGapMm(Math.max(150, Number(e.target.value) || 550))} />
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Back Space (mm)</span>
-                  <input className="inp font-mono" type="number" min={100} max={1500} step={50} value={backGapMm} onChange={(e) => setBackGapMm(Math.max(100, Number(e.target.value) || 100))} />
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Back Space (mm)</span>
+                  <input className="cad-input font-mono" type="number" min={100} max={1500} step={50} value={backGapMm} onChange={(e) => setBackGapMm(Math.max(100, Number(e.target.value) || 100))} />
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>SFFU Depth</span>
-                  <select className="select-input compact font-mono" value={sffuDepth} onChange={(e) => { setSelectedRankIdx(0); setSffuDepth(Number(e.target.value)) }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>SFFU Depth</span>
+                  <select className="cad-select font-mono" value={sffuDepth} onChange={(e) => { setSelectedRankIdx(0); setSffuDepth(Number(e.target.value)) }}>
                     <option value={330}>330 mm</option>
                     <option value={406}>406 mm</option>
                     <option value={475}>475 mm</option>
                   </select>
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>DFMU Depth</span>
-                  <select className="select-input compact font-mono" value={dfmuDepth} onChange={(e) => { setSelectedRankIdx(0); setDfmuDepth(Number(e.target.value)) }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>DFMU Depth</span>
+                  <select className="cad-select font-mono" value={dfmuDepth} onChange={(e) => { setSelectedRankIdx(0); setDfmuDepth(Number(e.target.value)) }}>
                     <option value={610}>610 mm</option>
                     <option value={762}>762 mm</option>
                     <option value={900}>900 mm</option>
@@ -918,20 +848,20 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr 1fr', gap: 6 }}>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Aisle End Type</span>
-                  <select className="select-input compact" value={endUnitPref} onChange={(e) => { setSelectedRankIdx(0); setEndUnitPref(e.target.value as EndUnitPref) }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Aisle End</span>
+                  <select className="cad-select" value={endUnitPref} onChange={(e) => { setSelectedRankIdx(0); setEndUnitPref(e.target.value as EndUnitPref) }}>
                     <option value="auto">Auto</option>
-                    <option value="sfmu">With SFMU</option>
-                    <option value="dfmu_door">DFMU-D (+30)</option>
+                    <option value="sfmu">SFMU</option>
+                    <option value="dfmu_door">DFMU-D</option>
                     <option value="dual_sffu">Dual SFFU</option>
                   </select>
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>DFMU Qty</span>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>DFMU Qty</span>
                   <input
-                    className="inp font-mono"
+                    className="cad-input font-mono"
                     type="number"
                     min={0}
                     max={15}
@@ -942,14 +872,14 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                     }}
                   />
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Compartments</span>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Compartments</span>
                   <select
-                    className="select-input compact font-mono"
+                    className="cad-select font-mono"
                     value={compartmentsPref}
                     onChange={(e) => setCompartmentsPref(e.target.value === 'auto' ? 'auto' : Number(e.target.value))}
                   >
-                    <option value="auto">Auto (~400)</option>
+                    <option value="auto">Auto</option>
                     {[4, 5, 6, 7, 8, 9].map((n) => (
                       <option key={n} value={n}>{n} Comp</option>
                     ))}
@@ -959,7 +889,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, marginBottom: 4 }}>
-                  <span style={{ color: '#64748b' }}>Walking Aisle: <strong style={{ color: '#0f172a' }}>{walkingMm} mm</strong></span>
+                  <span style={{ color: '#475569', fontWeight: 600 }}>Walking Aisle: <strong style={{ color: '#0f172a' }}>{walkingMm} mm</strong></span>
                   <div style={{ display: 'flex', gap: 4 }}>
                     <button type="button" className="btn ghost xs font-mono" onClick={() => setWalkingMm(750)}>750</button>
                     <button type="button" className="btn ghost xs font-mono" onClick={() => setWalkingMm(900)}>900</button>
@@ -968,25 +898,25 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 <input type="range" min={650} max={1600} step={10} value={walkingMm} onChange={(e) => setWalkingMm(Number(e.target.value))} style={{ width: '100%' }} />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, borderTop: '1px solid #e2e8f0', paddingTop: 6 }}>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Tracks ({trackGaps.join(' / ') || '400'})</span>
-                  <select className="select-input compact font-mono" value={trackCount} onChange={(e) => { setSelectedRankIdx(0); setTrackCount(Number(e.target.value)) }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Tracks ({trackGaps.join(' / ') || '400'})</span>
+                  <select className="cad-select font-mono" value={trackCount} onChange={(e) => { setSelectedRankIdx(0); setTrackCount(Number(e.target.value)) }}>
                     <option value={2}>2 Tracks</option>
                     <option value={3}>3 Tracks</option>
                     <option value={4}>4 Tracks</option>
                   </select>
                 </label>
-                <label style={{ fontSize: 11 }}>
-                  <span style={{ color: '#64748b', display: 'block', marginBottom: 2 }}>Side Offset (mm)</span>
-                  <input className="inp font-mono" type="number" min={150} max={900} step={10} value={trackSideOffset} onChange={(e) => setTrackSideOffset(Math.max(150, Number(e.target.value) || 400))} />
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Side Offset (mm)</span>
+                  <input className="cad-input font-mono" type="number" min={150} max={900} step={10} value={trackSideOffset} onChange={(e) => setTrackSideOffset(Math.max(150, Number(e.target.value) || 400))} />
                 </label>
               </div>
             </div>
 
             {/* 5. Ranked Utilization Options */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <strong style={{ fontSize: 12, borderBottom: '1px solid #e2e8f0', paddingBottom: 4 }}>RANKED UTILIZATION OPTIONS</strong>
+              <strong style={{ fontSize: 12, borderBottom: '1px solid #e2e8f0', paddingBottom: 4, color: '#0f172a' }}>LAYOUT VARIATIONS</strong>
               {rankedLayouts.slice(0, 5).map((opt, idx) => (
                 <button
                   key={idx}
@@ -1017,7 +947,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
             {/* 6. CAD Layers */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 4 }}>
-                <strong style={{ fontSize: 12 }}>CAD LAYERS</strong>
+                <strong style={{ fontSize: 12, color: '#0f172a' }}>CAD LAYERS</strong>
                 <button type="button" className="proj-title-btn" style={{ padding: 0, fontSize: 11 }} onClick={() => setHiddenLayers(new Set())}>
                   All On
                 </button>
@@ -1047,7 +977,6 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
 
         {/* Right CAD Viewport */}
         <div className="card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {/* Camera Controls + Quick Spec Summary */}
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Camera:</span>

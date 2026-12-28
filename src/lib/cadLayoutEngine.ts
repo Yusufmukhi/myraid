@@ -1385,22 +1385,56 @@ export function extractQtnSpecsForCad(
   }
 
   const calc = calculateSystemBodies(sys && Object.keys(sys).length > 0 ? sys : sum, ov, wb || null, safeIdx === 0)
-  const detectedBay =
-    detectSystemBayCount(sys, ov) ||
-    (() => {
-      const dfmuM = calc.models.find((m) => m.code === 'DFMU')
-      if (dfmuM && dfmuM.rowsPerUnit > 0) return Math.max(1, Math.round(dfmuM.rowsPerUnit / 2))
-      const sfM = calc.models.find((m) => m.code === 'SFFU' || m.code === 'SFMU')
-      if (sfM && sfM.rowsPerUnit > 0) return Math.max(1, sfM.rowsPerUnit)
-      return 3
-    })()
+  const rawA3 = numFromOvOrWb('Total cal!A3', 0)
+  const explicitA3Bay = rawA3 >= 2 ? Math.max(1, Math.round(rawA3 / 2)) : 0
+  const explicitPropBay = Number(
+    sys?.bay ?? sys?.bay_count ?? sys?.breakdown?.bay_count ?? ov?.bayInput ?? ov?.bay ?? ov?.bay_count ?? sys?.bayInput,
+  )
+  const cleanPropBay = Number.isFinite(explicitPropBay) && explicitPropBay > 0 && explicitPropBay <= 20 ? Math.round(explicitPropBay) : 0
+  const explicitModelBay = (() => {
+    if (!Array.isArray(sys?.items)) return 0
+    for (const it of sys.items) {
+      const c = String(it?.model_code || it?.model_name || '').toUpperCase()
+      const rpu = Number(it?.rows_per_unit || 0)
+      if (rpu > 0) {
+        if (c.includes('DFMU') || c.includes('DFFU')) return Math.max(1, Math.round(rpu / 2))
+        if (c.includes('SFMU') || c.includes('SFFU')) return Math.max(1, Math.round(rpu))
+      }
+    }
+    return 0
+  })()
+  // Note: avoid detectSystemBayCount()'s 915mm-only D3 heuristic when Total cal!A3/bay isn't explicitly set,
+  // otherwise 3510mm (3x1170) is misclassified as 4 bays -> [878, 878, 878, 878].
+  const explicitBay = explicitA3Bay || cleanPropBay || explicitModelBay
 
-  const rawD3 = numFromOvOrWb('Total cal!D3', detectedBay * 915)
-  const perBayWidth =
-    detectedBay > 1 && rawD3 >= detectedBay * 480
-      ? Math.round(rawD3 / detectedBay)
-      : Math.max(500, Math.round(rawD3))
-  const bayWidths = Array.from({ length: detectedBay }, () => perBayWidth)
+  const rawD3 = numFromOvOrWb('Total cal!D3', (explicitBay || 3) * 915)
+  let bayWidths: number[]
+  if (explicitBay > 1 && rawD3 >= explicitBay * 480 && rawD3 / explicitBay <= 1500) {
+    const perBay = Math.max(500, Math.round(rawD3 / explicitBay))
+    bayWidths = Array.from({ length: explicitBay }, () => perBay)
+  } else if (rawD3 > 1500) {
+    // Total span across multiple bays (e.g. 3510 = 3x1170, 2745 = 3x915) — never create a >1500mm single bay
+    const exact1170 = rawD3 % 1170 === 0 ? rawD3 / 1170 : 0
+    const exact915 = rawD3 % 915 === 0 ? rawD3 / 915 : 0
+    const exact750 = rawD3 % 750 === 0 ? rawD3 / 750 : 0
+    if (exact1170 >= 2 && exact1170 <= 12) bayWidths = Array.from({ length: exact1170 }, () => 1170)
+    else if (exact915 >= 2 && exact915 <= 12) bayWidths = Array.from({ length: exact915 }, () => 915)
+    else if (exact750 >= 2 && exact750 <= 12) bayWidths = Array.from({ length: exact750 }, () => 750)
+    else {
+      const comb = enumerateBayCombinations(rawD3, [1170, 915, 750])[0]?.bayWidths
+      if (comb && comb.length > 0) {
+        bayWidths = comb
+      } else {
+        const fallbackCount = explicitBay > 1 ? explicitBay : (detectSystemBayCount(sys, ov) || 3)
+        const perBay = Math.min(1500, Math.max(500, Math.round(rawD3 / fallbackCount)))
+        bayWidths = Array.from({ length: fallbackCount }, () => perBay)
+      }
+    }
+  } else {
+    const fallbackCount = explicitBay || detectSystemBayCount(sys, ov) || 3
+    const perBayWidth = Math.max(500, Math.round(rawD3 || 915))
+    bayWidths = Array.from({ length: Math.max(1, fallbackCount) }, () => perBayWidth)
+  }
 
   const rawB3 = numFromOvOrWb('Total cal!B3', 0)
   const compartments: number | 'auto' = rawB3 >= 2 && rawB3 <= 12 ? Math.round(rawB3) : 'auto'

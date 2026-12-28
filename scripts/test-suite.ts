@@ -10223,13 +10223,38 @@ async function runAllTests() {
       failures150.push(`extractQtnSpecsForCad mismatch: ${JSON.stringify(qtnExtracted)}`)
     }
 
+    const qtn3510 = extractQtnSpecsForCad({
+      name: 'QTN-3510',
+      inputs: {
+        'Total cal!B3': 5,
+        'Total cal!C3': 2200,
+        'Total cal!D3': 3510,
+        'Total cal!E3': 610,
+        'Total cal!G4': 4,
+      },
+    } as any)
+    if (qtn3510.bayWidths.join(',') !== '1170,1170,1170') {
+      failures150.push(`extractQtnSpecsForCad 3510 split mismatch: ${JSON.stringify(qtn3510.bayWidths)}`)
+    }
+
     const navSrc150 = fs.readFileSync(path.join(process.cwd(), 'src/components/Navigation.tsx'), 'utf8')
     const wsSrc150 = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    const cadPageSrc150 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CadLayoutPage.tsx'), 'utf8')
     if (!navSrc150.includes("onSelectTab('cad_studio')") || !navSrc150.includes('isAdminOrOwner')) {
       failures150.push('Navigation.tsx missing Admin/Owner CAD Studio nav item')
     }
     if (!wsSrc150.includes("'cad_studio'") || !wsSrc150.includes("{tab === 'cad_studio' && isAdminOrOwner")) {
       failures150.push('Workspace.tsx missing Admin-only cad_studio guard & route')
+    }
+    if (
+      cadPageSrc150.includes('Kalamiti 1928') ||
+      cadPageSrc150.includes('Vikram 1935') ||
+      cadPageSrc150.includes('15×20×9 ft') ||
+      cadPageSrc150.includes('className="inp') ||
+      !cadPageSrc150.includes('cad-input') ||
+      !cadPageSrc150.includes('cad-select')
+    ) {
+      failures150.push('CadLayoutPage.tsx still contains sample presets or unstyled .inp inputs')
     }
 
     if (failures150.length === 0) {
