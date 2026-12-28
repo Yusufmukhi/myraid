@@ -21,12 +21,15 @@ import { useUI } from '../ui'
 interface Props {
   projects: Project[]
   currentProject: Project | null
+  sidebarHidden?: boolean
+  onToggleSidebar?: () => void
 }
 
 type CamMode = 'full' | 'plan' | 'elev' | 'table'
 
-export function CadLayoutPage({ projects, currentProject }: Props) {
+export function CadLayoutPage({ projects, currentProject, sidebarHidden = false, onToggleSidebar }: Props) {
   const { toast } = useUI()
+  const [controlsHidden, setControlsHidden] = useState(false)
 
   const [roomX, setRoomX] = useState(3993)
   const [roomY, setRoomY] = useState(4920)
@@ -263,6 +266,11 @@ export function CadLayoutPage({ projects, currentProject }: Props) {
   }, [drawCanvas])
 
   useEffect(() => {
+    const t = setTimeout(() => applyCameraPreset(activeCamMode), 180)
+    return () => clearTimeout(t)
+  }, [controlsHidden, sidebarHidden]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
     const onResize = () => applyCameraPreset(activeCamMode)
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
@@ -446,6 +454,24 @@ export function CadLayoutPage({ projects, currentProject }: Props) {
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          {onToggleSidebar && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={onToggleSidebar}
+              title={sidebarHidden ? 'Show Left Website Menu' : 'Hide Left Website Menu'}
+            >
+              {sidebarHidden ? '☰ Open Menu' : '◀ Hide Menu'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setControlsHidden((v) => !v)}
+            title={controlsHidden ? 'Show CAD Input Controls' : 'Hide Inputs for Full-Screen Drawing'}
+          >
+            {controlsHidden ? '⚙ Show Inputs' : '◀ Hide Inputs'}
+          </button>
           {projects.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <select
@@ -504,13 +530,14 @@ export function CadLayoutPage({ projects, currentProject }: Props) {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'minmax(320px, 390px) minmax(0, 1fr)',
+          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(310px, 370px) minmax(0, 1fr)',
           gap: 12,
           alignItems: 'start',
         }}
       >
         {/* Left Parameter Column */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: '78vh', overflowY: 'auto', paddingRight: 4 }}>
+        {!controlsHidden && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'calc(100vh - 150px)', overflowY: 'auto', paddingRight: 4 }}>
           {/* 1. Room & Height Formula */}
           <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
@@ -925,6 +952,7 @@ export function CadLayoutPage({ projects, currentProject }: Props) {
             </div>
           </div>
         </div>
+        )}
 
         {/* Right CAD Viewport */}
         <div className="card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -958,7 +986,7 @@ export function CadLayoutPage({ projects, currentProject }: Props) {
             </span>
           </div>
 
-          <div style={{ height: '72vh', minHeight: 540, width: '100%', borderRadius: 8, overflow: 'hidden', border: '1px solid #cbd5e1' }}>
+          <div style={{ height: 'calc(100vh - 205px)', minHeight: 560, width: '100%', borderRadius: 8, overflow: 'hidden', border: '1px solid #cbd5e1' }}>
             <canvas
               ref={canvasRef}
               style={{ width: '100%', height: '100%', display: 'block', cursor: 'grab' }}

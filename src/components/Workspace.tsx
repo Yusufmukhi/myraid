@@ -165,6 +165,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     if (!isAdminOrOwner && ADMIN_ONLY_TABS.includes(tab)) {
       setTab('dashboard')
     }
+    setSidebarCollapsedDesktop(tab === 'cad_studio')
   }, [isAdminOrOwner, isRestrictedPortalRole, tab])
 
   const handleTabSwitch = useCallback((newTab: NavTab) => {
@@ -408,6 +409,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   }, [currentProjectNotifs, notifSeenAt, notifDismissedIds])
   const [loading, setLoading] = useState(true)
   const [navOpen, setNavOpen] = useState(false)
+  const [sidebarCollapsedDesktop, setSidebarCollapsedDesktop] = useState(false)
   const [orgMenu, setOrgMenu] = useState(false)
   const [members, setMembers] = useState<Member[] | null>(null)
 
@@ -1960,9 +1962,16 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       {/* ---------------------------------------------------- Global Top Bar */}
       <header className="topbar">
         <button
-          className="icon-btn only-mobile"
-          onClick={() => setNavOpen((v) => !v)}
+          className={`icon-btn ${tab === 'cad_studio' ? '' : 'only-mobile'}`}
+          onClick={() => {
+            if (window.innerWidth <= 960) {
+              setNavOpen((v) => !v)
+            } else {
+              setSidebarCollapsedDesktop((v) => !v)
+            }
+          }}
           aria-label="Toggle navigation"
+          title={sidebarCollapsedDesktop ? 'Open Navigation Menu' : 'Hide Navigation Menu'}
         >
           {Icon.menu}
         </button>
@@ -2313,7 +2322,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       {/* ---------------------------------------------------- App Workspace Body */}
       <div className="body">
         {/* Navigation Sidebar */}
-        <div className={`sidebar-container ${navOpen ? 'open' : ''}`}>
+        <div className={`sidebar-container ${navOpen ? 'open' : ''} ${sidebarCollapsedDesktop ? 'collapsed-desktop' : ''}`}>
           <Navigation
             currentTab={tab}
             onSelectTab={handleTabSwitch}
@@ -2361,7 +2370,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         {navOpen && <div className="scrim" onClick={() => setNavOpen(false)} />}
 
         {/* Main Content Area */}
-        <main className="main-content" ref={mainRef}>
+        <main
+          className="main-content"
+          ref={mainRef}
+          style={tab === 'cad_studio' ? { padding: '12px 14px 18px' } : undefined}
+        >
           <Suspense
             fallback={
               <div style={{ padding: '40px 24px', display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
@@ -2583,6 +2596,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             <CadLayoutPage
               projects={projects}
               currentProject={currentProject}
+              sidebarHidden={sidebarCollapsedDesktop}
+              onToggleSidebar={() => {
+                if (window.innerWidth <= 960) setNavOpen((v) => !v)
+                else setSidebarCollapsedDesktop((v) => !v)
+              }}
             />
           )}
 

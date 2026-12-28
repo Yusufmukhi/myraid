@@ -5525,3 +5525,15 @@ input:focus { border-color: var(--blue-500); box-shadow: 0 0 0 3px rgba(59, 130,
     overflow-y: auto;
   }
 }
+
+/* Collapsible Desktop Sidebar for Full-Screen CAD Layout Studio */
+@media (min-width: 961px) {
+  .sidebar-container {
+    transition: width 0.16s ease;
+  }
+  .sidebar-container.collapsed-desktop {
+    width: 0;
+    border-right: 0;
+    overflow: hidden;
+  }
+}
