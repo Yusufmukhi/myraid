@@ -517,12 +517,28 @@ function solveCandidate(
     ? Math.max(handleDepthMm, handleDepthMm + Math.max(0, Number(params.handleAfterMm)))
     : Math.max(handleDepthMm, handleGapMm || 800)
   const effBackGap = Math.max(100, backGapMm || 100)
+  const activeDoors = doors
+  const doorBayStartExtra =
+    !hasRoom && activeDoors.length > 0
+      ? activeDoors
+          .filter((d) => (orientation === 'horizontal' ? d.wall === 'left' : d.wall === 'bottom') && getDoorClearDepth(d) > 0)
+          .reduce((mx, d) => Math.max(mx, getDoorClearDepth(d) + 100), 0)
+      : 0
+  const doorBayEndExtra =
+    !hasRoom && activeDoors.length > 0
+      ? activeDoors
+          .filter((d) => (orientation === 'horizontal' ? d.wall === 'right' : d.wall === 'top') && getDoorClearDepth(d) > 0)
+          .reduce((mx, d) => Math.max(mx, getDoorClearDepth(d) + 100), 0)
+      : 0
+  const startGapForOpen = handleSide === 'start' ? Math.max(effHandleGap, doorBayStartExtra) : Math.max(effBackGap, doorBayStartExtra)
+  const endGapForOpen = handleSide === 'end' ? Math.max(effHandleGap, doorBayEndExtra) : Math.max(effBackGap, doorBayEndExtra)
+
   const effRoomX = hasRoom
     ? roomX
-    : (orientation === 'horizontal' ? fallbackBaySpan + effHandleGap + effBackGap : unitsDepthSum + walkingMm)
+    : (orientation === 'horizontal' ? fallbackBaySpan + startGapForOpen + endGapForOpen : unitsDepthSum + walkingMm)
   const effRoomY = hasRoom
     ? roomY
-    : (orientation === 'vertical' ? fallbackBaySpan + effHandleGap + effBackGap : unitsDepthSum + walkingMm)
+    : (orientation === 'vertical' ? fallbackBaySpan + startGapForOpen + endGapForOpen : unitsDepthSum + walkingMm)
 
   const depthRunMm = orientation === 'vertical' ? effRoomX : effRoomY
   const bayWallLen = orientation === 'vertical' ? effRoomY : effRoomX
@@ -530,10 +546,9 @@ function solveCandidate(
   const packed = packDepthSegments(depthRunMm, units, endTypeMode, actualAisle, aisleSide === 'end', hasStartSffu)
 
   const mainBlockUnits = endTypeMode === 'dfmu_door' || endTypeMode === 'none' ? packed.segs : packed.segs.slice(0, -1)
-  const mainMinD = mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD
-  const mainMaxD = mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD
+  const mainMinD = !hasRoom ? packed.unitMinD : (mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD)
+  const mainMaxD = !hasRoom ? packed.unitMaxD : (mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD)
 
-  const activeDoors = hasRoom ? doors : []
   const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors)
   const safeBaySpan = Math.max(750, env.bayEndLimit - env.bayStartOffset)
   const bayWidths = effectiveAutoBays
@@ -579,7 +594,10 @@ function solveCandidate(
         ? { x1: mainMinD, y1: Math.max(0, bayStart - handleDepthMm), x2: mainMaxD, y2: bayStart, label: 'Handle Swing' }
         : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(effRoomY, bayEnd + handleDepthMm), label: 'Handle Swing' }
 
-  const clashes = hasRoom ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors) : []
+  const clashes =
+    hasRoom || activeDoors.length > 0
+      ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors)
+      : []
   if (hasRoom) {
     const fitsRoomDepth = unitsDepthSum + walkingMm <= depthRunMm + 2
     const fitsRoomBay = bayStart >= 98 && bayEnd + 100 <= bayWallLen + 2
@@ -971,8 +989,8 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     dxf.rect(rx1 - wallT, ry1 - wallT, cfg.roomWidthX + 2 * wallT, cfg.roomLengthY + 2 * wallT, 'WALLS', 3)
   }
 
-  // Doors + Optional Gap Clearances (only when Room is provided)
-  if (cfg.hasRoom) cfg.doors.forEach((d, dIdx) => {
+  // Doors + Optional Gap Clearances (drawn whenever doors are added, even in 0x0 Open Floor mode)
+  cfg.doors.forEach((d, dIdx) => {
     const z = getDoorSwingZone(d, cfg.roomWidthX, cfg.roomLengthY)
     const w = d.width
     const gap = Math.max(0, Number(d.gap) || 0)

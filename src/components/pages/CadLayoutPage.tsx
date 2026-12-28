@@ -1365,9 +1365,13 @@ export function CadLayoutPage({
               )}
             </div>
 
-            {/* 2. Doors & Gap (Active when Room > 0) */}
-            {hasRoom ? (
-              <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {/* 2. Doors & Gap (Available in both Room and 0x0 Open-Floor modes; empty by default) */}
+            {!hasRoom && (
+              <div className="card" style={{ padding: '8px 12px', background: '#f0fdf4', borderColor: '#bbf7d0', fontSize: 11.5, color: '#166534', lineHeight: 1.4 }}>
+                <strong>Open-Floor Mode (No Room):</strong> No room walls drawn. You can still add optional doors below if needed.
+              </div>
+            )}
+            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
                   <strong style={{ fontSize: 12, color: '#0f172a' }}>2. DOOR LOCATION &amp; GAP</strong>
                   <button
@@ -1386,7 +1390,7 @@ export function CadLayoutPage({
 
                 {activeSys.doors.length === 0 ? (
                   <div className="tiny muted" style={{ padding: '4px 0' }}>
-                    No doors added yet. Click <strong>+ Add Door</strong> to define door position &amp; clearance gap.
+                    No doors by default. Click <strong>+ Add Door</strong> if you want to place a door{hasRoom ? '' : ' (works even when Room is 0)'}.
                   </div>
                 ) : (
                   activeSys.doors.map((d, idx) => {
@@ -1506,7 +1510,7 @@ export function CadLayoutPage({
                   })
                 )}
 
-                {chosen && (
+                {chosen && activeSys.doors.length > 0 && (
                   <div
                     style={{
                       padding: '6px 8px',
@@ -1522,11 +1526,6 @@ export function CadLayoutPage({
                   </div>
                 )}
               </div>
-            ) : (
-              <div className="card" style={{ padding: '9px 12px', background: '#f0fdf4', borderColor: '#bbf7d0', fontSize: 11.5, color: '#166534', lineHeight: 1.4 }}>
-                <strong>Open-Floor Mode (No Room):</strong> No room walls or doors drawn. Enter <strong>Room Width X &amp; Length Y</strong> above whenever room dimensions are available.
-              </div>
-            )}
 
             {/* 3. Total Width Scenarios + Bays & Per-Bay Width */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
