@@ -2237,6 +2237,29 @@ export function OrderPipelinePage({
   const isEditTargetPending =
     editTargetStatus === 'pending_order' || editTargetStatus === 'won' || editTargetStatus === 'approved'
 
+  const renderOrderNoteBadge = (details: OrderDetails) => {
+    const note = String(details.special_notes || '').trim()
+    if (!note) return null
+    return (
+      <div
+        style={{
+          marginTop: 4,
+          padding: '3px 6px',
+          borderRadius: 4,
+          background: '#f8fafc',
+          border: '1px solid #cbd5e1',
+          color: '#334155',
+          fontSize: 11,
+          maxWidth: 210,
+          whiteSpace: 'normal',
+          lineHeight: 1.35,
+        }}
+      >
+        📝 {note}
+      </div>
+    )
+  }
+
   const renderLastChangeBadge = (row: ReturnType<typeof getEnrichedOrder>, align: 'left' | 'right' = 'left') => {
     if (isOffice) return null
     const actor = row.details.last_updated_by || row.project.updated_by || ''
@@ -2764,6 +2787,7 @@ export function OrderPipelinePage({
                             {details.order_no}
                           </div>
                         )}
+                        {renderOrderNoteBadge(details)}
                       </td>
                       {!isOffice && (
                         <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
@@ -2891,6 +2915,7 @@ export function OrderPipelinePage({
                           {details.order_no}
                         </div>
                       )}
+                      {renderOrderNoteBadge(details)}
                     </div>
                     {renderAmountCell(row, !isOffice)}
                   </div>
@@ -3318,6 +3343,7 @@ export function OrderPipelinePage({
                             {isOffice ? (
                               <>
                                 <div style={{ fontSize: 11, color: '#475569' }}>{qtnNo}</div>
+                                {renderOrderNoteBadge(details)}
                                 {isOnHold && (
                                   <div style={{ marginTop: 3 }}>
                                     <span className="status-pill status-on_hold" style={{ fontSize: 10, padding: '1px 6px' }}>⏸ On Hold</span>
@@ -3332,14 +3358,17 @@ export function OrderPipelinePage({
                                 )}
                               </>
                             ) : (
-                              <button
-                                type="button"
-                                className="proj-title-btn"
-                                onClick={() => onOpenProject(p.id)}
-                                style={{ fontSize: 11, color: '#475569', padding: 0, textAlign: 'left' }}
-                              >
-                                {qtnNo}
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  className="proj-title-btn"
+                                  onClick={() => onOpenProject(p.id)}
+                                  style={{ fontSize: 11, color: '#475569', padding: 0, textAlign: 'left' }}
+                                >
+                                  {qtnNo}
+                                </button>
+                                {renderOrderNoteBadge(details)}
+                              </>
                             )}
                           </div>
                         </div>
@@ -3409,11 +3438,6 @@ export function OrderPipelinePage({
                             Ht: {heightStr} · Body: {bodyTotal || '—'}{' '}
                             {formatOrderColorSummary(details) ? `· ${formatOrderColorSummary(details)}` : ''}
                           </div>
-                          {details.special_notes && (
-                            <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
-                              Note: {details.special_notes}
-                            </div>
-                          )}
                         </td>
                       )}
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
@@ -3658,6 +3682,7 @@ export function OrderPipelinePage({
                         {!isFloorOperator && (
                           <>
                             <div className="tiny muted">{qtnNo}</div>
+                            {renderOrderNoteBadge(details)}
                             {isOffice && isOnHold && (
                               <span className="status-pill status-on_hold" style={{ fontSize: 10, padding: '1px 6px', marginTop: 3, display: 'inline-block' }}>⏸ On Hold</span>
                             )}
@@ -3928,6 +3953,7 @@ export function OrderPipelinePage({
                             {qtnNo}
                           </button>
                         )}
+                        {renderOrderNoteBadge(details)}
                         <div style={{ color: '#64748b' }}>
                           PI: {details.pi_no || '—'} · PO: {details.po_no || '—'}
                         </div>
@@ -3938,9 +3964,6 @@ export function OrderPipelinePage({
                           Ht: {heightStr} · Body: {bodyTotal || '—'}{' '}
                           {formatOrderColorSummary(details) ? `· ${formatOrderColorSummary(details)}` : ''}
                         </div>
-                        {details.special_notes && (
-                          <div style={{ fontSize: 11, color: '#475569' }}>Note: {details.special_notes}</div>
-                        )}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
                         <div><span style={{ color: '#64748b' }}>Fitter:</span> {details.fitter_name || '—'}</div>
@@ -4018,6 +4041,7 @@ export function OrderPipelinePage({
                       <div className="tiny muted">
                         {details.bill_no ? `Bill: ${details.bill_no}` : '—'} · {qtnNo}
                       </div>
+                      {renderOrderNoteBadge(details)}
                     </div>
                     {renderAmountCell(row, true)}
                   </div>
@@ -4171,6 +4195,7 @@ export function OrderPipelinePage({
                             {qtnNo}
                           </button>
                         )}
+                        {renderOrderNoteBadge(details)}
                         <div style={{ color: '#64748b' }}>
                           PI: {details.pi_no || '—'} · PO: {details.po_no || '—'}
                         </div>
@@ -4181,9 +4206,6 @@ export function OrderPipelinePage({
                           Ht: {heightStr} · Body: {bodyTotal || '—'}{' '}
                           {formatOrderColorSummary(details) ? `· ${formatOrderColorSummary(details)}` : ''}
                         </div>
-                        {details.special_notes && (
-                          <div style={{ fontSize: 11, color: '#475569' }}>Note: {details.special_notes}</div>
-                        )}
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
                         <div><span style={{ color: '#64748b' }}>Fitter:</span> {details.fitter_name || '—'}</div>
@@ -4277,6 +4299,7 @@ export function OrderPipelinePage({
                       <div className="tiny muted">
                         {details.bill_no ? `Bill: ${details.bill_no}` : '—'} · {qtnNo}
                       </div>
+                      {renderOrderNoteBadge(details)}
                     </div>
                     <div>
                       {renderAmountCell(row, true)}
