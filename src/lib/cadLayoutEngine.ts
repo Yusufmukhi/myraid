@@ -1130,11 +1130,6 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       dxf.line(bx0 + toff, ry1, bx0 + toff, ry2, 'TRACKS', 7)
       dxf.line(bx0 + toff + 30, ry1, bx0 + toff + 30, ry2, 'TRACKS', 7)
     }
-    dxf.dimH(bx0, bx0 + cfg.trackOffsets[0], ry2, ry2 + 450, String(cfg.trackOffsets[0]), 'DIMENSIONS', 95, 7)
-    for (let t = 0; t < cfg.trackOffsets.length - 1; t++) {
-      dxf.dimH(bx0 + cfg.trackOffsets[t], bx0 + cfg.trackOffsets[t + 1], ry2, ry2 + 450, String(cfg.trackOffsets[t + 1] - cfg.trackOffsets[t]), 'DIMENSIONS', 95, 7)
-    }
-    dxf.dimH(bx0 + cfg.trackOffsets[cfg.trackOffsets.length - 1], bx1, ry2, ry2 + 450, String(systemSpan - cfg.trackOffsets[cfg.trackOffsets.length - 1]), 'DIMENSIONS', 95, 7)
 
     const hNormX = cfg.handleSide === 'start' ? -1 : 1
     const hEdgeX = cfg.handleSide === 'start' ? bx0 : bx1
@@ -1192,11 +1187,6 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       dxf.line(rx1, by0 + toff, rx2, by0 + toff, 'TRACKS', 7)
       dxf.line(rx1, by0 + toff + 30, rx2, by0 + toff + 30, 'TRACKS', 7)
     }
-    dxf.dimV(rx2, rx2 + 350, by0, by0 + cfg.trackOffsets[0], String(cfg.trackOffsets[0]), 'DIMENSIONS', 95, 7)
-    for (let t = 0; t < cfg.trackOffsets.length - 1; t++) {
-      dxf.dimV(rx2, rx2 + 350, by0 + cfg.trackOffsets[t], by0 + cfg.trackOffsets[t + 1], String(cfg.trackOffsets[t + 1] - cfg.trackOffsets[t]), 'DIMENSIONS', 95, 7)
-    }
-    dxf.dimV(rx2, rx2 + 350, by0 + cfg.trackOffsets[cfg.trackOffsets.length - 1], by1, String(systemSpan - cfg.trackOffsets[cfg.trackOffsets.length - 1]), 'DIMENSIONS', 95, 7)
 
     const hNormY = cfg.handleSide === 'start' ? -1 : 1
     const hEdgeY = cfg.handleSide === 'start' ? by0 : by1
@@ -1262,12 +1252,16 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
 
   if (cfg.hasRoom) {
     dxf.line(ex0 - 150, eyCeiling, ex0 + systemSpan + 250, eyCeiling, 'WALLS', 3)
+  }
+  if (cfg.topClearMm > 0) {
     dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 240, eyTop, eyCeiling, `${cfg.topClearMm} TOP`, 'DIMENSIONS', 90, 3)
   }
   dxf.line(ex0 - 100, eyFloor, ex0 + systemSpan + 100, eyFloor, 'TRACKS', 7)
   dxf.line(ex0 - 100, eyTrackTop, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
   dxf.rect(ex0 - 30, eyTrackTop, systemSpan + 60, cfg.baseHeightMm, 'ELEVATION', 5)
-  dxf.text(ex0 + systemSpan + 130, eyFloor + 30, `${cfg.baseTrackMm} (TROLLEY+TRACK)`, 85, 'DIMENSIONS', { color: 1, hAlign: 0, vAlign: 2 })
+  if (cfg.baseTrackMm > 0) {
+    dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 200, eyFloor, eyBaseTop, String(cfg.baseTrackMm), 'DIMENSIONS', 90, 1)
+  }
   for (const toff of cfg.trackOffsets) dxf.circle(ex0 + toff, eyTrackTop + 12, 34, 'TRACKS', 2)
   dxf.rect(ex0, eyBaseTop, systemSpan, cfg.bodyHeightMm, 'ELEVATION', 5)
   for (let b = 1; b < numBays; b++) dxf.line(ex0 + bayCum[b], eyBaseTop, ex0 + bayCum[b], eyTop, 'ELEVATION', 5)
