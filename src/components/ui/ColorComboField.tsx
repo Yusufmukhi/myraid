@@ -25,12 +25,19 @@ export function ColorComboField({
   const containerRef = useRef<HTMLDivElement>(null)
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [alignRight, setAlignRight] = useState(false)
+  const [openUpward, setOpenUpward] = useState(false)
+  const [showAllColors, setShowAllColors] = useState(true)
   const [newColorText, setNewColorText] = useState('')
   const [savingColor, setSavingColor] = useState(false)
   const [deletingColor, setDeletingColor] = useState<string | null>(null)
 
   const trimmed = value.trim()
-  const canSaveMain = Boolean(trimmed) && !isKnownOrderColor(trimmed, colorOptions) && Boolean(onSaveColor)
+  const isExactKnown = Boolean(trimmed) && isKnownOrderColor(trimmed, colorOptions)
+  const canSaveMain = Boolean(trimmed) && !isExactKnown && Boolean(onSaveColor)
+  const shouldFilter = Boolean(trimmed) && !isExactKnown && !showAllColors
+  const visibleColorOptions = shouldFilter
+    ? colorOptions.filter((c) => c.toLowerCase().includes(trimmed.toLowerCase()))
+    : colorOptions
 
   useEffect(() => {
     if (!dropdownOpen) return
@@ -52,12 +59,25 @@ export function ColorComboField({
     }
   }, [dropdownOpen])
 
-  const openDropdown = () => {
-    if (disabled) return
+  const updateDropdownPlacement = () => {
     if (containerRef.current && typeof window !== 'undefined') {
       const rect = containerRef.current.getBoundingClientRect()
       setAlignRight(rect.left + 240 > window.innerWidth - 16)
+      setOpenUpward(rect.bottom + 240 > window.innerHeight - 16 && rect.top > 240)
     }
+  }
+
+  const ensureDropdownOpen = (showAll = false) => {
+    if (disabled) return
+    updateDropdownPlacement()
+    if (showAll) setShowAllColors(true)
+    setDropdownOpen(true)
+  }
+
+  const openDropdown = () => {
+    if (disabled) return
+    updateDropdownPlacement()
+    setShowAllColors(true)
     setDropdownOpen((prev) => !prev)
   }
 
@@ -85,7 +105,16 @@ export function ColorComboField({
   }
 
   return (
-    <div ref={containerRef} style={{ display: 'flex', flexDirection: 'column', gap: 4, position: 'relative' }}>
+    <div
+      ref={containerRef}
+      style={{ display: 'flex', flexDirection: 'column', gap: 4, position: 'relative' }}
+      onBlur={(e) => {
+        const nextTarget = e.relatedTarget as Node | null
+        if (nextTarget && containerRef.current && !containerRef.current.contains(nextTarget)) {
+          setDropdownOpen(false)
+        }
+      }}
+    >
       <span className="tiny font-bold">{label}</span>
 
       {/* Single unified line: type manually OR click ▾ to choose, add, or delete colors */}
@@ -105,11 +134,17 @@ export function ColorComboField({
           value={value}
           placeholder={placeholder}
           disabled={disabled}
-          onChange={(e) => onChange(e.target.value)}
+          onFocus={() => ensureDropdownOpen(!trimmed || isExactKnown)}
+          onClick={() => ensureDropdownOpen(!trimmed || isExactKnown)}
+          onChange={(e) => {
+            onChange(e.target.value)
+            setShowAllColors(false)
+            ensureDropdownOpen(false)
+          }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown' && !dropdownOpen) {
               e.preventDefault()
-              openDropdown()
+              ensureDropdownOpen(true)
             }
           }}
           style={{
@@ -153,7 +188,7 @@ export function ColorComboField({
         <div
           style={{
             position: 'absolute',
-            top: 'calc(100% + 4px)',
+            ...(openUpward ? { bottom: 'calc(100% + 4px)' } : { top: 'calc(100% + 4px)' }),
             ...(alignRight ? { right: 0 } : { left: 0 }),
             minWidth: '100%',
             width: 245,
@@ -229,12 +264,39 @@ export function ColorComboField({
               paddingTop: onSaveColor || canSaveMain ? 4 : 0,
             }}
           >
-            {colorOptions.length === 0 ? (
-              <div className="tiny muted" style={{ padding: '8px 6px', textAlign: 'center' }}>
-                No saved colors yet. Add one above.
+            {visibleColorOptions.length === 0 ? (
+              <div className="tiny muted" style={{ padding: '8px 6px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span>
+                  {colorOptions.length === 0
+                    ? 'No saved colors yet. Add one above.'
+                    : `No saved colors match "${trimmed}".`}
+                </span>
+                {shouldFilter && colorOptions.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ alignSelf: 'center', fontSize: 11 }}
+                    onClick={() => setShowAllColors(true)}
+                  >
+                    Show all ({colorOptions.length})
+                  </button>
+                )}
               </div>
             ) : (
-              colorOptions.map((c) => {
+              <>
+                {shouldFilter && visibleColorOptions.length < colorOptions.length && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 4px 2px', fontSize: 10.5, color: '#64748b' }}>
+                    <span>Matches ({visibleColorOptions.length})</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAllColors(true)}
+                      style={{ border: 'none', background: 'transparent', color: '#2563eb', fontWeight: 600, cursor: 'pointer', fontSize: 10.5, padding: 0 }}
+                    >
+                      Show all ({colorOptions.length})
+                    </button>
+                  </div>
+                )}
+                {visibleColorOptions.map((c) => {
                 const selected = c.toLowerCase() === trimmed.toLowerCase()
                 const isDeleting = deletingColor === c
                 return (
@@ -300,7 +362,8 @@ export function ColorComboField({
                     )}
                   </div>
                 )
-              })
+              })}
+              </>
             )}
           </div>
         </div>
