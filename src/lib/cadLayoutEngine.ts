@@ -70,12 +70,18 @@ export interface CompactorCadParams {
   walkingMm: number
   trackCount: number
   trackSideOffset: number
+  topClearMm?: number
+  baseTrackMm?: number
+  systemLabel?: string
   clientName: string
   dwgNo: string
 }
 
 export interface CompactorCadResult {
   optionTitle: string
+  systemLabel?: string
+  topClearMm: number
+  baseTrackMm: number
   orientation: 'horizontal' | 'vertical'
   endTypeMode: Exclude<EndUnitPref, 'auto'>
   aisleSide: 'start' | 'end'
@@ -375,8 +381,10 @@ function solveCandidate(
   } = params
   const walkingMm = walkingOverride !== null ? walkingOverride : baseWalkingMm
   const hasRoom = roomX > 0 && roomY > 0
+  const topClearMm = Math.max(0, Number(params.topClearMm ?? 40))
+  const baseTrackMm = Math.max(0, Number(params.baseTrackMm ?? 60))
   const hasRoomHeight = roomH > 0
-  const safeRoomH = hasRoomHeight ? Math.max(1240, roomH) : 2440
+  const safeRoomH = hasRoomHeight ? Math.max(1200 + topClearMm, roomH) : 2200 + topClearMm
 
   const dfmuDoorDepth = dfmuDepth + 30
   const sfmuDepth = 475
@@ -434,11 +442,11 @@ function solveCandidate(
   const numBays = bayWidths.length
   const bodies = totalFaces * numBays
 
-  // Height formula: Room H - 40 mm Top Space = Total System H; Total H - 60 mm Trolley+Track = Body H; Body H / N = Compartment H
-  const heightMm = Math.max(1200, safeRoomH - 40)
-  const trackH = 25
-  const baseH = 35 // 25 + 35 = 60 mm combined Trolley & Track
-  const bodyH = Math.max(800, heightMm - (trackH + baseH))
+  // Height formula: Room H - Top Space (default 40 mm) = Total System H; Total H - Trolley+Track (default 60 mm) = Body H; Body H / N = Compartment H
+  const heightMm = Math.max(1200, safeRoomH - topClearMm)
+  const trackH = Math.round(baseTrackMm * (25 / 60))
+  const baseH = Math.max(0, baseTrackMm - trackH)
+  const bodyH = Math.max(600, heightMm - (trackH + baseH))
   const compartments =
     params.compartmentsPref === 'auto'
       ? Math.max(4, Math.min(9, Math.round(bodyH / 400)))
@@ -485,6 +493,9 @@ function solveCandidate(
 
   return {
     optionTitle: labelPrefix,
+    systemLabel: params.systemLabel || '',
+    topClearMm,
+    baseTrackMm,
     orientation,
     endTypeMode,
     aisleSide,
@@ -1230,7 +1241,7 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   ;[
     `BAYS: ${bayWidths.join(' + ')} = ${systemSpan} MM`,
     `FACES: ${cfg.totalFaces} FACES · AISLE: ${cfg.aisleWidthMm} MM`,
-    `HEIGHT: TOTAL ${cfg.heightMm} (-40 TOP) · BODY ${cfg.bodyHeightMm} (-60 TR/TK)`,
+    `HEIGHT: TOTAL ${cfg.heightMm} (-${cfg.topClearMm} TOP) · BODY ${cfg.bodyHeightMm} (-${cfg.baseTrackMm} TR/TK)`,
     `TRACKS: ${cfg.trackCount} NOS @ ${cfg.trackSideOffset} MM EACH SIDE`,
     `TRACK C-TO-C DIST: ${trackGaps.join(' / ')} MM`,
     'STRUCTURE: 0.8 MM CRCA / 2.5 MM HR TROLLEY',
@@ -1240,15 +1251,15 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
 
   dxf.rect(rxT1, 3350, rW, 2350, 'TABLE', 7)
   dxf.text(rxT1 + 150, 5200, 'FLOORING & DOOR NOTE', 95, 'TEXT', { color: 1, vAlign: 2 })
-  dxf.text(rxT1 + 150, 4700, 'MIN 40 MM TOP CLEARANCE ABOVE SYSTEM HEIGHT', 82, 'TEXT', { vAlign: 2 })
+  dxf.text(rxT1 + 150, 4700, `MIN ${cfg.topClearMm} MM TOP CLEARANCE ABOVE SYSTEM HEIGHT`, 82, 'TEXT', { vAlign: 2 })
   dxf.text(rxT1 + 150, 4250, cfg.clashes.length === 0 ? 'DOOR SWING VERIFIED CLEAR (ZERO INTERFERENCE)' : cfg.clashes[0], 80, 'TEXT', {
     color: cfg.clashes.length === 0 ? 3 : 1,
     vAlign: 2,
   })
 
   dxf.rect(rxT1, 2250, rW, 950, 'TITLE_BLOCK', 7)
-  dxf.text(rxT1 + 180, 2820, `CLIENT: ${cfg.clientName}`, 160, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
-  dxf.text(rxT1 + 350, 2460, `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  dxf.text(rxT1 + 180, 2820, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 160, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  dxf.text(rxT1 + 350, 2460, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
 
   dxf.rect(rxT1, 400, rW, 1700, 'TITLE_BLOCK', 7)
   dxf.text((rxT1 + rxT2) / 2, 1850, 'MYRIAD STORAGE SYSTEM LLP', 160, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
@@ -1347,6 +1358,14 @@ export interface QtnCadSpecs {
   dfmuQty: number
   endUnitPref: Exclude<EndUnitPref, 'auto'>
   trackCount: number
+  isManualSystem: boolean
+  hasExplicitBays: boolean
+  hasExplicitHeight: boolean
+  hasExplicitCompartments: boolean
+  hasExplicitDfmuDepth: boolean
+  hasExplicitSffuDepth: boolean
+  hasExplicitDfmuQty: boolean
+  hasExplicitTracks: boolean
   systemName: string
   availableSystems: Array<{ index: number; name: string }>
 }
@@ -1359,6 +1378,7 @@ export function extractQtnSpecsForCad(
   proj: Partial<Project>,
   wb?: Workbook | null,
   systemIndex = 0,
+  fallbackClientName = '',
 ): QtnCadSpecs {
   const sum = proj?.summary || {}
   const systems: any[] = Array.isArray(sum.systems) ? sum.systems : []
@@ -1370,6 +1390,11 @@ export function extractQtnSpecsForCad(
     safeIdx === 0
       ? { ...(sys?.overrides || {}), ...rootInputs }
       : { ...(sys?.overrides || {}) }
+
+  const hasOvNum = (key: string): boolean => {
+    const raw: unknown = ov[key]
+    return raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))
+  }
 
   const numFromOvOrWb = (key: string, fallback = 0): number => {
     const raw: unknown = ov[key]
@@ -1383,6 +1408,12 @@ export function extractQtnSpecsForCad(
     }
     return fallback
   }
+
+  const isManualSystem = Boolean(
+    sys?.is_manual ||
+      Number(sys?.bay) === 0 ||
+      (systems.length === 0 && (sum?.is_manual || Number(sum?.bay) === 0)),
+  )
 
   const calc = calculateSystemBodies(sys && Object.keys(sys).length > 0 ? sys : sum, ov, wb || null, safeIdx === 0)
   const rawA3 = numFromOvOrWb('Total cal!A3', 0)
@@ -1444,9 +1475,9 @@ export function extractQtnSpecsForCad(
   const roomH = systemHeightMm + 40
 
   const rawDfmuD = numFromOvOrWb('Total cal!E3', 610)
-  const dfmuDepth = rawDfmuD >= 830 ? 900 : rawDfmuD >= 685 ? 762 : 610
+  const dfmuDepth = rawDfmuD >= 830 ? 900 : rawDfmuD >= 685 ? 762 : rawDfmuD > 0 ? Math.round(rawDfmuD) : 610
   const rawSffuD = numFromOvOrWb('Total cal!E11', 330)
-  const sffuDepth = rawSffuD >= 440 ? 475 : rawSffuD >= 370 ? 406 : 330
+  const sffuDepth = rawSffuD >= 440 ? 475 : rawSffuD >= 370 ? 406 : rawSffuD > 0 ? Math.round(rawSffuD) : 330
 
   const qtyOf = (code: string, fallbackCell: string) => {
     const m = calc.models.find((x) => x.code === code)
@@ -1462,16 +1493,27 @@ export function extractQtnSpecsForCad(
     dfmudQty > 0 ? 'dfmu_door' : sfmuQty > 0 ? 'sfmu' : sffuQty >= 2 ? 'dual_sffu' : 'dfmu_door'
 
   const rawTrack = numFromOvOrWb('Total cal!I3', 2)
-  const trackCount = Math.max(2, Math.min(4, Math.round(rawTrack || 2)))
+  const trackCount = Math.max(2, Math.min(8, Math.round(rawTrack || 2)))
 
-  const cName = sum.client_info?.buyer_name || sum.client_name || 'CLIENT'
-  const qNo = sum.client_info?.qtn_no || proj.name || 'QTN'
-  const ordNo = sum.order_details?.order_no
+  const cName = String(
+    sum.client_info?.buyer_name ||
+      sum.client_info?.name ||
+      sum.client_info?.company_name ||
+      sum.client_info?.client_name ||
+      sum.client_name ||
+      sum.buyer_name ||
+      (proj.inputs as any)?.buyer_name ||
+      (proj.inputs as any)?.client_name ||
+      fallbackClientName ||
+      '',
+  ).trim()
+  const qNo = String(sum.client_info?.qtn_no || proj.name || '').trim()
+  const ordNo = String(sum.order_details?.order_no || '').trim()
   const sysLabel = systems.length > 1 ? String(sys?.name || `System ${String.fromCharCode(65 + safeIdx)}`) : ''
 
   return {
-    clientName: String(cName),
-    dwgNo: String(ordNo ? `${ordNo} / ${qNo}` : sysLabel ? `${qNo} (${sysLabel})` : qNo),
+    clientName: cName,
+    dwgNo: ordNo && qNo ? `${ordNo} / ${qNo}` : ordNo || qNo || '',
     roomH,
     systemHeightMm,
     compartments,
@@ -1481,6 +1523,14 @@ export function extractQtnSpecsForCad(
     dfmuQty,
     endUnitPref,
     trackCount,
+    isManualSystem,
+    hasExplicitBays: !isManualSystem || explicitBay > 0 || hasOvNum('Total cal!A3') || hasOvNum('Total cal!D3'),
+    hasExplicitHeight: !isManualSystem || hasOvNum('Total cal!C3') || Number(sys?.height_mm) > 0,
+    hasExplicitCompartments: !isManualSystem || hasOvNum('Total cal!B3'),
+    hasExplicitDfmuDepth: !isManualSystem || hasOvNum('Total cal!E3'),
+    hasExplicitSffuDepth: !isManualSystem || hasOvNum('Total cal!E11'),
+    hasExplicitDfmuQty: !isManualSystem || hasOvNum('Total cal!G4'),
+    hasExplicitTracks: !isManualSystem || hasOvNum('Total cal!I3'),
     systemName: sysLabel || 'Main System',
     availableSystems: systems.map((s, i) => ({
       index: i,

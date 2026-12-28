@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, Project, Session } from '../../lib/api'
+import { SavedClient } from '../../lib/clientDirectory'
 import {
   ACI_DARK,
   ACI_LIGHT,
@@ -17,6 +18,7 @@ import {
   SidePref,
   solveCompactorCadLayouts,
 } from '../../lib/cadLayoutEngine'
+import { downloadCadPdf } from '../../lib/cadPdfExport'
 import { Workbook } from '../../lib/engine'
 import { useUI } from '../ui'
 
@@ -25,45 +27,160 @@ interface Props {
   wb?: Workbook | null
   projects: Project[]
   currentProject: Project | null
+  savedClients?: SavedClient[]
   sidebarHidden?: boolean
   onToggleSidebar?: () => void
 }
 
 type CamMode = 'full' | 'plan' | 'elev' | 'table'
+type ExportScope = 'current' | 'all'
 
-export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHidden = false, onToggleSidebar }: Props) {
+interface EditableDoorSpec {
+  wall: DoorWall
+  swing: DoorSwing
+  offset: string
+  width: string
+  gap: string
+}
+
+interface CadSystemState {
+  systemName: string
+  roomX: string
+  roomY: string
+  roomH: string
+  topClearMm: string
+  baseTrackMm: string
+  doors: EditableDoorSpec[]
+  autoBays: boolean
+  allowedBays: number[]
+  manualBayWidths: string[]
+  autoUnits: boolean
+  orientationPref: OrientationPref
+  aisleSidePref: SidePref
+  handleSidePref: SidePref
+  handleGapMm: string
+  backGapMm: string
+  sffuDepth: string
+  dfmuDepth: string
+  endUnitPref: EndUnitPref
+  manualDfmuQty: string
+  compartmentsPref: string
+  walkingMm: string
+  trackCount: string
+  trackSideOffset: string
+  selectedRankIdx: number
+}
+
+const parseNum = (val: string, fallback: number): number => {
+  const trimmed = String(val ?? '').trim()
+  if (trimmed === '') return fallback
+  const n = Number(trimmed)
+  return Number.isFinite(n) ? n : fallback
+}
+
+const parseNonNeg = (val: string, fallback: number): number => Math.max(0, parseNum(val, fallback))
+
+function createDefaultSystemState(index = 0, name?: string): CadSystemState {
+  return {
+    systemName: name || `System ${String.fromCharCode(65 + index)}`,
+    roomX: '',
+    roomY: '',
+    roomH: '2240',
+    topClearMm: '40',
+    baseTrackMm: '60',
+    doors: [],
+    autoBays: false,
+    allowedBays: [915, 1170, 750],
+    manualBayWidths: ['915', '915', '915'],
+    autoUnits: false,
+    orientationPref: 'horizontal',
+    aisleSidePref: 'start',
+    handleSidePref: 'end',
+    handleGapMm: '550',
+    backGapMm: '100',
+    sffuDepth: '330',
+    dfmuDepth: '610',
+    endUnitPref: 'sfmu',
+    manualDfmuQty: '3',
+    compartmentsPref: '5',
+    walkingMm: '900',
+    trackCount: '2',
+    trackSideOffset: '400',
+    selectedRankIdx: 0,
+  }
+}
+
+function buildParamsForSystem(
+  sys: CadSystemState,
+  clientName: string,
+  dwgNo: string,
+  isMultiSystem: boolean,
+): CompactorCadParams {
+  const doors: DoorSpec[] = sys.doors.map((d) => ({
+    wall: d.wall,
+    swing: d.swing,
+    offset: parseNonNeg(d.offset, 0),
+    width: Math.max(300, parseNum(d.width, 900)),
+    gap: parseNonNeg(d.gap, 0),
+  }))
+
+  const bayWidths = (sys.manualBayWidths.length > 0 ? sys.manualBayWidths : ['915'])
+    .map((b) => Math.max(300, Math.round(parseNum(b, 915))))
+
+  const compRaw = sys.compartmentsPref.trim().toLowerCase()
+  const compartmentsPref: 'auto' | number =
+    compRaw === '' || compRaw === 'auto'
+      ? 'auto'
+      : Math.max(1, Math.min(20, Math.round(parseNum(compRaw, 5))))
+
+  return {
+    roomX: parseNonNeg(sys.roomX, 0),
+    roomY: parseNonNeg(sys.roomY, 0),
+    roomH: parseNonNeg(sys.roomH, 2240),
+    topClearMm: parseNonNeg(sys.topClearMm, 40),
+    baseTrackMm: parseNonNeg(sys.baseTrackMm, 60),
+    systemLabel: isMultiSystem ? sys.systemName : '',
+    doors,
+    allowedBays: sys.allowedBays.length > 0 ? sys.allowedBays : [915],
+    autoBays: sys.autoBays,
+    manualBayWidths: bayWidths,
+    autoUnits: sys.autoUnits,
+    orientationPref: sys.orientationPref,
+    aisleSidePref: sys.aisleSidePref,
+    handleSidePref: sys.handleSidePref,
+    handleGapMm: Math.max(100, parseNum(sys.handleGapMm, 550)),
+    backGapMm: Math.max(0, parseNum(sys.backGapMm, 100)),
+    sffuDepth: Math.max(150, parseNum(sys.sffuDepth, 330)),
+    dfmuDepth: Math.max(200, parseNum(sys.dfmuDepth, 610)),
+    endUnitPref: sys.endUnitPref,
+    manualDfmuQty: Math.max(0, Math.round(parseNum(sys.manualDfmuQty, 3))),
+    compartmentsPref,
+    walkingMm: Math.max(300, parseNum(sys.walkingMm, 900)),
+    trackCount: Math.max(1, Math.min(10, Math.round(parseNum(sys.trackCount, 2)))),
+    trackSideOffset: Math.max(50, parseNum(sys.trackSideOffset, 400)),
+    clientName: clientName.trim(),
+    dwgNo: dwgNo.trim(),
+  }
+}
+
+export function CadLayoutPage({
+  session,
+  wb,
+  projects,
+  currentProject,
+  savedClients = [],
+  sidebarHidden = false,
+  onToggleSidebar,
+}: Props) {
   const { toast } = useUI()
   const [controlsHidden, setControlsHidden] = useState(false)
 
-  // Clean production defaults (starts in 0x0 Open-Floor mode with standard 3x915 bays)
-  const [roomX, setRoomX] = useState(0)
-  const [roomY, setRoomY] = useState(0)
-  const [roomH, setRoomH] = useState(2240)
   const [clientName, setClientName] = useState('')
   const [dwgNo, setDwgNo] = useState('')
+  const [systems, setSystems] = useState<CadSystemState[]>(() => [createDefaultSystemState(0, 'System A')])
+  const [activeSysIdx, setActiveSysIdx] = useState(0)
+  const [exportScope, setExportScope] = useState<ExportScope>('current')
 
-  const [doors, setDoors] = useState<DoorSpec[]>([])
-
-  const [autoBays, setAutoBays] = useState(false)
-  const [allowedBays, setAllowedBays] = useState<number[]>([915, 1170, 750])
-  const [manualBayWidths, setManualBayWidths] = useState<number[]>([915, 915, 915])
-
-  const [autoUnits, setAutoUnits] = useState(false)
-  const [orientationPref, setOrientationPref] = useState<OrientationPref>('horizontal')
-  const [aisleSidePref, setAisleSidePref] = useState<SidePref>('start')
-  const [handleSidePref, setHandleSidePref] = useState<SidePref>('end')
-  const [handleGapMm, setHandleGapMm] = useState(550)
-  const [backGapMm, setBackGapMm] = useState(100)
-  const [sffuDepth, setSffuDepth] = useState(330)
-  const [dfmuDepth, setDfmuDepth] = useState(610)
-  const [endUnitPref, setEndUnitPref] = useState<EndUnitPref>('sfmu')
-  const [manualDfmuQty, setManualDfmuQty] = useState(3)
-  const [compartmentsPref, setCompartmentsPref] = useState<'auto' | number>(5)
-  const [walkingMm, setWalkingMm] = useState(900)
-  const [trackCount, setTrackCount] = useState(2)
-  const [trackSideOffset, setTrackSideOffset] = useState(400)
-
-  const [selectedRankIdx, setSelectedRankIdx] = useState(0)
   const [darkCad, setDarkCad] = useState(true)
   const [activeCamMode, setActiveCamMode] = useState<CamMode>('plan')
   const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(new Set())
@@ -71,8 +188,6 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
   const [importedFileName, setImportedFileName] = useState<string | null>(null)
 
   const [importQtnId, setImportQtnId] = useState<string>(currentProject?.id || '')
-  const [loadedFullProj, setLoadedFullProj] = useState<Project | null>(currentProject)
-  const [importSysIdx, setImportSysIdx] = useState<number>(0)
   const [loadingQtn, setLoadingQtn] = useState(false)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -80,63 +195,93 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
   const camRef = useRef<{ scale: number; ox: number; oy: number }>({ scale: 0.08, ox: 40, oy: 590 })
   const dragRef = useRef<{ active: boolean; lastX: number; lastY: number }>({ active: false, lastX: 0, lastY: 0 })
 
-  const hasRoom = roomX > 0 && roomY > 0
+  const safeSysIdx = Math.min(activeSysIdx, Math.max(0, systems.length - 1))
+  const activeSys = systems[safeSysIdx] || systems[0]
+  const isMultiSystem = systems.length > 1
 
-  const params = useMemo<CompactorCadParams>(
-    () => ({
-      roomX: Math.max(0, Number(roomX) || 0),
-      roomY: Math.max(0, Number(roomY) || 0),
-      roomH: Math.max(0, Number(roomH) || 0),
-      doors,
-      allowedBays: allowedBays.length > 0 ? allowedBays : [915],
-      autoBays,
-      manualBayWidths,
-      autoUnits,
-      orientationPref,
-      aisleSidePref,
-      handleSidePref,
-      handleGapMm: Math.max(150, handleGapMm || 550),
-      backGapMm: Math.max(100, backGapMm || 100),
-      sffuDepth,
-      dfmuDepth,
-      endUnitPref,
-      manualDfmuQty: Math.max(0, manualDfmuQty || 0),
-      compartmentsPref,
-      walkingMm: Math.max(600, walkingMm || 750),
-      trackCount,
-      trackSideOffset: Math.max(150, trackSideOffset || 400),
-      clientName: clientName.trim() || 'CLIENT',
-      dwgNo: dwgNo.trim() || 'MSSLP/26-27/CAD',
-    }),
-    [
-      roomX,
-      roomY,
-      roomH,
-      doors,
-      allowedBays,
-      autoBays,
-      manualBayWidths,
-      autoUnits,
-      orientationPref,
-      aisleSidePref,
-      handleSidePref,
-      handleGapMm,
-      backGapMm,
-      sffuDepth,
-      dfmuDepth,
-      endUnitPref,
-      manualDfmuQty,
-      compartmentsPref,
-      walkingMm,
-      trackCount,
-      trackSideOffset,
-      clientName,
-      dwgNo,
-    ],
+  const updateActiveSys = useCallback(
+    (patch: Partial<CadSystemState> | ((prev: CadSystemState) => CadSystemState)) => {
+      setSystems((prev) =>
+        prev.map((s, idx) => {
+          if (idx !== safeSysIdx) return s
+          return typeof patch === 'function' ? patch(s) : { ...s, ...patch }
+        }),
+      )
+    },
+    [safeSysIdx],
   )
 
-  const rankedLayouts = useMemo<CompactorCadResult[]>(() => solveCompactorCadLayouts(params), [params])
-  const chosen = rankedLayouts[Math.min(selectedRankIdx, Math.max(0, rankedLayouts.length - 1))] || rankedLayouts[0]
+  const clientById = useMemo(() => {
+    const m = new Map<string, SavedClient>()
+    for (const c of savedClients) m.set(c.id, c)
+    return m
+  }, [savedClients])
+
+  const resolveProjectClientName = useCallback(
+    (proj?: Partial<Project> | null): string => {
+      if (!proj) return ''
+      const sum = proj.summary || {}
+      const direct = String(
+        sum.client_info?.buyer_name ||
+          sum.client_info?.name ||
+          sum.client_info?.company_name ||
+          sum.client_info?.client_name ||
+          sum.client_name ||
+          sum.buyer_name ||
+          (proj.inputs as any)?.buyer_name ||
+          (proj.inputs as any)?.client_name ||
+          '',
+      ).trim()
+      if (direct) return direct
+
+      if (sum.client_id && clientById.has(sum.client_id)) {
+        const dirName = String(clientById.get(sum.client_id)?.name || '').trim()
+        if (dirName) return dirName
+      }
+
+      // Check revisions array or matching QTN no in projects if active summary omitted buyer_name
+      if (Array.isArray(proj.revisions)) {
+        for (const rev of proj.revisions) {
+          const rName = String(rev?.summary?.client_info?.buyer_name || rev?.summary?.client_name || '').trim()
+          if (rName) return rName
+        }
+      }
+      const qtnKey = String(sum.client_info?.qtn_no || proj.name || '').trim().toLowerCase()
+      if (qtnKey) {
+        const sibling = projects.find(
+          (p) =>
+            p.id !== proj.id &&
+            String(p.summary?.client_info?.qtn_no || p.name || '').trim().toLowerCase() === qtnKey &&
+            (p.summary?.client_info?.buyer_name || p.summary?.client_name || p.summary?.client_id),
+        )
+        if (sibling) {
+          const sibDirect = String(sibling.summary?.client_info?.buyer_name || sibling.summary?.client_name || '').trim()
+          if (sibDirect) return sibDirect
+          if (sibling.summary?.client_id && clientById.has(sibling.summary.client_id)) {
+            return String(clientById.get(sibling.summary.client_id)?.name || '').trim()
+          }
+        }
+      }
+      return ''
+    },
+    [clientById, projects],
+  )
+
+  // Solve every system so top tabs, export (current or all systems), and viewport stay live & in sync
+  const allSystemLayouts = useMemo(() => {
+    return systems.map((sys) => {
+      const p = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem)
+      const ranked = solveCompactorCadLayouts(p)
+      const chosen = ranked[Math.min(sys.selectedRankIdx, Math.max(0, ranked.length - 1))] || ranked[0]
+      return { sys, ranked, chosen }
+    })
+  }, [systems, clientName, dwgNo, isMultiSystem])
+
+  const activeBundle = allSystemLayouts[safeSysIdx] || allSystemLayouts[0]
+  const rankedLayouts = activeBundle?.ranked || []
+  const chosen = activeBundle?.chosen
+
+  const hasRoom = parseNonNeg(activeSys.roomX, 0) > 0 && parseNonNeg(activeSys.roomY, 0) > 0
 
   const generatedDxfStr = useMemo(() => (chosen ? buildCompactorDxfString(chosen) : ''), [chosen])
   const activeDxfStr = importedDxfStr ?? generatedDxfStr
@@ -267,7 +412,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
     setImportedDxfStr(null)
     setImportedFileName(null)
     applyCameraPreset(activeCamMode)
-  }, [generatedDxfStr]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [generatedDxfStr, safeSysIdx]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const t = setTimeout(() => applyCameraPreset(activeCamMode), 180)
@@ -285,68 +430,98 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
   }, [activeCamMode, applyCameraPreset])
 
   const resetDefaults = (openFloorOnly = false) => {
-    setSelectedRankIdx(0)
-    setRoomX(0)
-    setRoomY(0)
-    setDoors([])
-    setAutoBays(false)
-    setAutoUnits(false)
-    setOrientationPref('horizontal')
-    setAisleSidePref('start')
-    setHandleSidePref('end')
-    setHandleGapMm(550)
-    setBackGapMm(100)
-    if (!openFloorOnly) {
-      setRoomH(2240)
-      setClientName('')
-      setDwgNo('')
-      setManualBayWidths([915, 915, 915])
-      setSffuDepth(330)
-      setDfmuDepth(610)
-      setEndUnitPref('sfmu')
-      setManualDfmuQty(3)
-      setCompartmentsPref(5)
-      setWalkingMm(900)
-      setTrackCount(2)
-      setTrackSideOffset(400)
+    if (openFloorOnly) {
+      updateActiveSys((prev) => ({
+        ...prev,
+        selectedRankIdx: 0,
+        roomX: '',
+        roomY: '',
+        doors: [],
+        autoBays: false,
+        autoUnits: false,
+        orientationPref: 'horizontal',
+        aisleSidePref: 'start',
+        handleSidePref: 'end',
+      }))
+      return
     }
+    setClientName('')
+    setDwgNo('')
+    setSystems([createDefaultSystemState(0, 'System A')])
+    setActiveSysIdx(0)
+    setExportScope('current')
   }
 
-  const applyExtractedSpecs = (proj: Project, sysIdx: number) => {
-    const specs = extractQtnSpecsForCad(proj, wb || null, sysIdx)
-    setClientName(specs.clientName)
-    setDwgNo(specs.dwgNo)
-    setRoomH(specs.roomH)
-    setCompartmentsPref(specs.compartments)
-    setAutoBays(false)
-    setManualBayWidths(specs.bayWidths)
-    setAutoUnits(false)
-    setDfmuDepth(specs.dfmuDepth)
-    setSffuDepth(specs.sffuDepth)
-    setManualDfmuQty(specs.dfmuQty)
-    setEndUnitPref(specs.endUnitPref)
-    setTrackCount(specs.trackCount)
-    setSelectedRankIdx(0)
+  const applyAllSystemsFromQtn = (proj: Project) => {
+    const rawSysList: any[] = Array.isArray(proj.summary?.systems) ? proj.summary.systems : []
+    const count = Math.max(1, rawSysList.length)
+    const fallbackClient = resolveProjectClientName(proj)
+
+    let resolvedClient = ''
+    let resolvedDwg = ''
+    const nextSystems: CadSystemState[] = []
+
+    for (let i = 0; i < count; i++) {
+      const specs = extractQtnSpecsForCad(proj, wb || null, i, fallbackClient)
+      if (i === 0) {
+        resolvedClient = specs.clientName
+        resolvedDwg = specs.dwgNo
+      }
+      nextSystems.push({
+        systemName: String(rawSysList[i]?.name || `System ${String.fromCharCode(65 + i)}`),
+        // Leave fields blank when the QTN does not provide them (Room X/Y, Doors, Room Clearances)
+        roomX: '',
+        roomY: '',
+        roomH: specs.hasExplicitHeight ? String(specs.roomH) : '',
+        topClearMm: '',
+        baseTrackMm: '',
+        doors: [],
+        autoBays: false,
+        allowedBays: [915, 1170, 750],
+        manualBayWidths: specs.hasExplicitBays ? specs.bayWidths.map(String) : [''],
+        autoUnits: false,
+        orientationPref: 'horizontal',
+        aisleSidePref: 'start',
+        handleSidePref: 'end',
+        handleGapMm: '',
+        backGapMm: '',
+        sffuDepth: specs.hasExplicitSffuDepth ? String(specs.sffuDepth) : '',
+        dfmuDepth: specs.hasExplicitDfmuDepth ? String(specs.dfmuDepth) : '',
+        endUnitPref: specs.endUnitPref,
+        manualDfmuQty: specs.hasExplicitDfmuQty ? String(specs.dfmuQty) : '',
+        compartmentsPref: specs.hasExplicitCompartments ? String(specs.compartments) : '',
+        walkingMm: '',
+        trackCount: specs.hasExplicitTracks ? String(specs.trackCount) : '',
+        trackSideOffset: '',
+        selectedRankIdx: 0,
+      })
+    }
+
+    setClientName(resolvedClient)
+    setDwgNo(resolvedDwg)
+    setSystems(nextSystems)
+    setActiveSysIdx(0)
+    setExportScope(nextSystems.length > 1 ? 'all' : 'current')
+
+    const first = nextSystems[0]
     toast(
-      `Loaded ${specs.dwgNo}: ${specs.bayWidths.length} × ${specs.bayWidths[0]} mm bays, ${specs.systemHeightMm} mm H, ${specs.compartments} comp, DFMU=${specs.dfmuQty}`,
+      `Loaded ${resolvedDwg || proj.name || 'QTN'}${resolvedClient ? ` · ${resolvedClient}` : ''} (${nextSystems.length} ${
+        nextSystems.length === 1 ? 'System' : 'Systems'
+      }${first?.manualBayWidths?.[0] ? `, ${first.manualBayWidths.length}B` : ''})`,
     )
   }
 
-  const handleImportFromQtn = async (projId: string, sysIdx = 0) => {
+  const handleImportFromQtn = async (projId: string) => {
     if (!projId) {
       toast('Select a quotation first.', 'err')
       return
     }
     setLoadingQtn(true)
     try {
-      const existing =
-        (currentProject?.id === projId ? currentProject : null) ||
-        (loadedFullProj?.id === projId ? loadedFullProj : null)
-      const hasInputs = Boolean(existing?.inputs && Object.keys(existing.inputs).length > 0)
+      const existing = currentProject?.id === projId ? currentProject : projects.find((p) => p.id === projId)
+      const hasInputs = Boolean(existing?.inputs && Object.keys(existing.inputs).length > 0 && existing?.summary)
       const fullProj = hasInputs && existing ? existing : await api.projectGet(session.token, projId)
-      setLoadedFullProj(fullProj)
-      setImportSysIdx(sysIdx)
-      applyExtractedSpecs(fullProj, sysIdx)
+      applyAllSystemsFromQtn(fullProj)
     } catch (e) {
       toast(`Failed to load quotation: ${(e as Error).message}`, 'err')
     } finally {
@@ -354,23 +529,92 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
     }
   }
 
-  const handleDownloadDxf = () => {
-    const content = activeDxfStr
+  const handleAddBlankSystem = () => {
+    const nextIdx = systems.length
+    const letter = String.fromCharCode(65 + nextIdx)
+    setSystems((prev) => [...prev, createDefaultSystemState(nextIdx, `System ${letter}`)])
+    setActiveSysIdx(nextIdx)
+  }
+
+  const handleRemoveSystem = (idxToRemove: number) => {
+    if (systems.length <= 1) return
+    setSystems((prev) => prev.filter((_, i) => i !== idxToRemove))
+    setActiveSysIdx((prevIdx) => {
+      if (prevIdx > idxToRemove) return prevIdx - 1
+      if (prevIdx === idxToRemove) return Math.max(0, idxToRemove - 1)
+      return prevIdx
+    })
+  }
+
+  const triggerDxfDownload = (content: string, fileName: string) => {
     if (!content) return
     const blob = new Blob([content], { type: 'application/dxf' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
-    a.download = `${(dwgNo || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')}.dxf`
+    a.download = fileName
     a.click()
-    URL.revokeObjectURL(a.href)
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500)
+  }
+
+  const handleDownloadDxf = () => {
+    const base = (dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    if (importedDxfStr) {
+      triggerDxfDownload(importedDxfStr, `${base}.dxf`)
+      return
+    }
+    if (exportScope === 'all' && isMultiSystem) {
+      allSystemLayouts.forEach((item, idx) => {
+        if (!item.chosen) return
+        const sysSlug = item.sys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')
+        setTimeout(() => {
+          triggerDxfDownload(buildCompactorDxfString(item.chosen), `${base}_${sysSlug}.dxf`)
+        }, idx * 180)
+      })
+      toast(`Downloading ${allSystemLayouts.length} system-wise .DXF files…`)
+      return
+    }
+    const sysSuffix = isMultiSystem ? `_${activeSys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''
+    triggerDxfDownload(generatedDxfStr, `${base}${sysSuffix}.dxf`)
+  }
+
+  const handleDownloadPdf = () => {
+    const base = (dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    if (importedDxfStr) {
+      downloadCadPdf(
+        [{ systemLabel: importedFileName || 'IMPORTED DXF', dxfStr: importedDxfStr, hiddenLayers }],
+        base,
+      )
+      return
+    }
+    if (exportScope === 'all' && isMultiSystem) {
+      const sheets = allSystemLayouts
+        .filter((item) => Boolean(item.chosen))
+        .map((item) => ({
+          systemLabel: item.sys.systemName,
+          result: item.chosen,
+          hiddenLayers,
+        }))
+      downloadCadPdf(sheets, `${base}_All_Systems`)
+      toast(`Downloaded system-wise CAD PDF (${sheets.length} pages).`)
+      return
+    }
+    if (!chosen) return
+    const sysSuffix = isMultiSystem ? `_${activeSys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''
+    downloadCadPdf(
+      [{ systemLabel: activeSys.systemName || 'Layout', result: chosen, hiddenLayers }],
+      `${base}${sysSuffix}`,
+    )
+    toast(`Downloaded ${activeSys.systemName} CAD PDF.`)
   }
 
   const toggleAllowedBay = (val: number, checked: boolean) => {
-    setSelectedRankIdx(0)
-    setAllowedBays((prev) => {
-      if (checked) return prev.includes(val) ? prev : [...prev, val]
-      const next = prev.filter((x) => x !== val)
-      return next.length > 0 ? next : [val]
+    updateActiveSys((prev) => {
+      const next = checked
+        ? prev.allowedBays.includes(val)
+          ? prev.allowedBays
+          : [...prev.allowedBays, val]
+        : prev.allowedBays.filter((x) => x !== val)
+      return { ...prev, selectedRankIdx: 0, allowedBays: next.length > 0 ? next : [val] }
     })
   }
 
@@ -380,14 +624,6 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
       trackGaps.push(chosen.trackOffsets[t + 1] - chosen.trackOffsets[t])
     }
   }
-
-  const loadedSystemsList = useMemo(() => {
-    if (!loadedFullProj || loadedFullProj.id !== importQtnId) return []
-    const syss = loadedFullProj.summary?.systems
-    return Array.isArray(syss) && syss.length > 1
-      ? syss.map((s: any, i: number) => ({ index: i, name: String(s?.name || `System ${String.fromCharCode(65 + i)}`) }))
-      : []
-  }, [loadedFullProj, importQtnId])
 
   const fieldLabelStyle = { fontSize: 11, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 } as const
   const captionStyle = { color: '#475569', fontWeight: 600, fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const
@@ -433,11 +669,11 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                   fontWeight: 700,
                 }}
               >
-                {hasRoom ? `ROOM ${roomX} × ${roomY} MM` : 'OPEN FLOOR (NO ROOM)'}
+                {hasRoom ? `ROOM ${activeSys.roomX} × ${activeSys.roomY} MM` : 'OPEN FLOOR (NO ROOM)'}
               </span>
             </div>
             <div style={{ fontSize: 11.5, color: '#64748b' }}>
-              Admin Only · Parametric Compactor Layout · Editable 1:1 mm `.DXF` Export
+              Admin Only · Multi-System CAD Layout · 1:1 `.DXF` &amp; Vector `.PDF` Export
             </div>
           </div>
         </div>
@@ -448,47 +684,81 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
               <select
                 className="cad-select"
                 value={importQtnId}
-                onChange={(e) => {
-                  setImportQtnId(e.target.value)
-                  setImportSysIdx(0)
-                }}
-                style={{ width: 205, height: 28, fontSize: 11.5 }}
+                onChange={(e) => setImportQtnId(e.target.value)}
+                style={{ width: 225, height: 28, fontSize: 11.5 }}
                 aria-label="Choose quotation to import specs"
               >
                 <option value="">Select Quotation...</option>
-                {projects.slice(0, 75).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.summary?.client_info?.qtn_no || p.name} ({p.summary?.client_info?.buyer_name || p.summary?.client_name || 'Client'})
-                  </option>
-                ))}
-              </select>
-              {loadedSystemsList.length > 1 && (
-                <select
-                  className="cad-select"
-                  value={importSysIdx}
-                  onChange={(e) => {
-                    const idx = Number(e.target.value) || 0
-                    setImportSysIdx(idx)
-                    if (loadedFullProj) applyExtractedSpecs(loadedFullProj, idx)
-                  }}
-                  style={{ width: 105, height: 28, fontSize: 11.5 }}
-                  aria-label="Select system within quotation"
-                >
-                  {loadedSystemsList.map((s) => (
-                    <option key={s.index} value={s.index}>
-                      {s.name}
+                {projects.slice(0, 75).map((p) => {
+                  const cLabel = resolveProjectClientName(p)
+                  const qLabel = p.summary?.client_info?.qtn_no || p.name
+                  const sysCnt = Array.isArray(p.summary?.systems) ? p.summary.systems.length : 1
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {qLabel}
+                      {cLabel ? ` (${cLabel})` : ''}
+                      {sysCnt > 1 ? ` · ${sysCnt} Sys` : ''}
                     </option>
-                  ))}
-                </select>
-              )}
+                  )
+                })}
+              </select>
               <button
                 type="button"
                 className="btn ghost xs"
                 disabled={!importQtnId || loadingQtn}
-                onClick={() => handleImportFromQtn(importQtnId, 0)}
+                onClick={() => handleImportFromQtn(importQtnId)}
                 style={{ whiteSpace: 'nowrap', height: 28 }}
               >
                 {loadingQtn ? 'Loading…' : '⬇ Load QTN'}
+              </button>
+            </div>
+          )}
+
+          {isMultiSystem && !importedDxfStr && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                background: '#f1f5f9',
+                borderRadius: 7,
+                padding: 2,
+                border: '1px solid #cbd5e1',
+              }}
+              title="Choose whether PDF / DXF downloads only this active system or all systems together"
+            >
+              <button
+                type="button"
+                onClick={() => setExportScope('current')}
+                style={{
+                  border: 'none',
+                  borderRadius: 5,
+                  padding: '4px 8px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: exportScope === 'current' ? '#ffffff' : 'transparent',
+                  color: exportScope === 'current' ? '#0f172a' : '#64748b',
+                  boxShadow: exportScope === 'current' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                }}
+              >
+                This System
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportScope('all')}
+                style={{
+                  border: 'none',
+                  borderRadius: 5,
+                  padding: '4px 8px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: exportScope === 'all' ? '#ffffff' : 'transparent',
+                  color: exportScope === 'all' ? '#1d4ed8' : '#64748b',
+                  boxShadow: exportScope === 'all' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
+                }}
+              >
+                All Systems ({systems.length})
               </button>
             </div>
           )}
@@ -514,9 +784,118 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
           <button type="button" className="btn ghost sm" onClick={() => setDarkCad((v) => !v)}>
             {darkCad ? '☀ Paper White' : '☾ AutoCAD Dark'}
           </button>
-          <button type="button" className="btn primary sm" onClick={handleDownloadDxf}>
-            ⬇ Download .DXF
+          <button type="button" className="btn ghost sm" style={{ borderColor: '#dc2626', color: '#b91c1c', fontWeight: 700 }} onClick={handleDownloadPdf}>
+            {isMultiSystem && exportScope === 'all' && !importedDxfStr ? `⬇ PDF (All ${systems.length} Sys)` : '⬇ Download PDF'}
           </button>
+          <button type="button" className="btn primary sm" onClick={handleDownloadDxf}>
+            {isMultiSystem && exportScope === 'all' && !importedDxfStr ? `⬇ .DXF (${systems.length} Sys)` : '⬇ Download .DXF'}
+          </button>
+        </div>
+      </div>
+
+      {/* Multi-System Top Tabs Bar */}
+      <div
+        className="card"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          padding: '8px 12px',
+          background: '#f8fafc',
+          border: '1px solid #e2e8f0',
+        }}
+      >
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 11, fontWeight: 700, color: '#475569', letterSpacing: '0.03em', marginRight: 2 }}>
+            SYSTEMS:
+          </span>
+          {allSystemLayouts.map((bundle, idx) => {
+            const isActive = idx === safeSysIdx
+            const bCount = bundle.chosen?.bayWidths.length || bundle.sys.manualBayWidths.length
+            const span = bundle.chosen?.systemSpan || 0
+            const bodies = bundle.chosen?.bodies || 0
+            return (
+              <div
+                key={idx}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  borderRadius: 8,
+                  border: isActive ? '1.5px solid #2563eb' : '1px solid #cbd5e1',
+                  background: isActive ? '#eff6ff' : '#ffffff',
+                  overflow: 'hidden',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveSysIdx(idx)}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    padding: '5px 10px',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    color: isActive ? '#1d4ed8' : '#334155',
+                    fontWeight: 700,
+                    fontSize: 12,
+                  }}
+                >
+                  <span>{bundle.sys.systemName}</span>
+                  <span
+                    className="font-mono"
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      background: isActive ? '#dbeafe' : '#f1f5f9',
+                      color: isActive ? '#1e40af' : '#475569',
+                    }}
+                  >
+                    {bCount}B{span > 0 ? ` · ${span}` : ''} · {bodies} Body
+                  </span>
+                </button>
+                {systems.length > 1 && (
+                  <button
+                    type="button"
+                    title={`Remove ${bundle.sys.systemName}`}
+                    onClick={() => handleRemoveSystem(idx)}
+                    style={{
+                      border: 'none',
+                      borderLeft: '1px solid #e2e8f0',
+                      background: 'transparent',
+                      padding: '5px 7px',
+                      cursor: 'pointer',
+                      fontSize: 11,
+                      color: '#94a3b8',
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            )
+          })}
+          <button type="button" className="btn ghost xs" style={{ height: 28 }} onClick={handleAddBlankSystem}>
+            + Add System
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: '#475569' }}>
+          {clientName.trim() && (
+            <span>
+              Client: <strong style={{ color: '#0f172a' }}>{clientName}</strong>
+            </span>
+          )}
+          {dwgNo.trim() && (
+            <span className="font-mono">
+              Ref: <strong style={{ color: '#0f172a' }}>{dwgNo}</strong>
+            </span>
+          )}
         </div>
       </div>
 
@@ -524,13 +903,13 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(330px, 385px) minmax(0, 1fr)',
+          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(335px, 390px) minmax(0, 1fr)',
           gap: 12,
           alignItems: 'start',
         }}
       >
         {!controlsHidden && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'calc(100vh - 150px)', overflowY: 'auto', paddingRight: 4 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'calc(100vh - 195px)', overflowY: 'auto', paddingRight: 4 }}>
             {/* 1. Room / Floor Size & Height */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
@@ -561,21 +940,32 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Room Width X</span>
-                  <input className="cad-input font-mono" type="number" min={0} step={10} placeholder="0 = None" value={roomX} onChange={(e) => setRoomX(Math.max(0, Number(e.target.value) || 0))} />
+                  <input className="cad-input font-mono" type="number" placeholder="Blank / 0" value={activeSys.roomX} onChange={(e) => updateActiveSys({ roomX: e.target.value })} />
                 </label>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Room Length Y</span>
-                  <input className="cad-input font-mono" type="number" min={0} step={10} placeholder="0 = None" value={roomY} onChange={(e) => setRoomY(Math.max(0, Number(e.target.value) || 0))} />
+                  <input className="cad-input font-mono" type="number" placeholder="Blank / 0" value={activeSys.roomY} onChange={(e) => updateActiveSys({ roomY: e.target.value })} />
                 </label>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Room Height H</span>
-                  <input className="cad-input font-mono" type="number" min={0} step={10} value={roomH} onChange={(e) => setRoomH(Math.max(0, Number(e.target.value) || 0))} />
+                  <input className="cad-input font-mono" type="number" placeholder="e.g. 2240" value={activeSys.roomH} onChange={(e) => updateActiveSys({ roomH: e.target.value })} />
+                </label>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Top Clearance (-mm)</span>
+                  <input className="cad-input font-mono" type="number" placeholder="40" value={activeSys.topClearMm} onChange={(e) => updateActiveSys({ topClearMm: e.target.value })} />
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Trolley + Track (-mm)</span>
+                  <input className="cad-input font-mono" type="number" placeholder="60" value={activeSys.baseTrackMm} onChange={(e) => updateActiveSys({ baseTrackMm: e.target.value })} />
                 </label>
               </div>
 
               {chosen && (
                 <div className="font-mono" style={{ padding: '6px 9px', borderRadius: 6, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 11, color: '#334155', lineHeight: 1.45 }}>
-                  Total H: <strong>{chosen.heightMm}</strong> (−40 Top) · Body: <strong>{chosen.bodyHeightMm}</strong> (−60 TR/TK) ·{' '}
+                  Total H: <strong>{chosen.heightMm}</strong> (−{chosen.topClearMm} Top) · Body: <strong>{chosen.bodyHeightMm}</strong> (−{chosen.baseTrackMm} TR/TK) ·{' '}
                   <strong>{chosen.compartments} × {Math.round(chosen.compartmentPitchMm)} mm</strong>
                   {!hasRoom && (
                     <div style={{ color: '#166534', marginTop: 2 }}>
@@ -595,6 +985,13 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                   <input className="cad-input font-mono" type="text" placeholder="e.g. QTN-101" value={dwgNo} onChange={(e) => setDwgNo(e.target.value)} />
                 </label>
               </div>
+
+              {isMultiSystem && (
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Active System Name</span>
+                  <input className="cad-input" type="text" value={activeSys.systemName} onChange={(e) => updateActiveSys({ systemName: e.target.value })} />
+                </label>
+              )}
             </div>
 
             {/* 2. Doors & Gap (Active when Room > 0) */}
@@ -605,98 +1002,137 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                   <button
                     type="button"
                     className="btn ghost xs"
-                    onClick={() => setDoors((d) => [...d, { wall: 'left', offset: 0, width: 900, swing: 'inward', gap: 150 }])}
+                    onClick={() =>
+                      updateActiveSys((prev) => ({
+                        ...prev,
+                        doors: [...prev.doors, { wall: 'left', offset: '0', width: '900', swing: 'inward', gap: '150' }],
+                      }))
+                    }
                   >
                     + Add Door
                   </button>
                 </div>
 
-                {doors.length === 0 ? (
+                {activeSys.doors.length === 0 ? (
                   <div className="tiny muted" style={{ padding: '4px 0' }}>
                     No doors added yet. Click <strong>+ Add Door</strong> to define door position &amp; clearance gap.
                   </div>
                 ) : (
-                  doors.map((d, idx) => (
-                    <div key={idx} style={{ padding: 8, borderRadius: 7, background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 7 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
-                        <span>
-                          <strong>Door {idx + 1}</strong>{' '}
-                          <span className="font-mono" style={{ color: '#64748b' }}>(Clear: {getDoorClearDepth(d)} mm)</span>
-                        </span>
-                        <button
-                          type="button"
-                          className="btn ghost xs"
-                          style={{ color: '#dc2626', padding: '0 6px' }}
-                          onClick={() => setDoors((prev) => prev.filter((_, i) => i !== idx))}
-                        >
-                          ✕
-                        </button>
-                      </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
-                        <label style={fieldLabelStyle}>
-                          <span style={captionStyle}>Wall</span>
-                          <select
-                            className="cad-select"
-                            value={d.wall}
-                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, wall: e.target.value as DoorWall } : x)))}
+                  activeSys.doors.map((d, idx) => {
+                    const numDoor: DoorSpec = {
+                      wall: d.wall,
+                      swing: d.swing,
+                      offset: parseNonNeg(d.offset, 0),
+                      width: Math.max(300, parseNum(d.width, 900)),
+                      gap: parseNonNeg(d.gap, 0),
+                    }
+                    return (
+                      <div key={idx} style={{ padding: 8, borderRadius: 7, background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+                          <span>
+                            <strong>Door {idx + 1}</strong>{' '}
+                            <span className="font-mono" style={{ color: '#64748b' }}>(Clear: {getDoorClearDepth(numDoor)} mm)</span>
+                          </span>
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            style={{ color: '#dc2626', padding: '0 6px' }}
+                            onClick={() =>
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                doors: prev.doors.filter((_, i) => i !== idx),
+                              }))
+                            }
                           >
-                            <option value="left">Left Wall</option>
-                            <option value="right">Right Wall</option>
-                            <option value="top">Top Wall</option>
-                            <option value="bottom">Bottom Wall</option>
-                          </select>
-                        </label>
-                        <label style={fieldLabelStyle}>
-                          <span style={captionStyle}>Swing</span>
-                          <select
-                            className="cad-select"
-                            value={d.swing}
-                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, swing: e.target.value as DoorSwing } : x)))}
-                          >
-                            <option value="inward">Inward</option>
-                            <option value="double_inward">In (Double)</option>
-                            <option value="outward">Outward</option>
-                          </select>
-                        </label>
+                            ✕
+                          </button>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>Wall</span>
+                            <select
+                              className="cad-select"
+                              value={d.wall}
+                              onChange={(e) =>
+                                updateActiveSys((prev) => ({
+                                  ...prev,
+                                  doors: prev.doors.map((x, i) => (i === idx ? { ...x, wall: e.target.value as DoorWall } : x)),
+                                }))
+                              }
+                            >
+                              <option value="left">Left Wall</option>
+                              <option value="right">Right Wall</option>
+                              <option value="top">Top Wall</option>
+                              <option value="bottom">Bottom Wall</option>
+                            </select>
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>Swing</span>
+                            <select
+                              className="cad-select"
+                              value={d.swing}
+                              onChange={(e) =>
+                                updateActiveSys((prev) => ({
+                                  ...prev,
+                                  doors: prev.doors.map((x, i) => (i === idx ? { ...x, swing: e.target.value as DoorSwing } : x)),
+                                }))
+                              }
+                            >
+                              <option value="inward">Inward</option>
+                              <option value="double_inward">In (Double)</option>
+                              <option value="outward">Outward</option>
+                            </select>
+                          </label>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>Offset</span>
+                            <input
+                              className="cad-input font-mono"
+                              type="number"
+                              value={d.offset}
+                              onChange={(e) =>
+                                updateActiveSys((prev) => ({
+                                  ...prev,
+                                  doors: prev.doors.map((x, i) => (i === idx ? { ...x, offset: e.target.value } : x)),
+                                }))
+                              }
+                            />
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>Width</span>
+                            <input
+                              className="cad-input font-mono"
+                              type="number"
+                              placeholder="900"
+                              value={d.width}
+                              onChange={(e) =>
+                                updateActiveSys((prev) => ({
+                                  ...prev,
+                                  doors: prev.doors.map((x, i) => (i === idx ? { ...x, width: e.target.value } : x)),
+                                }))
+                              }
+                            />
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={{ ...captionStyle, color: '#1d4ed8' }}>Gap (mm)</span>
+                            <input
+                              className="cad-input font-mono"
+                              type="number"
+                              value={d.gap}
+                              style={{ borderColor: '#2563eb' }}
+                              onChange={(e) =>
+                                updateActiveSys((prev) => ({
+                                  ...prev,
+                                  doors: prev.doors.map((x, i) => (i === idx ? { ...x, gap: e.target.value } : x)),
+                                }))
+                              }
+                            />
+                          </label>
+                        </div>
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
-                        <label style={fieldLabelStyle}>
-                          <span style={captionStyle}>Offset</span>
-                          <input
-                            className="cad-input font-mono"
-                            type="number"
-                            min={0}
-                            step={50}
-                            value={d.offset}
-                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, offset: Math.max(0, Number(e.target.value) || 0) } : x)))}
-                          />
-                        </label>
-                        <label style={fieldLabelStyle}>
-                          <span style={captionStyle}>Width</span>
-                          <input
-                            className="cad-input font-mono"
-                            type="number"
-                            min={500}
-                            step={50}
-                            value={d.width}
-                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, width: Math.max(500, Number(e.target.value) || 900) } : x)))}
-                          />
-                        </label>
-                        <label style={fieldLabelStyle}>
-                          <span style={{ ...captionStyle, color: '#1d4ed8' }}>Gap (mm)</span>
-                          <input
-                            className="cad-input font-mono"
-                            type="number"
-                            min={0}
-                            step={50}
-                            value={d.gap}
-                            style={{ borderColor: '#2563eb' }}
-                            onChange={(e) => setDoors((prev) => prev.map((x, i) => (i === idx ? { ...x, gap: Math.max(0, Number(e.target.value) || 0) } : x)))}
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  ))
+                    )
+                  })
                 )}
 
                 {chosen && (
@@ -717,7 +1153,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
               </div>
             ) : (
               <div className="card" style={{ padding: '9px 12px', background: '#f0fdf4', borderColor: '#bbf7d0', fontSize: 11.5, color: '#166534', lineHeight: 1.4 }}>
-                <strong>Open-Floor Mode (0×0 Room):</strong> No room walls or doors drawn. Enter <strong>Room Width X &amp; Length Y</strong> above whenever room dimensions are available.
+                <strong>Open-Floor Mode (No Room):</strong> No room walls or doors drawn. Enter <strong>Room Width X &amp; Length Y</strong> above whenever room dimensions are available.
               </div>
             )}
 
@@ -726,7 +1162,12 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
                 <strong style={{ fontSize: 12, color: '#0f172a' }}>3. BAYS &amp; PER-BAY WIDTH (MM)</strong>
                 <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
-                  <input type="checkbox" checked={autoBays && hasRoom} disabled={!hasRoom} onChange={(e) => { setSelectedRankIdx(0); setAutoBays(e.target.checked) }} />
+                  <input
+                    type="checkbox"
+                    checked={activeSys.autoBays && hasRoom}
+                    disabled={!hasRoom}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoBays: e.target.checked })}
+                  />
                   Auto Optimize
                 </label>
               </div>
@@ -734,7 +1175,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 <div style={{ display: 'flex', gap: 8 }}>
                   {[915, 1170, 750].map((v) => (
                     <label key={v} className="font-mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
-                      <input type="checkbox" checked={allowedBays.includes(v)} onChange={(e) => toggleAllowedBay(v, e.target.checked)} />
+                      <input type="checkbox" checked={activeSys.allowedBays.includes(v)} onChange={(e) => toggleAllowedBay(v, e.target.checked)} />
                       {v}
                     </label>
                   ))}
@@ -745,35 +1186,39 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                     className="cad-input font-mono"
                     type="number"
                     min={1}
-                    max={10}
+                    max={15}
                     style={{ width: 58, textAlign: 'center' }}
-                    value={chosen ? chosen.bayWidths.length : manualBayWidths.length}
+                    value={activeSys.autoBays && hasRoom && chosen ? chosen.bayWidths.length : activeSys.manualBayWidths.length}
                     onChange={(e) => {
-                      setAutoBays(false)
-                      const cnt = Math.max(1, Math.min(10, Number(e.target.value) || 3))
-                      const cur = chosen ? chosen.bayWidths : manualBayWidths
-                      setManualBayWidths(Array.from({ length: cnt }, (_, i) => cur[i] || 915))
+                      const raw = e.target.value.trim()
+                      if (raw === '') return
+                      const cnt = Math.max(1, Math.min(15, Math.round(Number(raw) || 1)))
+                      updateActiveSys((prev) => {
+                        const base = prev.autoBays && hasRoom && chosen ? chosen.bayWidths.map(String) : prev.manualBayWidths
+                        const nextBays = Array.from({ length: cnt }, (_, i) => base[i] ?? '915')
+                        return { ...prev, autoBays: false, manualBayWidths: nextBays }
+                      })
                     }}
                   />
                 </label>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
-                {(chosen ? chosen.bayWidths : manualBayWidths).map((bw, idx) => (
+                {(activeSys.autoBays && hasRoom && chosen ? chosen.bayWidths.map(String) : activeSys.manualBayWidths).map((bw, idx) => (
                   <label key={idx} style={fieldLabelStyle}>
                     <span style={{ ...captionStyle, fontFamily: 'monospace' }}>Bay {idx + 1}</span>
                     <input
                       className="cad-input font-mono"
                       type="number"
-                      min={500}
-                      max={1500}
-                      step={5}
+                      placeholder="915"
                       value={bw}
                       style={{ fontWeight: 700, textAlign: 'center' }}
                       onChange={(e) => {
-                        const base = [...(chosen ? chosen.bayWidths : manualBayWidths)]
-                        base[idx] = Math.max(500, Number(e.target.value) || 915)
-                        setAutoBays(false)
-                        setManualBayWidths(base)
+                        const nextVal = e.target.value
+                        updateActiveSys((prev) => {
+                          const base = prev.autoBays && hasRoom && chosen ? chosen.bayWidths.map(String) : [...prev.manualBayWidths]
+                          base[idx] = nextVal
+                          return { ...prev, autoBays: false, manualBayWidths: base }
+                        })
                       }}
                     />
                   </label>
@@ -786,7 +1231,12 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
                 <strong style={{ fontSize: 12, color: '#0f172a' }}>4. DIRECTION, FACES &amp; TRACKS</strong>
                 <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
-                  <input type="checkbox" checked={autoUnits && hasRoom} disabled={!hasRoom} onChange={(e) => { setSelectedRankIdx(0); setAutoUnits(e.target.checked) }} />
+                  <input
+                    type="checkbox"
+                    checked={activeSys.autoUnits && hasRoom}
+                    disabled={!hasRoom}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoUnits: e.target.checked })}
+                  />
                   Auto Pack
                 </label>
               </div>
@@ -794,7 +1244,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Bay Direction</span>
-                  <select className="cad-select" value={orientationPref} onChange={(e) => { setSelectedRankIdx(0); setOrientationPref(e.target.value as OrientationPref) }}>
+                  <select className="cad-select" value={activeSys.orientationPref} onChange={(e) => updateActiveSys({ selectedRankIdx: 0, orientationPref: e.target.value as OrientationPref })}>
                     <option value="auto">Auto</option>
                     <option value="horizontal">Horiz (L↔R)</option>
                     <option value="vertical">Vert (B↕T)</option>
@@ -802,7 +1252,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 </label>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Aisle Flip</span>
-                  <select className="cad-select" value={aisleSidePref} onChange={(e) => { setSelectedRankIdx(0); setAisleSidePref(e.target.value as SidePref) }}>
+                  <select className="cad-select" value={activeSys.aisleSidePref} onChange={(e) => updateActiveSys({ selectedRankIdx: 0, aisleSidePref: e.target.value as SidePref })}>
                     <option value="auto">Auto</option>
                     <option value="start">Left / Bot</option>
                     <option value="end">Right / Top 180°</option>
@@ -810,7 +1260,7 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 </label>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Handle Side</span>
-                  <select className="cad-select" value={handleSidePref} onChange={(e) => { setSelectedRankIdx(0); setHandleSidePref(e.target.value as SidePref) }}>
+                  <select className="cad-select" value={activeSys.handleSidePref} onChange={(e) => updateActiveSys({ selectedRankIdx: 0, handleSidePref: e.target.value as SidePref })}>
                     <option value="auto">Auto</option>
                     <option value="start">Bot / Left</option>
                     <option value="end">Top / Right</option>
@@ -821,37 +1271,53 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
                   <span style={{ ...captionStyle, color: '#1d4ed8' }}>Handle Space (mm)</span>
-                  <input className="cad-input font-mono" style={{ borderColor: '#2563eb' }} type="number" min={150} max={2000} step={50} value={handleGapMm} onChange={(e) => setHandleGapMm(Math.max(150, Number(e.target.value) || 550))} />
+                  <input className="cad-input font-mono" style={{ borderColor: '#2563eb' }} type="number" placeholder="550" value={activeSys.handleGapMm} onChange={(e) => updateActiveSys({ handleGapMm: e.target.value })} />
                 </label>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Back Space (mm)</span>
-                  <input className="cad-input font-mono" type="number" min={100} max={1500} step={50} value={backGapMm} onChange={(e) => setBackGapMm(Math.max(100, Number(e.target.value) || 100))} />
+                  <input className="cad-input font-mono" type="number" placeholder="100" value={activeSys.backGapMm} onChange={(e) => updateActiveSys({ backGapMm: e.target.value })} />
                 </label>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>SFFU Depth</span>
-                  <select className="cad-select font-mono" value={sffuDepth} onChange={(e) => { setSelectedRankIdx(0); setSffuDepth(Number(e.target.value)) }}>
-                    <option value={330}>330 mm</option>
-                    <option value={406}>406 mm</option>
-                    <option value={475}>475 mm</option>
-                  </select>
+                  <span style={captionStyle}>SFFU Depth (mm)</span>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    list="cad-sffu-depths"
+                    placeholder="330"
+                    value={activeSys.sffuDepth}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, sffuDepth: e.target.value })}
+                  />
+                  <datalist id="cad-sffu-depths">
+                    <option value="330" />
+                    <option value="406" />
+                    <option value="475" />
+                  </datalist>
                 </label>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>DFMU Depth</span>
-                  <select className="cad-select font-mono" value={dfmuDepth} onChange={(e) => { setSelectedRankIdx(0); setDfmuDepth(Number(e.target.value)) }}>
-                    <option value={610}>610 mm</option>
-                    <option value={762}>762 mm</option>
-                    <option value={900}>900 mm</option>
-                  </select>
+                  <span style={captionStyle}>DFMU Depth (mm)</span>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    list="cad-dfmu-depths"
+                    placeholder="610"
+                    value={activeSys.dfmuDepth}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, dfmuDepth: e.target.value })}
+                  />
+                  <datalist id="cad-dfmu-depths">
+                    <option value="610" />
+                    <option value="762" />
+                    <option value="900" />
+                  </datalist>
                 </label>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Aisle End</span>
-                  <select className="cad-select" value={endUnitPref} onChange={(e) => { setSelectedRankIdx(0); setEndUnitPref(e.target.value as EndUnitPref) }}>
+                  <select className="cad-select" value={activeSys.endUnitPref} onChange={(e) => updateActiveSys({ selectedRankIdx: 0, endUnitPref: e.target.value as EndUnitPref })}>
                     <option value="auto">Auto</option>
                     <option value="sfmu">SFMU</option>
                     <option value="dfmu_door">DFMU-D</option>
@@ -863,53 +1329,80 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                   <input
                     className="cad-input font-mono"
                     type="number"
-                    min={0}
-                    max={15}
-                    value={autoUnits && hasRoom && chosen ? chosen.dfmuCount : manualDfmuQty}
-                    onChange={(e) => {
-                      setAutoUnits(false)
-                      setManualDfmuQty(Math.max(0, Number(e.target.value) || 0))
-                    }}
+                    placeholder="3"
+                    value={activeSys.autoUnits && hasRoom && chosen ? String(chosen.dfmuCount) : activeSys.manualDfmuQty}
+                    onChange={(e) => updateActiveSys({ autoUnits: false, manualDfmuQty: e.target.value })}
                   />
                 </label>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Compartments</span>
-                  <select
-                    className="cad-select font-mono"
-                    value={compartmentsPref}
-                    onChange={(e) => setCompartmentsPref(e.target.value === 'auto' ? 'auto' : Number(e.target.value))}
-                  >
-                    <option value="auto">Auto</option>
-                    {[4, 5, 6, 7, 8, 9].map((n) => (
-                      <option key={n} value={n}>{n} Comp</option>
-                    ))}
-                  </select>
+                  <input
+                    className="cad-input font-mono"
+                    type="text"
+                    list="cad-comp-opts"
+                    placeholder="5 or auto"
+                    value={activeSys.compartmentsPref}
+                    onChange={(e) => updateActiveSys({ compartmentsPref: e.target.value })}
+                  />
+                  <datalist id="cad-comp-opts">
+                    <option value="auto" />
+                    <option value="4" />
+                    <option value="5" />
+                    <option value="6" />
+                    <option value="7" />
+                    <option value="8" />
+                    <option value="9" />
+                  </datalist>
                 </label>
               </div>
 
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, marginBottom: 4 }}>
-                  <span style={{ color: '#475569', fontWeight: 600 }}>Walking Aisle: <strong style={{ color: '#0f172a' }}>{walkingMm} mm</strong></span>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    <button type="button" className="btn ghost xs font-mono" onClick={() => setWalkingMm(750)}>750</button>
-                    <button type="button" className="btn ghost xs font-mono" onClick={() => setWalkingMm(900)}>900</button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, marginBottom: 4, gap: 6 }}>
+                  <span style={{ color: '#475569', fontWeight: 600 }}>Walking Aisle (mm):</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <input
+                      className="cad-input font-mono"
+                      type="number"
+                      placeholder="900"
+                      style={{ width: 68, height: 24, textAlign: 'center' }}
+                      value={activeSys.walkingMm}
+                      onChange={(e) => updateActiveSys({ walkingMm: e.target.value })}
+                    />
+                    <button type="button" className="btn ghost xs font-mono" onClick={() => updateActiveSys({ walkingMm: '750' })}>750</button>
+                    <button type="button" className="btn ghost xs font-mono" onClick={() => updateActiveSys({ walkingMm: '900' })}>900</button>
                   </div>
                 </div>
-                <input type="range" min={650} max={1600} step={10} value={walkingMm} onChange={(e) => setWalkingMm(Number(e.target.value))} style={{ width: '100%' }} />
+                <input
+                  type="range"
+                  min={500}
+                  max={1800}
+                  step={10}
+                  value={parseNum(activeSys.walkingMm, 900)}
+                  onChange={(e) => updateActiveSys({ walkingMm: e.target.value })}
+                  style={{ width: '100%' }}
+                />
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Tracks ({trackGaps.join(' / ') || '400'})</span>
-                  <select className="cad-select font-mono" value={trackCount} onChange={(e) => { setSelectedRankIdx(0); setTrackCount(Number(e.target.value)) }}>
-                    <option value={2}>2 Tracks</option>
-                    <option value={3}>3 Tracks</option>
-                    <option value={4}>4 Tracks</option>
-                  </select>
+                  <span style={captionStyle}>Tracks ({trackGaps.join(' / ') || 'Auto'})</span>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    placeholder="2"
+                    value={activeSys.trackCount}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, trackCount: e.target.value })}
+                  />
                 </label>
                 <label style={fieldLabelStyle}>
                   <span style={captionStyle}>Side Offset (mm)</span>
-                  <input className="cad-input font-mono" type="number" min={150} max={900} step={10} value={trackSideOffset} onChange={(e) => setTrackSideOffset(Math.max(150, Number(e.target.value) || 400))} />
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    placeholder="400"
+                    value={activeSys.trackSideOffset}
+                    onChange={(e) => updateActiveSys({ trackSideOffset: e.target.value })}
+                  />
                 </label>
               </div>
             </div>
@@ -921,14 +1414,14 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
                 <button
                   key={idx}
                   type="button"
-                  onClick={() => setSelectedRankIdx(idx)}
+                  onClick={() => updateActiveSys({ selectedRankIdx: idx })}
                   style={{
                     textAlign: 'left',
                     padding: '6px 8px',
                     borderRadius: 6,
                     cursor: 'pointer',
-                    border: idx === selectedRankIdx ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
-                    background: idx === selectedRankIdx ? '#eff6ff' : '#f8fafc',
+                    border: idx === activeSys.selectedRankIdx ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
+                    background: idx === activeSys.selectedRankIdx ? '#eff6ff' : '#f8fafc',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, fontWeight: 700 }}>
@@ -1001,6 +1494,11 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
 
             {chosen && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}>
+                {isMultiSystem && (
+                  <span className="chip sm" style={{ background: '#1d4ed8', color: '#ffffff', fontWeight: 700 }}>
+                    {activeSys.systemName}
+                  </span>
+                )}
                 <span className="chip sm font-mono" style={{ background: '#eff6ff', color: '#1e40af', fontWeight: 700 }}>
                   {chosen.bayWidths.length}B ({chosen.systemSpan} mm)
                 </span>
@@ -1017,8 +1515,8 @@ export function CadLayoutPage({ session, wb, projects, currentProject, sidebarHi
 
           <div
             style={{
-              height: 'calc(100vh - 195px)',
-              minHeight: 560,
+              height: 'calc(100vh - 235px)',
+              minHeight: 540,
               width: '100%',
               borderRadius: 10,
               overflow: 'hidden',

@@ -2598,6 +2598,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               wb={baseWb}
               projects={projects}
               currentProject={currentProject}
+              savedClients={savedClients}
               sidebarHidden={sidebarCollapsedDesktop}
               onToggleSidebar={() => {
                 if (window.innerWidth <= 960) setNavOpen((v) => !v)
