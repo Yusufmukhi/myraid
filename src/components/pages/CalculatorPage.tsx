@@ -63,10 +63,16 @@ import {
   calculateProjectCombinedBodies,
   calculateAllocatedLogistics,
   calculateC2CAnalysis,
+  computeManualRowsTotals,
   generateCentralizedBodyItems,
+  getSystemManualGoodsRows,
+  isSystemManualMode,
+  normalizeManualGoodsRows,
   detectSystemBayCount,
   buildCalcRequestKey,
   buildCompiledQuotationSets,
+  sanitizeSetLabelForDisplay,
+  sanitizeSystemTitleForDisplay,
 } from '../../lib/calculatorCore'
 
 
@@ -1393,6 +1399,64 @@ export function CalculatorPage({
     toast(`Created independent Matrix for SYSTEM ${nextChar}!`)
   }
 
+  const handleAddManualSystemMatrix = () => {
+    userEditedCalcRef.current = true
+    const currentFull = { ...overrides }
+    const nextIdx = systems.length
+    const nextChar = String.fromCharCode(65 + nextIdx)
+    const cleanOvForNew: Overrides = { ...currentFull, 'Total cal!A3': 0 }
+    delete cleanOvForNew['__extra_amount']
+
+    const newSys = {
+      id: `${Date.now()}_${nextIdx + 1}`,
+      name: `SYSTEM ${nextChar}`,
+      quantity: 1,
+      unit: 'SET',
+      bay: 0,
+      manual_goods_mode: true,
+      manual_goods_rows: normalizeManualGoodsRows(null),
+      overrides: cleanOvForNew,
+      formulaOverrides: { ...formulaOverrides },
+      includeInstallation: false,
+      extraAmount: 0,
+      summary: undefined,
+      breakdown: null,
+    }
+
+    const updated = systems.map((sys, idx) =>
+      idx === activeSystemIdx
+        ? { ...sys, overrides: currentFull, formulaOverrides, includeInstallation, extraAmount, summary, breakdown: calcBreakdown }
+        : sys
+    )
+    const nextSystems = [...updated, newSys]
+    setSystems(nextSystems)
+    setActiveSystemIdx(nextIdx)
+    setServerQuote(null)
+    setOverrides(cleanOvForNew)
+    setBayInput('0')
+    toast(`Added Custom Line-Item System SYSTEM ${nextChar} (Bay = 0)!`)
+  }
+
+  const updateActiveSystemManualRows = (updater: (rows: any[]) => any[]) => {
+    userEditedCalcRef.current = true
+    setOverrides((prev) => ({ ...prev, 'Total cal!A3': 0 }))
+    setBayInput('0')
+    setSystems((prev) =>
+      prev.map((s, idx) => {
+        if (idx !== activeSystemIdx) return s
+        const curRows = getSystemManualGoodsRows(s, project.summary, idx)
+        const nextRows = updater(curRows)
+        return {
+          ...s,
+          bay: 0,
+          manual_goods_mode: true,
+          manual_goods_rows: nextRows,
+          overrides: { ...(s.overrides || {}), 'Total cal!A3': 0 },
+        }
+      }),
+    )
+  }
+
   const handleDuplicateSystemMatrix = (idxToDup: number) => {
     const currentFull = { ...overrides }
     const source = systems[idxToDup]
@@ -2013,8 +2077,51 @@ export function CalculatorPage({
 
 
 
+  const isActiveSysManual = useMemo(
+    () => isSystemManualMode(systems[activeSystemIdx], overrides, project.summary, activeSystemIdx, activeWb, true),
+    [systems, activeSystemIdx, overrides, project.summary, activeWb],
+  )
+
+  const activeSysManualRows = useMemo(
+    () => getSystemManualGoodsRows(systems[activeSystemIdx], project.summary, activeSystemIdx),
+    [systems, activeSystemIdx, project.summary],
+  )
+
+  const areAllSystemsManual = useMemo(() => {
+    const liveList = systems.map((s, i) => (i === activeSystemIdx ? { ...s, overrides } : s))
+    return liveList.length > 0 && liveList.every((s, i) => isSystemManualMode(s, s.overrides, project.summary, i, activeWb, i === activeSystemIdx))
+  }, [systems, activeSystemIdx, overrides, project.summary, activeWb])
+
   // Authoritative totals from server calculate function, with profit margin applied on Direct Cost Base
   const summary: Summary = useMemo(() => {
+    if (isActiveSysManual) {
+      const { rawPerSet, perSetAfterDisc } = computeManualRowsTotals(activeSysManualRows, discountPct, activeSysQty)
+      const gstVal = (isAdminOrOwner && specialDiscount) ? 0 : perSetAfterDisc * 0.18
+      return {
+        ...(actualSummary || {}),
+        models: [],
+        bodies: 0,
+        subtotal: rawPerSet,
+        installation: 0,
+        rawInstallation: 0,
+        transport: 0,
+        accommodation: 0,
+        extraAmount: 0,
+        costBase: perSetAfterDisc,
+        profitPct: profitPct || 0,
+        profitAmount: 0,
+        subtotalWithProfit: rawPerSet,
+        discountPct: discountPct || 0,
+        discountAmount: Math.max(0, rawPerSet - perSetAfterDisc),
+        beforeGst: perSetAfterDisc,
+        gst: gstVal,
+        sales: Math.round(perSetAfterDisc + gstVal),
+        totalWeight: 0,
+        weightWithMachine: 0,
+        labourSubtotal: 0,
+        powderTotal: 0,
+      } as Summary
+    }
     const isServerQuoteValidForActive = serverQuote && (serverQuote.active_system_idx === undefined || serverQuote.active_system_idx === activeSystemIdx)
     const canUseServerSummary = Boolean(isServerQuoteValidForActive && serverQuote?.summary?.models && (!hasFullLocalWorkbook || isServerQuoteCurrent))
     const savedActiveSysSummary = systems[activeSystemIdx]?.summary
@@ -2093,7 +2200,7 @@ export function CalculatorPage({
       gst,
       sales,
     }
-  }, [serverQuote, isServerQuoteCurrent, hasFullLocalWorkbook, serverCalculating, actualSummary, project.summary, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount, isAdminOrOwner, activeSystemIdx, totalCombinedBodies, activeSysQty, systems.length, overrides])
+  }, [isActiveSysManual, activeSysManualRows, serverQuote, isServerQuoteCurrent, hasFullLocalWorkbook, serverCalculating, actualSummary, project.summary, profitPct, discountPct, includeInstallation, extraAmount, specialDiscount, isAdminOrOwner, activeSystemIdx, totalCombinedBodies, activeSysQty, systems.length, overrides])
 
   const c2cSummary: Summary | null = useMemo(() => {
     if (!isAdminOrOwner) return null
@@ -2184,13 +2291,41 @@ export function CalculatorPage({
     // Responsive debounce: fast timer with AbortController
     const timer = setTimeout(async () => {
       try {
-        if (active) setServerCalculating(true)
         const effectiveSystems = getEffectiveSystems(overrides, formulaOverrides)
+        const calcIndices: number[] = []
+        let manualBeforeGstSum = 0
+        effectiveSystems.forEach((sys, idx) => {
+          const isMan = isSystemManualMode(sys, sys.overrides, project.summary, idx, wb, idx === activeSystemIdx)
+          if (isMan) {
+            const manRows = getSystemManualGoodsRows(sys, project.summary, idx)
+            const q = Math.max(1, Number(sys.quantity) || 1)
+            const { totalAfterDisc } = computeManualRowsTotals(manRows, discountPct, q)
+            manualBeforeGstSum += totalAfterDisc
+          } else {
+            calcIndices.push(idx)
+          }
+        })
+
+        // If all systems are manual item entries, no compactor sheet server calculation is needed
+        if (calcIndices.length === 0) {
+          if (active) {
+            setServerQuote(null)
+            setServerSynced(true)
+            setServerCalculating(false)
+          }
+          return
+        }
+
+        if (active) setServerCalculating(true)
+        const calcOnlySystems = calcIndices.map((idx) => effectiveSystems[idx])
         const staffSafeSystems = isAdminOrOwner
-          ? effectiveSystems
-          : effectiveSystems.map(({ formulaOverrides: _fo, c2c_overrides: _c2c, c2c_formula_overrides: _c2cfo, ...rest }) => rest)
-        const activeSysC2C = systems[activeSystemIdx]?.c2c_overrides || {}
-        const activeSysC2CFormulas = systems[activeSystemIdx]?.c2c_formula_overrides || {}
+          ? calcOnlySystems
+          : calcOnlySystems.map(({ formulaOverrides: _fo, c2c_overrides: _c2c, c2c_formula_overrides: _c2cfo, ...rest }) => rest)
+        const mappedActiveIdx = Math.max(0, calcIndices.indexOf(activeSystemIdx))
+        const calcActiveSys = calcOnlySystems[mappedActiveIdx]
+        const calcActiveInputs = calcActiveSys?.overrides || overrides
+        const activeSysC2C = calcActiveSys?.c2c_overrides || {}
+        const activeSysC2CFormulas = calcActiveSys?.c2c_formula_overrides || {}
         const mergedC2COv = { ...(project.summary?.c2c_overrides || {}), ...activeSysC2C }
         const mergedC2CFO = { ...(project.summary?.c2c_formula_overrides || {}), ...activeSysC2CFormulas }
 
@@ -2199,9 +2334,9 @@ export function CalculatorPage({
           org_id: org.id,
           project_id: project.id,
           client_id: project.summary?.client_id || project.summary?.client_info?.client_id || undefined,
-          inputs: overrides,
+          inputs: calcActiveInputs,
           systems: staffSafeSystems,
-          active_system_idx: activeSystemIdx,
+          active_system_idx: mappedActiveIdx,
           include_installation: includeInstallation,
           extra_amount: extraAmount,
           profit_pct: profitPct,
@@ -2262,13 +2397,36 @@ export function CalculatorPage({
                   : Math.round(Number(sysItem?.rate ?? sysItem?.summary?.beforeGst ?? 0) * sq)
                 return acc + (Number.isFinite(amt) ? amt : 0)
               }, 0)
-            : Math.round(bGst * Math.max(1, Number(systems[activeSystemIdx]?.quantity) || 1))
+            : Math.round(bGst * Math.max(1, Number(calcOnlySystems[mappedActiveIdx]?.quantity) || 1))
+
+          // Re-align returned calc systems back to full system indices so mixed calc+manual systems match cleanly
+          const remappedSystems: any[] = effectiveSystems.map((sys, idx) => {
+            const calcPos = calcIndices.indexOf(idx)
+            if (calcPos >= 0 && Array.isArray(result.systems) && result.systems[calcPos]) {
+              return result.systems[calcPos]
+            }
+            const manRows = getSystemManualGoodsRows(sys, project.summary, idx)
+            const q = Math.max(1, Number(sys.quantity) || 1)
+            const { perSetAfterDisc, totalAfterDisc } = computeManualRowsTotals(manRows, discountPct, q)
+            return {
+              id: String(idx + 1),
+              name: sanitizeSystemTitleForDisplay(sys.name, `SYSTEM ${String.fromCharCode(65 + idx)}`),
+              quantity: q,
+              unit: sys.unit || 'SET',
+              manual_goods_mode: true,
+              rate: Number(perSetAfterDisc.toFixed(2)),
+              amount: Number(totalAfterDisc.toFixed(2)),
+            }
+          })
+
+          const calcComputedBeforeGst = result.computed_total !== undefined ? Number(result.computed_total) : fallbackBeforeGst
           setServerQuote({
             ...result,
-            active_system_idx: activeSystemIdx,
+            systems: remappedSystems,
+            active_system_idx: isActiveSysManual ? mappedActiveIdx : activeSystemIdx,
             requestKey: reqKeyAtStart,
             summary: normalizedSummary,
-            computed_total: result.computed_total !== undefined ? Number(result.computed_total) : fallbackBeforeGst,
+            computed_total: calcComputedBeforeGst + manualBeforeGstSum,
           })
           setServerSynced(true)
         }
@@ -2333,6 +2491,7 @@ export function CalculatorPage({
       isAdminOrOwner,
       bayInput,
       projectInputs: project.inputs,
+      rootSummary: project.summary,
       serverSystems: (isServerQuoteCurrent || !hasFullLocalWorkbook) ? serverQuote?.systems : null,
       useServerSetRates: isServerQuoteCurrent,
       systemBreakdowns,
@@ -2544,21 +2703,36 @@ export function CalculatorPage({
       const mergedC2CFO = { ...(project.summary?.c2c_formula_overrides || {}), ...activeSysC2CFormulas }
 
       const liveEffSystems = getEffectiveSystems(overrides, formulaOverrides)
-      const systemsPayload = liveEffSystems.map((sys, idx) => ({
-        name: sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`,
-        quantity: sys.quantity || 1,
-        unit: sys.unit || 'SET',
-        includeInstallation: sys.includeInstallation ?? includeInstallation,
-        extraAmount: sys.extraAmount ?? (idx === activeSystemIdx ? extraAmount : 0),
-        overrides: idx === activeSystemIdx ? currentClean : (sys.overrides || {}),
-        ...(isAdminOrOwner
-          ? {
-              formulaOverrides: idx === activeSystemIdx ? formulaOverrides : (sys.formulaOverrides || {}),
-              c2c_overrides: idx === activeSystemIdx ? mergedC2COv : (sys.c2c_overrides || {}),
-              c2c_formula_overrides: idx === activeSystemIdx ? mergedC2CFO : (sys.c2c_formula_overrides || {}),
-            }
-          : {}),
-      }))
+      const calcOnlyIndices: number[] = []
+      let saveManualBeforeGst = 0
+      liveEffSystems.forEach((sys, idx) => {
+        if (isSystemManualMode(sys, sys.overrides, project.summary, idx, wb, idx === activeSystemIdx)) {
+          const manRows = getSystemManualGoodsRows(sys, project.summary, idx)
+          const q = Math.max(1, Number(sys.quantity) || 1)
+          saveManualBeforeGst += computeManualRowsTotals(manRows, discountPct, q).totalAfterDisc
+        } else {
+          calcOnlyIndices.push(idx)
+        }
+      })
+
+      const systemsPayload = calcOnlyIndices.map((idx) => {
+        const sys = liveEffSystems[idx]
+        return {
+          name: sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`,
+          quantity: sys.quantity || 1,
+          unit: sys.unit || 'SET',
+          includeInstallation: sys.includeInstallation ?? includeInstallation,
+          extraAmount: sys.extraAmount ?? (idx === activeSystemIdx ? extraAmount : 0),
+          overrides: idx === activeSystemIdx ? currentClean : (sys.overrides || {}),
+          ...(isAdminOrOwner
+            ? {
+                formulaOverrides: idx === activeSystemIdx ? formulaOverrides : (sys.formulaOverrides || {}),
+                c2c_overrides: idx === activeSystemIdx ? mergedC2COv : (sys.c2c_overrides || {}),
+                c2c_formula_overrides: idx === activeSystemIdx ? mergedC2CFO : (sys.c2c_formula_overrides || {}),
+              }
+            : {}),
+        }
+      })
 
       // Get template defaults & formula overrides if available
       const tplDefaults = project.template_snapshot?.definition
@@ -2577,31 +2751,43 @@ export function CalculatorPage({
       let freshServerResult: any = null
 
       try {
-        const serverResult = await api.serverCalculate(session.token, {
-          org_id: org.id,
-          project_id: project.id,
-          client_id: project.summary?.client_id || project.summary?.client_info?.client_id || undefined,
-          inputs: currentClean,
-          active_system_idx: activeSystemIdx,
-          profit_pct: profitPct,
-          discount_pct: discountPct,
-          include_installation: includeInstallation,
-          extra_amount: extraAmount,
-          systems: systemsPayload.length > 0 ? systemsPayload : undefined,
-          ...(isAdminOrOwner
-            ? {
-                special_discount: specialDiscount,
-                formula_overrides: effectiveAdminFormulas,
-                template_defaults: tplDefaults,
-                c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
-                c2c_formula_overrides: Object.keys(mergedC2CFO).length > 0 ? mergedC2CFO : undefined,
-              }
-            : {}),
-        }, org.id)
+        const saveMappedActiveIdx = calcOnlyIndices.length > 0 ? Math.max(0, calcOnlyIndices.indexOf(activeSystemIdx)) : 0
+        const calcActiveSysInputs = calcOnlyIndices.length > 0
+          ? (calcOnlyIndices[saveMappedActiveIdx] === activeSystemIdx ? currentClean : (liveEffSystems[calcOnlyIndices[saveMappedActiveIdx]]?.overrides || {}))
+          : currentClean
+        const serverResult = calcOnlyIndices.length > 0
+          ? await api.serverCalculate(session.token, {
+              org_id: org.id,
+              project_id: project.id,
+              client_id: project.summary?.client_id || project.summary?.client_info?.client_id || undefined,
+              inputs: calcActiveSysInputs,
+              active_system_idx: saveMappedActiveIdx,
+              profit_pct: profitPct,
+              discount_pct: discountPct,
+              include_installation: includeInstallation,
+              extra_amount: extraAmount,
+              systems: systemsPayload.length > 0 ? systemsPayload : undefined,
+              ...(isAdminOrOwner
+                ? {
+                    special_discount: specialDiscount,
+                    formula_overrides: effectiveAdminFormulas,
+                    template_defaults: tplDefaults,
+                    c2c_overrides: Object.keys(mergedC2COv).length > 0 ? mergedC2COv : undefined,
+                    c2c_formula_overrides: Object.keys(mergedC2CFO).length > 0 ? mergedC2CFO : undefined,
+                  }
+                : {}),
+            }, org.id)
+          : null
 
 
 
-        if (serverResult && serverResult.summary) {
+        const gstFactor = (isAdminOrOwner && specialDiscount) ? 1 : 1.18
+        if (calcOnlyIndices.length === 0) {
+          serverTotal = Math.round(saveManualBeforeGst * gstFactor)
+          serverCleanedOverrides = cleaned
+          serverSystems = []
+          serverTotalBodies = 1
+        } else if (serverResult && serverResult.summary) {
           const rawSum = serverResult.summary
           const useServerNumbersDirectly = !isAdminOrOwner && rawSum.costBase === undefined && rawSum.sales !== undefined
           const effCostBase = rawSum.costBase ?? (rawSum.subtotal + (rawSum.installation || 0) + (rawSum.transport || 0) + (rawSum.accommodation || 0) + (rawSum.extraAmount || 0) * (rawSum.models?.reduce((a: number, m: any) => a + m.qty, 0) || 1))
@@ -2637,14 +2823,41 @@ export function CalculatorPage({
                 gst: g,
                 sales: s,
               }
-          const gstFactor = (isAdminOrOwner && specialDiscount) ? 1 : 1.18
-          serverTotal = serverResult.computed_total !== undefined
-            ? Math.round(Number(serverResult.computed_total) * gstFactor)
-            : (useServerNumbersDirectly ? s : (allSystemsTotals.sales || (s * activeSysQty)))
+          const calcBeforeGst = serverResult.computed_total !== undefined
+            ? Number(serverResult.computed_total)
+            : (useServerNumbersDirectly ? bGst : (allSystemsTotals.beforeGst - saveManualBeforeGst))
+          serverTotal = saveManualBeforeGst > 0
+            ? Math.round((calcBeforeGst + saveManualBeforeGst) * gstFactor)
+            : (serverResult.computed_total !== undefined
+              ? Math.round(Number(serverResult.computed_total) * gstFactor)
+              : (useServerNumbersDirectly ? s : (allSystemsTotals.sales || (s * activeSysQty))))
           serverCleanedOverrides = serverResult.cleaned_overrides ?? cleaned
-          serverSystems = serverResult.systems || []
+          serverSystems = calcOnlyIndices.length === liveEffSystems.length
+            ? (serverResult.systems || [])
+            : liveEffSystems.map((origSys, idx) => {
+                const cPos = calcOnlyIndices.indexOf(idx)
+                if (cPos >= 0 && Array.isArray(serverResult.systems) && serverResult.systems[cPos]) {
+                  return serverResult.systems[cPos]
+                }
+                const manRows = getSystemManualGoodsRows(origSys, project.summary, idx)
+                const q = Math.max(1, Number(origSys.quantity) || 1)
+                const { perSetAfterDisc, totalAfterDisc } = computeManualRowsTotals(manRows, discountPct, q)
+                return {
+                  id: String(idx + 1),
+                  name: sanitizeSystemTitleForDisplay(origSys.name, `SYSTEM ${String.fromCharCode(65 + idx)}`),
+                  quantity: q,
+                  unit: origSys.unit || 'SET',
+                  manual_goods_mode: true,
+                  rate: Number(perSetAfterDisc.toFixed(2)),
+                  amount: Number(totalAfterDisc.toFixed(2)),
+                }
+              })
           serverTotalBodies = serverResult.total_combined_bodies || totalCombinedBodies
-          freshServerResult = serverResult
+          freshServerResult = {
+            ...serverResult,
+            computed_total: calcBeforeGst + saveManualBeforeGst,
+            systems: serverSystems,
+          }
         } else if (!isAdminOrOwner) {
           toast('Server calculation unavailable — quotation was not saved to protect pricing.', 'err')
           return false
@@ -2764,6 +2977,7 @@ export function CalculatorPage({
         isAdminOrOwner,
         bayInput,
         projectInputs: project.inputs,
+        rootSummary: project.summary,
         serverSystems: serverSystems.length > 0 ? serverSystems : (!hasFullLocalWorkbook ? serverQuote?.systems : null),
         useServerSetRates: serverSystems.length > 0,
         systemBreakdowns: freshSaveBreakdowns,
@@ -2817,38 +3031,47 @@ export function CalculatorPage({
       const primaryFO = effectiveSystems[0]?.formulaOverrides || formulaOverrides
 
       const hasManualBayZero = Boolean(
-        isAdminOrOwner &&
-        currentBay === 0 &&
-        project.summary?.manual_goods_mode &&
-        Array.isArray(project.summary?.manual_goods_rows) &&
-        project.summary.manual_goods_rows.length > 0,
+        effectiveSystems.length <= 1 &&
+        isSystemManualMode(effectiveSystems[0], serverCleanedOverrides, project.summary, 0, wb, activeSystemIdx === 0),
       )
       let manualSetsToSave: any[] | null = null
+      let singleManualRowsToSave: any[] | null = null
       if (hasManualBayZero) {
-        const manRows = project.summary!.manual_goods_rows
+        const manRows = getSystemManualGoodsRows(effectiveSystems[0], project.summary, 0)
+        singleManualRowsToSave = manRows
         const manBeforeDisc = manRows.reduce(
           (a: number, r: any) => a + Math.max(0, Number(r.quantity) || 0) * Math.max(0, Number(r.rate) || 0),
           0,
         )
         const manSub = manBeforeDisc * (1 - (Number(discountPct) || 0) / 100)
-        const manGst = specialDiscount ? 0 : manSub * 0.18
+        const effNoGstSave = isAdminOrOwner && specialDiscount
+        const manGst = effNoGstSave ? 0 : manSub * 0.18
         const manSales = Math.round(manSub + manGst)
         serverSummary = {
           ...serverSummary,
+          models: [],
+          bodies: 0,
           beforeGst: manSub,
           gst: manGst,
           sales: manSales,
         }
         serverTotal = manSales
+        const firstSysTitle = sanitizeSystemTitleForDisplay(
+          effectiveSystems[0]?.name || project.summary?.quotation_sets?.[0]?.system_title,
+          'SYSTEM A',
+        )
+        const firstSetUnit = manRows[0]?.unit || effectiveSystems[0]?.unit || 'NOS'
         manualSetsToSave = [
           {
-            id: '1',
-            system_title: 'MANUAL QUOTATION',
-            set_label: 'MANUAL',
+            id: effectiveSystems[0]?.id || '1',
+            system_title: firstSysTitle,
+            set_label: sanitizeSetLabelForDisplay(effectiveSystems[0]?.set_label, 1, firstSetUnit),
             quantity: 1,
-            unit: manRows[0]?.unit || 'NOS',
+            unit: firstSetUnit,
             bay: 0,
             bay_count: 0,
+            manual_goods_mode: true,
+            manual_goods_rows: manRows,
             rate: Math.round(manSub),
             amount: Number(manSub.toFixed(2)),
             pre_discount_rate: Math.round(manBeforeDisc),
@@ -2858,6 +3081,7 @@ export function CalculatorPage({
               sl_no: r.sl_no !== undefined ? r.sl_no : String(rIdx + 1),
               model_name: r.description || `Item ${rIdx + 1}`,
               model_code: r.unit || 'NOS',
+              unit: r.unit || 'NOS',
               dimensions: r.sub_description || '',
               unit_qty: Number(r.quantity) || 0,
               rate: Number(r.rate) || 0,
@@ -2922,7 +3146,9 @@ export function CalculatorPage({
 
         quotation_mode: quotationMode,
 
-        ...(currentBay > 0 ? { manual_goods_mode: false } : {}),
+        ...(hasManualBayZero && singleManualRowsToSave
+          ? { manual_goods_mode: true, manual_goods_rows: singleManualRowsToSave }
+          : { manual_goods_mode: false }),
 
         extra_amount: extraAmount,
 
@@ -3382,7 +3608,6 @@ export function CalculatorPage({
         ? mergeClientSharedWith(linkedClient.shared_with, savedBaseSummary.shared_with)
         : savedBaseSummary.shared_with
       const isManualAdminSave = Boolean(
-        isAdminOrOwner &&
         cleanExtraSettings.manual_goods_mode &&
         Array.isArray(cleanExtraSettings.manual_goods_rows),
       )
@@ -3417,7 +3642,18 @@ export function CalculatorPage({
         extra_amount: isAdminOrOwner && cleanExtraSettings.extra_amount !== undefined ? cleanExtraSettings.extra_amount : (savedBaseSummary.extra_amount ?? extraAmount),
         ...(!isStaffRateLocked && sets ? { quotation_sets: sets } : {}),
         ...(isManualAdminSave ? { beforeGst: manualBeforeGst, gst: manualGstVal, sales: manualSalesTotal } : {}),
-        ...(savedBaseSummary.systems ? { systems: savedBaseSummary.systems } : {}),
+        ...(savedBaseSummary.systems
+          ? {
+              systems: !isStaffRateLocked && Array.isArray(sets) && sets.length > 0 && savedBaseSummary.systems.length === sets.length
+                ? savedBaseSummary.systems.map((sys: any, sIdx: number) => {
+                    const matched = sets[sIdx] as any
+                    return matched?.manual_goods_mode
+                      ? { ...sys, manual_goods_mode: true, manual_goods_rows: matched.manual_goods_rows, bay: 0 }
+                      : sys
+                  })
+                : savedBaseSummary.systems,
+            }
+          : {}),
         ...(savedBaseSummary.profit_pct !== undefined ? { profit_pct: savedBaseSummary.profit_pct } : {}),
         ...(savedBaseSummary.discount_pct !== undefined ? { discount_pct: savedBaseSummary.discount_pct } : {}),
         ...(pdfAuditChanges.length > 0 ? { changes: pdfAuditChanges } : {}),
@@ -3485,7 +3721,9 @@ export function CalculatorPage({
             name: matchSet.system_title || sys?.name || `SYSTEM ${String.fromCharCode(65 + i)}`,
             quantity: matchSet.quantity || sys?.quantity || 1,
             unit: matchSet.unit || sys?.unit || 'SET',
-            bay: matchSet.bay || matchSet.bay_count || sys?.bay,
+            bay: matchSet.bay !== undefined ? matchSet.bay : (matchSet.bay_count !== undefined ? matchSet.bay_count : sys?.bay),
+            ...(matchSet.manual_goods_mode !== undefined ? { manual_goods_mode: Boolean(matchSet.manual_goods_mode) } : {}),
+            ...(Array.isArray(matchSet.manual_goods_rows) ? { manual_goods_rows: matchSet.manual_goods_rows } : {}),
             overrides: isCur ? finalCleanOverrides : (sys?.overrides || {}),
             ...(cleanExtraSettings?.include_installation !== undefined ? { includeInstallation: Boolean(cleanExtraSettings.include_installation) } : {}),
             ...(isAdminOrOwner && cleanExtraSettings?.__profit_pct !== undefined ? { profitPct: Number(cleanExtraSettings.__profit_pct) } : {}),
@@ -3517,7 +3755,6 @@ export function CalculatorPage({
     }
 
     const isManualNonDirtySave = Boolean(
-      isAdminOrOwner &&
       cleanExtraSettings?.manual_goods_mode &&
       Array.isArray(cleanExtraSettings?.manual_goods_rows),
     )
@@ -4792,6 +5029,15 @@ export function CalculatorPage({
     systems.forEach((sys, idx) => {
       const isCurrent = idx === activeSystemIdx
       const q = Math.max(1, Number(sys.quantity) || 1)
+      if (isSystemManualMode(sys, isCurrent ? overrides : sys.overrides, project.summary, idx, wb, isCurrent)) {
+        const manRows = getSystemManualGoodsRows(sys, project.summary, idx)
+        const { totalAfterDisc } = computeManualRowsTotals(manRows, discountPct, q)
+        const sysSales = Math.round(totalAfterDisc * (specialDiscount ? 1 : 1.18))
+        costBase += totalAfterDisc
+        beforeGst += totalAfterDisc
+        sales += sysSales
+        return
+      }
 
       const targetWb = c2cWb || wb
       const sysCustomC2C = isCurrent
@@ -4943,15 +5189,19 @@ export function CalculatorPage({
   const activeSysSales = Math.round((compiledSets[activeSystemIdx]?.amount || summary.beforeGst * activeSysQty) * (specialDiscount ? 1 : 1.18))
 
   const isManualBayZeroActive = Boolean(
-    isAdminOrOwner &&
-    currentBay === 0 &&
-    project.summary?.manual_goods_mode &&
-    Array.isArray(project.summary?.manual_goods_rows) &&
-    project.summary.manual_goods_rows.length > 0,
+    areAllSystemsManual ||
+    (systems.length <= 1 &&
+      currentBay === 0 &&
+      project.summary?.manual_goods_mode &&
+      Array.isArray(project.summary?.manual_goods_rows) &&
+      project.summary.manual_goods_rows.length > 0),
   )
 
   const effectiveProjectSales = useMemo(() => {
     if (isManualBayZeroActive) {
+      if (allSystemsTotals.sales > 0 || activeSysManualRows.some((r) => Number(r.rate) > 0)) {
+        return allSystemsTotals.sales
+      }
       return resolveQuotationAmounts({
         total: project.total,
         inputs: { ...(project.inputs || {}), 'Total cal!A3': 0 },
@@ -4963,7 +5213,7 @@ export function CalculatorPage({
       }).withGst
     }
     return allSystemsTotals.sales || Math.round((summary.sales || 0) * activeSysQty)
-  }, [isManualBayZeroActive, project.total, project.inputs, project.summary, discountPct, specialDiscount, allSystemsTotals.sales, summary.sales, activeSysQty])
+  }, [isManualBayZeroActive, activeSysManualRows, project.total, project.inputs, project.summary, discountPct, specialDiscount, allSystemsTotals.sales, summary.sales, activeSysQty])
 
   const calcIntegrity = useMemo(
     () =>
@@ -5748,23 +5998,31 @@ export function CalculatorPage({
               <input
                 ref={bayInputRef}
                 type="number"
-                min={isAdminOrOwner ? 0 : 1}
+                min={0}
                 step={1}
                 disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
                 value={bayInput}
-                title={isAdminOrOwner ? 'Bay count (Set 0 for manual quotation entry, or press / to jump here)' : 'Bay count (Press / to jump here)'}
+                title="Bay count (Set 0 for custom/manual items entry, or press / to jump here)"
                 onPaste={(e) => {
                   const pasted = e.clipboardData?.getData('text')
                   if (pasted) {
                     e.preventDefault()
-                    const minAllowed = isAdminOrOwner ? 0 : 1
+                    const minAllowed = 0
                     const num = Math.max(minAllowed, Math.round(cleanCopiedNumber(pasted)))
                     setBayInput(String(num))
                     setInput('Total cal!A3', num * 2)
                     setSystems((prev) =>
                       prev.map((s, i) =>
                         i === activeSystemIdx
-                          ? { ...s, bay: num, overrides: { ...(s.overrides || {}), 'Total cal!A3': num * 2 } }
+                          ? {
+                              ...s,
+                              bay: num,
+                              manual_goods_mode: num === 0,
+                              ...(num === 0 && (!Array.isArray(s.manual_goods_rows) || s.manual_goods_rows.length === 0)
+                                ? { manual_goods_rows: normalizeManualGoodsRows(i === 0 ? project.summary?.manual_goods_rows : null) }
+                                : {}),
+                              overrides: { ...(s.overrides || {}), 'Total cal!A3': num * 2 },
+                            }
                           : s
                       )
                     )
@@ -5778,7 +6036,7 @@ export function CalculatorPage({
                   setBayInput(raw)
 
                   const parsed = parseInt(raw, 10)
-                  const minAllowed = isAdminOrOwner ? 0 : 1
+                  const minAllowed = 0
 
                   if (!isNaN(parsed) && parsed >= minAllowed) {
 
@@ -5786,7 +6044,15 @@ export function CalculatorPage({
                     setSystems((prev) =>
                       prev.map((s, i) =>
                         i === activeSystemIdx
-                          ? { ...s, bay: parsed, overrides: { ...(s.overrides || {}), 'Total cal!A3': parsed * 2 } }
+                          ? {
+                              ...s,
+                              bay: parsed,
+                              manual_goods_mode: parsed === 0,
+                              ...(parsed === 0 && (!Array.isArray(s.manual_goods_rows) || s.manual_goods_rows.length === 0)
+                                ? { manual_goods_rows: normalizeManualGoodsRows(i === 0 ? project.summary?.manual_goods_rows : null) }
+                                : {}),
+                              overrides: { ...(s.overrides || {}), 'Total cal!A3': parsed * 2 },
+                            }
                           : s
                       )
                     )
@@ -5798,7 +6064,7 @@ export function CalculatorPage({
                 onBlur={() => {
 
                   const parsed = parseInt(bayInput, 10)
-                  const minAllowed = isAdminOrOwner ? 0 : 1
+                  const minAllowed = 0
 
                   if (isNaN(parsed) || parsed < minAllowed) {
 
@@ -5989,6 +6255,17 @@ export function CalculatorPage({
 
               </button>
 
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
+                onClick={handleAddManualSystemMatrix}
+                style={{ fontSize: 11, padding: '3px 8px', border: '1px dashed #2563eb', color: '#1d4ed8', background: '#eff6ff' }}
+                title="Add a custom line-item system (Bay = 0) with custom Description, Unit, Qty & Rate"
+              >
+                + Add Custom Items (SYSTEM {String.fromCharCode(65 + systems.length)})
+              </button>
+
             </div>
 
 
@@ -6088,6 +6365,197 @@ export function CalculatorPage({
 
 
 
+        {isActiveSysManual ? (
+          <div style={{ margin: '10px 0', padding: '14px', background: '#f8fafc', border: '1.5px solid #bfdbfe', borderRadius: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: '#1e3a8a' }}>
+                  ✏️ Custom Items Entry — {activeSysName} (Bay = 0)
+                </div>
+                <div style={{ fontSize: 11.5, color: '#475569' }}>
+                  Enter custom Description of Goods, Specifications, Unit, Quantity, and Rate. Works standalone or alongside calculated systems.
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
+                  onClick={() => {
+                    setBayInput('4')
+                    setInput('Total cal!A3', 8)
+                    setSystems((prev) =>
+                      prev.map((s, i) =>
+                        i === activeSystemIdx
+                          ? { ...s, bay: 4, manual_goods_mode: false, overrides: { ...(s.overrides || {}), 'Total cal!A3': 8 } }
+                          : s
+                      )
+                    )
+                  }}
+                  title="Switch this system back to Compactor Matrix (4 Bay)"
+                >
+                  Use Compactor Matrix (4 Bay)
+                </button>
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  disabled={isApprovedLocked || isStaffRateLocked || !isEditingMode}
+                  onClick={() =>
+                    updateActiveSystemManualRows((prev) => [
+                      ...prev,
+                      {
+                        id: String(Date.now() + prev.length),
+                        sl_no: String(prev.length + 1),
+                        description: '',
+                        sub_description: '',
+                        quantity: 1,
+                        unit: prev[prev.length - 1]?.unit || 'NOS',
+                        rate: 0,
+                      },
+                    ])
+                  }
+                >
+                  + Add Row
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {activeSysManualRows.map((row: any, rIdx: number) => {
+                const lineAmt = Math.max(0, Number(row.quantity) || 0) * Math.max(0, Number(row.rate) || 0)
+                const isReadOnlyManual = isApprovedLocked || isStaffRateLocked || !isEditingMode
+                return (
+                  <div
+                    key={row.id || rIdx}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '64px minmax(200px, 2fr) minmax(150px, 1.4fr) 82px 86px 115px 115px 38px',
+                      gap: 8,
+                      alignItems: 'end',
+                      background: '#ffffff',
+                      padding: 8,
+                      borderRadius: 8,
+                      border: '1px solid #cbd5e1',
+                    }}
+                  >
+                    <label className="field-stack" style={{ margin: 0 }}>
+                      <span className="field-stack-label">Sl.</span>
+                      <input
+                        type="text"
+                        disabled={isReadOnlyManual}
+                        value={row.sl_no !== undefined ? row.sl_no : String(rIdx + 1)}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          updateActiveSystemManualRows((prev) => prev.map((r, i) => (i === rIdx ? { ...r, sl_no: v } : r)))
+                        }}
+                        style={{ padding: '4px 6px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1', textAlign: 'center' }}
+                      />
+                    </label>
+                    <label className="field-stack" style={{ margin: 0 }}>
+                      <span className="field-stack-label">Description of Goods</span>
+                      <input
+                        type="text"
+                        disabled={isReadOnlyManual}
+                        placeholder="e.g. Heavy Duty Storage Rack / Partition"
+                        value={row.description || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          updateActiveSystemManualRows((prev) => prev.map((r, i) => (i === rIdx ? { ...r, description: v } : r)))
+                        }}
+                        style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1' }}
+                      />
+                    </label>
+                    <label className="field-stack" style={{ margin: 0 }}>
+                      <span className="field-stack-label">Size / Specs (Optional)</span>
+                      <input
+                        type="text"
+                        disabled={isReadOnlyManual}
+                        placeholder="e.g. 2200H x 1830W mm"
+                        value={row.sub_description || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          updateActiveSystemManualRows((prev) => prev.map((r, i) => (i === rIdx ? { ...r, sub_description: v } : r)))
+                        }}
+                        style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1' }}
+                      />
+                    </label>
+                    <label className="field-stack" style={{ margin: 0 }}>
+                      <span className="field-stack-label">Unit</span>
+                      <input
+                        type="text"
+                        disabled={isReadOnlyManual}
+                        value={row.unit || 'NOS'}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          updateActiveSystemManualRows((prev) => prev.map((r, i) => (i === rIdx ? { ...r, unit: v } : r)))
+                        }}
+                        style={{ padding: '4px 6px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1', textAlign: 'center' }}
+                      />
+                    </label>
+                    <label className="field-stack" style={{ margin: 0 }}>
+                      <span className="field-stack-label">Qty</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        disabled={isReadOnlyManual}
+                        value={row.quantity}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value)
+                          updateActiveSystemManualRows((prev) => prev.map((r, i) => (i === rIdx ? { ...r, quantity: isNaN(v) ? 0 : Math.max(0, v) } : r)))
+                        }}
+                        style={{ padding: '4px 6px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1', textAlign: 'center' }}
+                      />
+                    </label>
+                    <label className="field-stack" style={{ margin: 0 }}>
+                      <span className="field-stack-label">Rate (₹)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        disabled={isReadOnlyManual}
+                        value={row.rate}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value)
+                          updateActiveSystemManualRows((prev) => prev.map((r, i) => (i === rIdx ? { ...r, rate: isNaN(v) ? 0 : Math.max(0, v) } : r)))
+                        }}
+                        style={{ padding: '4px 6px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1', textAlign: 'right', fontFamily: 'monospace' }}
+                      />
+                    </label>
+                    <div style={{ textAlign: 'right', paddingBottom: 4 }}>
+                      <div style={{ fontSize: 10, color: '#64748b', fontWeight: 600 }}>Amount</div>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
+                        {inr2(lineAmt)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isReadOnlyManual || activeSysManualRows.length <= 1}
+                      onClick={() => updateActiveSystemManualRows((prev) => prev.filter((_, i) => i !== rIdx))}
+                      title={activeSysManualRows.length <= 1 ? 'At least 1 row is required' : 'Remove item row'}
+                      style={{
+                        border: '1px solid #fecaca',
+                        background: activeSysManualRows.length <= 1 ? '#f1f5f9' : '#fef2f2',
+                        color: activeSysManualRows.length <= 1 ? '#94a3b8' : '#dc2626',
+                        borderRadius: 6,
+                        padding: '5px 0',
+                        fontWeight: 700,
+                        cursor: activeSysManualRows.length <= 1 ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 16, marginTop: 10, fontSize: 12.5, fontWeight: 700, color: '#0f172a' }}>
+              <span>{activeSysName} Subtotal (Excl. GST{discountPct > 0 ? `, after ${discountPct}% disc` : ''}): {inr2(summary.beforeGst)}</span>
+              {!(isAdminOrOwner && specialDiscount) && <span>+ 18% GST: {inr2(summary.gst)}</span>}
+              <span style={{ color: '#047857' }}>System Total: {inr(Math.round(summary.sales * activeSysQty))}</span>
+            </div>
+          </div>
+        ) : (
         <div className="excel-table-container">
 
           <table className="excel-calc-table">
@@ -6620,6 +7088,7 @@ export function CalculatorPage({
           </table>
 
         </div>
+        )}
 
 
 
@@ -8931,7 +9400,7 @@ export function CalculatorPage({
         const savedSystemsArr: any[] = Array.isArray(savedSumObj.systems) ? savedSumObj.systems : []
         const canReconcileLiveSet = Boolean(
           !effectiveDirty &&
-          !(isAdminOrOwner && currentBay === 0 && savedSumObj.manual_goods_mode) &&
+          !(savedSystemsArr.length <= 1 && currentBay === 0 && savedSumObj.manual_goods_mode) &&
           (!isAdminOrOwner || wb.sheets.size > 1),
         )
         const savedSets = (Array.isArray(savedSumObj.quotation_sets) && savedSumObj.quotation_sets.length > 0)
@@ -8957,6 +9426,8 @@ export function CalculatorPage({
               )
               return {
                 ...s,
+                system_title: sanitizeSystemTitleForDisplay(s.system_title, `SYSTEM ${String.fromCharCode(65 + idx)}`),
+                set_label: sanitizeSetLabelForDisplay(s.set_label, s.quantity, s.unit),
                 ...(shouldUseLiveAmounts
                   ? {
                       rate: liveMatch.rate,
@@ -8966,6 +9437,7 @@ export function CalculatorPage({
                       items: liveMatch.items && liveMatch.items.length > 0 ? liveMatch.items : s.items,
                       summary: liveMatch.summary || s.summary,
                       breakdown: liveMatch.breakdown || s.breakdown,
+                      ...(liveMatch.manual_goods_mode !== undefined ? { manual_goods_mode: liveMatch.manual_goods_mode, manual_goods_rows: liveMatch.manual_goods_rows } : {}),
                     }
                   : {}),
                 track_count: resolvedTrack,
@@ -9012,7 +9484,7 @@ export function CalculatorPage({
             isUnsavedWarning={effectiveDirty}
             unsavedDiffs={liveUnsavedDiffs}
             onSaveFromParent={async () => save()}
-            isBayZeroOverride={isAdminOrOwner && currentBay === 0}
+            isBayZeroOverride={systems.length <= 1 && currentBay === 0}
             onClose={() => setShowOfficialQuotation(false)}
             onSaveClientInfo={handleSaveClientQuotationData}
           />

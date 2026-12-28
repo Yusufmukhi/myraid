@@ -36,9 +36,13 @@ import {
 import { Icon, useUI, Spinner } from '../ui'
 import {
   calculateSystemBodies,
+  computeManualRowsTotals,
   detectSystemBayCount,
   extractBodyModelCode,
+  getSystemManualGoodsRows,
   isSingleFaceModel,
+  sanitizeSetLabelForDisplay,
+  sanitizeSystemTitleForDisplay,
 } from '../../lib/calculatorCore'
 import { cleanCopiedText, fuzzyTextMatch } from '../../lib/cleanText'
 
@@ -552,6 +556,9 @@ export interface QuotationSet {
   pre_discount_amount?: number
   bay?: number
   bay_count?: number
+  track_count?: number
+  manual_goods_mode?: boolean
+  manual_goods_rows?: ManualGoodsRow[]
   items: SetUnitItem[]
   summary?: any
   breakdown?: any
@@ -1103,11 +1110,19 @@ export function getSetBayCount(
   fallbackSummary?: any,
 ): number {
   const sysOv = s?.overrides || (sIdx === 0 ? projectInputs : undefined) || {}
-  const a3 = Number(sysOv['Total cal!A3'] ?? (sIdx === 0 && wb ? wb.num('Total cal', 'A3') : undefined))
-  if (a3 > 0) return Math.max(1, Math.round(a3 / 2))
+  if (sysOv['Total cal!A3'] !== undefined && sysOv['Total cal!A3'] !== null && sysOv['Total cal!A3'] !== '') {
+    const rawA3 = Number(sysOv['Total cal!A3'])
+    if (rawA3 === 0) return 0
+    if (rawA3 > 0) return Math.max(1, Math.round(rawA3 / 2))
+  }
+  if (s?.manual_goods_mode === true || s?.bay === 0 || s?.bay_count === 0) return 0
 
   const explicitBay = Number(s?.bay ?? s?.bay_count)
   if (explicitBay > 0) return explicitBay
+
+  const a3 = Number(sIdx === 0 && wb ? wb.num('Total cal', 'A3') : undefined)
+  if (a3 === 0) return 0
+  if (a3 > 0) return Math.max(1, Math.round(a3 / 2))
 
   const d3Override = Number(sysOv['Total cal!D3'])
   if (d3Override > 0) return Math.max(1, Math.round(d3Override / 915))
@@ -2351,16 +2366,21 @@ export function OfficialQuotationDocument({
   // 2. Default Sets Builder (e.g. SYSTEM A, SYSTEM B, SYSTEM C)
   const defaultSets = useMemo<QuotationSet[]>(() => {
     if (initialSets && Array.isArray(initialSets) && initialSets.length > 0) {
-      return initialSets.map((s: any, idx: number) => ({
-        ...s,
-        system_title: (s.system_title !== undefined && s.system_title !== '') ? s.system_title : (s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${String.fromCharCode(65 + idx)}`),
-        set_label: s.set_label || (Number(s.quantity) > 1 ? `${s.quantity} ${s.unit || 'SET'}S` : `1 ${s.unit || 'SET'}`),
-        unit: s.unit || 'SET',
-        rate: Number(s.rate) || 0,
-        amount: s.amount !== undefined ? Number(s.amount) : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0)),
-        pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
-        pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0))),
-      }))
+      return initialSets.map((s: any, idx: number) => {
+        const cleanQty = Math.max(1, Number(s.quantity) || 1)
+        const cleanUnit = s.unit || 'SET'
+        const fallbackSysName = s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${String.fromCharCode(65 + idx)}`
+        return {
+          ...s,
+          system_title: sanitizeSystemTitleForDisplay(s.system_title, fallbackSysName),
+          set_label: sanitizeSetLabelForDisplay(s.set_label, cleanQty, cleanUnit),
+          unit: cleanUnit,
+          rate: Number(s.rate) || 0,
+          amount: s.amount !== undefined ? Number(s.amount) : Math.round(cleanQty * (Number(s.rate) || 0)),
+          pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
+          pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round(cleanQty * (Number(s.rate) || 0))),
+        }
+      })
     }
 
     if (!isMultiSystem) {
@@ -2417,16 +2437,21 @@ export function OfficialQuotationDocument({
     }
 
     if ((!isUnsavedWarning || justSaved) && project.summary?.quotation_sets && Array.isArray(project.summary.quotation_sets) && project.summary.quotation_sets.length > 0) {
-      return project.summary.quotation_sets.map((s: any, idx: number) => ({
-        ...s,
-        system_title: s.system_title !== undefined ? s.system_title : (s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${String.fromCharCode(65 + idx)}`),
-        set_label: s.set_label || `${s.quantity || 1} ${s.unit || 'SET'}`,
-        unit: s.unit || 'SET',
-        rate: Number(s.rate) || 0,
-        amount: s.amount !== undefined ? Number(s.amount) : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0)),
-        pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
-        pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0))),
-      }))
+      return project.summary.quotation_sets.map((s: any, idx: number) => {
+        const cleanQty = Math.max(1, Number(s.quantity) || 1)
+        const cleanUnit = s.unit || 'SET'
+        const fallbackSysName = s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${String.fromCharCode(65 + idx)}`
+        return {
+          ...s,
+          system_title: sanitizeSystemTitleForDisplay(s.system_title, fallbackSysName),
+          set_label: sanitizeSetLabelForDisplay(s.set_label, cleanQty, cleanUnit),
+          unit: cleanUnit,
+          rate: Number(s.rate) || 0,
+          amount: s.amount !== undefined ? Number(s.amount) : Math.round(cleanQty * (Number(s.rate) || 0)),
+          pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
+          pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round(cleanQty * (Number(s.rate) || 0))),
+        }
+      })
     }
 
     const items: SetUnitItem[] = breakdownResult.rows.map((r, idx) => ({
@@ -2459,43 +2484,92 @@ export function OfficialQuotationDocument({
 
   const [sets, setSets] = useState<QuotationSet[]>(defaultSets)
 
-  // Manual Goods Editor Mode: Active for Admin/Owner whenever Bay = 0 (allows fully custom description, unit, qty, rate)
+  // Manual Goods Editor Mode: Active for both Admin & Staff whenever single-system has Bay = 0 (or manual_goods_mode)
   const isManualGoodsMode = useMemo(() => {
-    if (!userIsAdmin) return false
+    const sysCount = Math.max(sets.length, Array.isArray(initialSets) ? initialSets.length : 0, Array.isArray(project.summary?.systems) ? project.summary.systems.length : 0)
+    if (sysCount > 1) return false
     if (isBayZeroOverride !== undefined) return Boolean(isBayZeroOverride)
     const rawA3 = project.inputs?.['Total cal!A3'] !== undefined
       ? Number(project.inputs['Total cal!A3'])
       : (wb ? wb.num('Total cal', 'A3') : undefined)
     if (rawA3 === 0) return true
+    if (rawA3 !== undefined && !isNaN(rawA3) && rawA3 > 0) return false
+    if (sets[0]?.manual_goods_mode || sets[0]?.bay === 0) return true
     if (project.summary?.manual_goods_mode) return true
     return false
-  }, [userIsAdmin, isBayZeroOverride, project.inputs, project.summary?.manual_goods_mode, wb])
+  }, [isBayZeroOverride, project.inputs, project.summary?.manual_goods_mode, project.summary?.systems, initialSets, sets, wb])
 
   const [manualGoodsRows, setManualGoodsRows] = useState<ManualGoodsRow[]>(() => {
-    const saved = project.summary?.manual_goods_rows
+    const saved = project.summary?.manual_goods_rows || project.summary?.systems?.[0]?.manual_goods_rows
     if (Array.isArray(saved) && saved.length > 0) {
-      return saved.map((r: any, idx: number) => ({
-        id: String(r.id || idx + 1),
-        sl_no: r.sl_no !== undefined ? String(r.sl_no) : String(idx + 1),
-        description: String(r.description || ''),
-        sub_description: r.sub_description ? String(r.sub_description) : '',
-        quantity: Number(r.quantity) >= 0 ? Number(r.quantity) : 1,
-        unit: String(r.unit || 'NOS'),
-        rate: Number(r.rate) >= 0 ? Number(r.rate) : 0,
-      }))
+      return getSystemManualGoodsRows({ manual_goods_rows: saved }) as ManualGoodsRow[]
     }
-    return [
-      {
-        id: '1',
-        sl_no: '1',
-        description: '',
-        sub_description: '',
-        quantity: 1,
-        unit: 'NOS',
-        rate: 0,
-      },
-    ]
+    return getSystemManualGoodsRows(null) as ManualGoodsRow[]
   })
+
+  useEffect(() => {
+    const extRows = initialSets?.[0]?.manual_goods_mode ? initialSets[0].manual_goods_rows : null
+    if (Array.isArray(extRows) && extRows.length > 0) {
+      setManualGoodsRows(getSystemManualGoodsRows({ manual_goods_rows: extRows }) as ManualGoodsRow[])
+    }
+  }, [initialSets])
+
+  // Multi-system manual sets present in current quotation (e.g. SYSTEM A calculated + SYSTEM B manual)
+  const manualSetIndices = useMemo(() => {
+    if (isManualGoodsMode) return [] as number[]
+    return sets
+      .map((s: any, i: number) => ((s?.manual_goods_mode || s?.bay === 0 || s?.bay_count === 0) ? i : -1))
+      .filter((i: number) => i >= 0)
+  }, [sets, isManualGoodsMode])
+
+  const [selectedManualSetIdx, setSelectedManualSetIdx] = useState<number>(0)
+  useEffect(() => {
+    if (manualSetIndices.length > 0 && !manualSetIndices.includes(selectedManualSetIdx)) {
+      setSelectedManualSetIdx(manualSetIndices[0])
+    }
+  }, [manualSetIndices, selectedManualSetIdx])
+
+  const updateSetManualGoodsRows = useCallback(
+    (targetSetIdx: number, updater: (rows: ManualGoodsRow[]) => ManualGoodsRow[]) => {
+      const activeDisc = sets[targetSetIdx]?.summary?.discountPct ?? project.summary?.discount_pct ?? project.inputs?.['__discount_pct'] ?? 0
+      setSets((prev) =>
+        prev.map((s: any, i: number) => {
+          if (i !== targetSetIdx) return s
+          const curRows = getSystemManualGoodsRows(s, project.summary, i) as ManualGoodsRow[]
+          const nextRows = updater(curRows)
+          const q = Math.max(1, Number(s.quantity) || 1)
+          const { rawPerSet, perSetAfterDisc } = computeManualRowsTotals(nextRows, Number(activeDisc) || 0, q)
+          const rate = Number(perSetAfterDisc.toFixed(2))
+          const amount = Number((rate * q).toFixed(2))
+          const preRate = Number(rawPerSet.toFixed(2))
+          const preAmt = Number((preRate * q).toFixed(2))
+          return {
+            ...s,
+            bay: 0,
+            bay_count: 0,
+            manual_goods_mode: true,
+            manual_goods_rows: nextRows,
+            rate,
+            amount,
+            pre_discount_rate: preRate,
+            pre_discount_amount: preAmt,
+            items: nextRows.map((r, rIdx) => ({
+              id: String(r.id || rIdx + 1),
+              sl_no: r.sl_no !== undefined ? r.sl_no : String(rIdx + 1),
+              model_code: r.unit || 'NOS',
+              unit: r.unit || 'NOS',
+              model_name: r.description || `Item ${rIdx + 1}`,
+              dimensions: r.sub_description || '',
+              unit_qty: Number(r.quantity) || 0,
+              rate: Number(r.rate) || 0,
+              amount: Number(((Number(r.quantity) || 0) * (Number(r.rate) || 0)).toFixed(2)),
+            })),
+          }
+        }),
+      )
+    },
+    [project.inputs, project.summary, sets],
+  )
 
   // 3. Dynamic Unit-Wise Line Items (Directly derived from live breakdownResult — reflects all calculator changes & single-system set qty)
   const lineItems = useMemo<QuotationLineItem[]>(() => {
@@ -2527,43 +2601,45 @@ export function OfficialQuotationDocument({
 
   const normalizedInitialSets = useMemo(() => {
     if (!initialSets || initialSets.length === 0) return null
-    return initialSets.map((s: any, idx: number) => ({
-      ...s,
-      system_title:
-        (s.system_title !== undefined && s.system_title !== '')
-          ? s.system_title
-          : (s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${String.fromCharCode(65 + idx)}`),
-      set_label: s.set_label || (Number(s.quantity) > 1 ? `${s.quantity} ${s.unit || 'SET'}S` : `1 ${s.unit || 'SET'}`),
-      unit: s.unit || 'SET',
-      rate: Number(s.rate) || 0,
-      amount:
-        s.amount !== undefined
-          ? Number(s.amount)
-          : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0)),
-      pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
-      pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round((Number(s.quantity) || 1) * (Number(s.rate) || 0))),
-      items: s.items && s.items.length > 0 ? s.items : breakdownResult.rows.map((r, rIdx) => {
-        const sysOv = s.overrides || {}
-        const ovW = Number(sysOv['Total cal!D3'])
-        const ovHt = Number(sysOv['Total cal!C3'])
-        const ovCols = Number(sysOv['Total cal!B3'])
-        const dKey = r.model_code === 'SFMU' ? 'Total cal!E7' : r.model_code === 'SFFU' ? 'Total cal!E11' : (r.model_code === 'DFMU-D' || r.model_code === 'DFFU-D') ? 'Total cal!E19' : r.model_code === 'DFFU' ? 'Total cal!E15' : 'Total cal!E3'
-        const defaultD = (r.model_code === 'SFMU' || r.model_code === 'SFFU') ? 475 : 900
-        const ovD = Number(sysOv[dKey] ?? sysOv['Total cal!E3'] ?? defaultD)
-        const itemDims = (ovW >= 500 || ovHt >= 500 || ovCols > 0)
-          ? `${ovHt >= 500 ? ovHt : 2200} (HT) X ${ovW >= 500 ? ovW : 1830} (W)X ${ovD >= 200 ? ovD : defaultD} (D) MM ${ovCols > 0 ? ovCols : 5} Compartments`
-          : r.dimensions
-        return {
-          id: String(rIdx + 1),
-          model_name: r.model_name,
-          model_code: r.model_code,
-          dimensions: itemDims,
-          unit_qty: r.qty,
-          rate: r.unit_rate_with_profit,
-          amount: r.total_price_with_profit,
-        }
-      }),
-    }))
+    return initialSets.map((s: any, idx: number) => {
+      const cleanQty = Math.max(1, Number(s.quantity) || 1)
+      const cleanUnit = s.unit || 'SET'
+      const fallbackSysName = s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${String.fromCharCode(65 + idx)}`
+      return {
+        ...s,
+        system_title: sanitizeSystemTitleForDisplay(s.system_title, fallbackSysName),
+        set_label: sanitizeSetLabelForDisplay(s.set_label, cleanQty, cleanUnit),
+        unit: cleanUnit,
+        rate: Number(s.rate) || 0,
+        amount:
+          s.amount !== undefined
+            ? Number(s.amount)
+            : Math.round(cleanQty * (Number(s.rate) || 0)),
+        pre_discount_rate: s.pre_discount_rate !== undefined ? Number(s.pre_discount_rate) : Number(s.rate) || 0,
+        pre_discount_amount: s.pre_discount_amount !== undefined ? Number(s.pre_discount_amount) : (s.amount !== undefined ? Number(s.amount) : Math.round(cleanQty * (Number(s.rate) || 0))),
+        items: s.items && s.items.length > 0 ? s.items : breakdownResult.rows.map((r, rIdx) => {
+          const sysOv = s.overrides || {}
+          const ovW = Number(sysOv['Total cal!D3'])
+          const ovHt = Number(sysOv['Total cal!C3'])
+          const ovCols = Number(sysOv['Total cal!B3'])
+          const dKey = r.model_code === 'SFMU' ? 'Total cal!E7' : r.model_code === 'SFFU' ? 'Total cal!E11' : (r.model_code === 'DFMU-D' || r.model_code === 'DFFU-D') ? 'Total cal!E19' : r.model_code === 'DFFU' ? 'Total cal!E15' : 'Total cal!E3'
+          const defaultD = (r.model_code === 'SFMU' || r.model_code === 'SFFU') ? 475 : 900
+          const ovD = Number(sysOv[dKey] ?? sysOv['Total cal!E3'] ?? defaultD)
+          const itemDims = (ovW >= 500 || ovHt >= 500 || ovCols > 0)
+            ? `${ovHt >= 500 ? ovHt : 2200} (HT) X ${ovW >= 500 ? ovW : 1830} (W)X ${ovD >= 200 ? ovD : defaultD} (D) MM ${ovCols > 0 ? ovCols : 5} Compartments`
+            : r.dimensions
+          return {
+            id: String(rIdx + 1),
+            model_name: r.model_name,
+            model_code: r.model_code,
+            dimensions: itemDims,
+            unit_qty: r.qty,
+            rate: r.unit_rate_with_profit,
+            amount: r.total_price_with_profit,
+          }
+        }),
+      }
+    })
   }, [initialSets])
 
   // Live update sets from initialSets (multi-system calculator sync), preserving manual reorder in Edit Pad
@@ -3834,13 +3910,15 @@ export function OfficialQuotationDocument({
         const setsToSave = isManualGoodsMode
           ? [
               {
-                id: '1',
-                system_title: 'MANUAL QUOTATION',
-                set_label: 'MANUAL',
+                id: sets[0]?.id || '1',
+                system_title: sanitizeSystemTitleForDisplay(sets[0]?.system_title || project.summary?.systems?.[0]?.name, 'SYSTEM A'),
+                set_label: sanitizeSetLabelForDisplay(sets[0]?.set_label, 1, manualGoodsRows[0]?.unit || sets[0]?.unit || 'NOS'),
                 quantity: 1,
                 unit: manualGoodsRows[0]?.unit || 'NOS',
                 bay: 0,
                 bay_count: 0,
+                manual_goods_mode: true,
+                manual_goods_rows: manualGoodsRows,
                 rate: Math.round(subtotal),
                 amount: Number(subtotal.toFixed(2)),
                 pre_discount_rate: Math.round(hasDiscount ? totalBeforeDiscount : subtotal),
@@ -3850,6 +3928,7 @@ export function OfficialQuotationDocument({
                   sl_no: r.sl_no !== undefined ? r.sl_no : String(idx + 1),
                   model_name: r.description || `Item ${idx + 1}`,
                   model_code: r.unit || 'NOS',
+                  unit: r.unit || 'NOS',
                   dimensions: r.sub_description || '',
                   unit_qty: Number(r.quantity) || 0,
                   rate: Number(r.rate) || 0,
@@ -3857,7 +3936,11 @@ export function OfficialQuotationDocument({
                 })),
               },
             ]
-          : sets
+          : sets.map((s: any, idx: number) => ({
+              ...s,
+              system_title: sanitizeSystemTitleForDisplay(s.system_title, `SYSTEM ${String.fromCharCode(65 + idx)}`),
+              set_label: sanitizeSetLabelForDisplay(s.set_label, s.quantity, s.unit),
+            }))
         await onSaveClientInfo(cleanClientInfo, lineItems, bodyItems, setsToSave, {
           quotation_mode: effectiveQuotationMode,
           body_table_on_page_1: placeBodyOnPage1,
@@ -4610,16 +4693,18 @@ export function OfficialQuotationDocument({
                           return chunkSets.map((s, relIdx) => {
                             const sIdx = chunk.startSetIndex + relIdx
                             const nextChar = String.fromCharCode(65 + sIdx)
-                            const baseSysTitle = (s.system_title || `SYSTEM ${nextChar}`).trim()
+                            const baseSysTitle = sanitizeSystemTitleForDisplay(s.system_title, `SYSTEM ${nextChar}`)
                             const sysBay = getSetBayCount(s, sIdx, project.inputs, wb, summary)
+                            const isSetManual = Boolean((s as any).manual_goods_mode || sysBay === 0)
                             const sysTitle = formatSystemTitleWithBay(baseSysTitle, sysBay)
                             const sysItems = s.items && s.items.length > 0 ? s.items : []
                             const sysQty = Number(s.quantity) || 1
+                            const cleanSetLabel = sanitizeSetLabelForDisplay(s.set_label, sysQty, s.unit)
 
-                            const sysDoubleDrive = systemHasDoubleDrive(s)
-                            const showSysDoubleDrive = sets.length > 1 && sysDoubleDrive && !allSystemsHaveDoubleDrive
+                            const sysDoubleDrive = !isSetManual && systemHasDoubleDrive(s)
+                            const showSysDoubleDrive = !isSetManual && sets.length > 1 && sysDoubleDrive && !allSystemsHaveDoubleDrive
                             const sysTrack = allSystemsTrackCounts[sIdx] || projectTrackCount || 2
-                            const showSysTrack = sets.length > 1
+                            const showSysTrack = sets.length > 1 && !isSetManual
 
                             const sysNotes: string[] = []
                             if (showSysDoubleDrive) {
@@ -4647,7 +4732,7 @@ export function OfficialQuotationDocument({
                                       background: '#f8fafc',
                                     }}
                                   >
-                                    <span>{sysTitle} {s.set_label ? `(${s.set_label})` : `(${sysQty} ${s.unit || 'SET'})`}</span>
+                                    <span>{sysTitle} ({cleanSetLabel})</span>
                                   </td>
                                 </tr>
                                 {sysItems.map((it, itIdx) => {
@@ -4670,9 +4755,9 @@ export function OfficialQuotationDocument({
                                     <tr key={`${s.id || sIdx}-${it.id || itIdx}`} className="item-row">
                                       <td className="td-sl text-center font-bold">{slNo}</td>
                                       <td className="td-desc text-center">
-                                        <strong className="model-title">{it.model_name || it.model_code}</strong>
-                                        {cleanDimensions(it.dimensions) ? (
-                                          <div className="model-dims">{cleanDimensions(it.dimensions)}</div>
+                                        <strong className="model-title" style={isSetManual ? { whiteSpace: 'pre-wrap' } : undefined}>{it.model_name || it.model_code}</strong>
+                                        {(isSetManual ? it.dimensions : cleanDimensions(it.dimensions)) ? (
+                                          <div className="model-dims" style={isSetManual ? { whiteSpace: 'pre-wrap' } : undefined}>{isSetManual ? it.dimensions : cleanDimensions(it.dimensions)}</div>
                                         ) : null}
                                       </td>
                                       <td className="td-qty text-center font-bold" style={{ verticalAlign: 'middle', fontSize: '10.5px' }}>
@@ -4767,15 +4852,16 @@ export function OfficialQuotationDocument({
                       {chunkSets.map((s, relIdx) => {
                         const sIdx = chunk.startSetIndex + relIdx
                         const nextChar = String.fromCharCode(65 + sIdx)
-                        const baseSystemTitle = ((s.system_title !== undefined && s.system_title !== '') ? s.system_title : (s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${nextChar}`)).trim()
+                        const baseSystemTitle = sanitizeSystemTitleForDisplay(s.system_title, s.set_label?.startsWith('SYSTEM') ? s.set_label : `SYSTEM ${nextChar}`)
                         const sysBay = getSetBayCount(s, sIdx, project.inputs, wb, summary)
+                        const isSetManual = Boolean((s as any).manual_goods_mode || sysBay === 0)
                         const systemTitle = baseSystemTitle ? formatSystemTitleWithBay(baseSystemTitle, sysBay) : ''
                         const hasItems = s.items && s.items.length > 0
 
-                        const sysDoubleDrive = systemHasDoubleDrive(s)
-                        const showSysDoubleDrive = sets.length > 1 && sysDoubleDrive && !allSystemsHaveDoubleDrive
+                        const sysDoubleDrive = !isSetManual && systemHasDoubleDrive(s)
+                        const showSysDoubleDrive = !isSetManual && sets.length > 1 && sysDoubleDrive && !allSystemsHaveDoubleDrive
                         const sysTrack = allSystemsTrackCounts[sIdx] || projectTrackCount || 2
-                        const showSysTrack = sets.length > 1
+                        const showSysTrack = sets.length > 1 && !isSetManual
 
                         const sysNotes: string[] = []
                         if (showSysDoubleDrive) {
@@ -4839,9 +4925,9 @@ export function OfficialQuotationDocument({
                             ) : null}
 
                             {(s.items || []).map((it, itIdx) => {
-                              const currentSl = itIdx + 1
-                              const systemBreakdownRows = sets.length > 1 ? (s.breakdown?.rows || []) : (s.breakdown?.rows || breakdownResult.rows)
-                              const matchRow = systemBreakdownRows.find((r: any) =>
+                              const currentSl = (isSetManual && (it as any).sl_no !== undefined) ? (it as any).sl_no : (itIdx + 1)
+                              const systemBreakdownRows = isSetManual ? [] : (sets.length > 1 ? (s.breakdown?.rows || []) : (s.breakdown?.rows || breakdownResult.rows))
+                              const matchRow = isSetManual ? null : systemBreakdownRows.find((r: any) =>
                                 (it.model_code && r.model_code === it.model_code) ||
                                 (it.model_name && r.model_name && it.model_name.trim().toLowerCase() === r.model_name.trim().toLowerCase()) ||
                                 (it.model_name && r.model_code && it.model_name.includes(r.model_code))
@@ -4857,9 +4943,14 @@ export function OfficialQuotationDocument({
                                 <tr key={it.id} className="item-row">
                                   <td className="td-sl text-center font-bold">{currentSl}</td>
                                   <td className="td-desc text-center">
-                                    <strong className="model-title">{it.model_name}</strong>
-                                    {cleanDimensions(it.dimensions) ? (
-                                      <div className="model-dims">{cleanDimensions(it.dimensions)}</div>
+                                    <strong className="model-title" style={isSetManual ? { whiteSpace: 'pre-wrap' } : undefined}>{it.model_name}</strong>
+                                    {(isSetManual ? it.dimensions : cleanDimensions(it.dimensions)) ? (
+                                      <div className="model-dims" style={isSetManual ? { whiteSpace: 'pre-wrap' } : undefined}>{isSetManual ? it.dimensions : cleanDimensions(it.dimensions)}</div>
+                                    ) : null}
+                                    {isSetManual && (s.items || []).length > 1 && itemRate > 0 ? (
+                                      <div style={{ fontSize: '8.5px', color: '#475569', marginTop: '1px' }}>
+                                        {it.unit_qty} {(it as any).unit || it.model_code || 'NOS'} @ ₹{itemRate.toLocaleString('en-IN', { maximumFractionDigits: 2 })} = ₹{itemAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                                      </div>
                                     ) : null}
                                   </td>
                                   <td className="td-qty text-center font-bold" style={{ verticalAlign: 'middle', fontSize: '10.5px' }}>
@@ -6289,19 +6380,36 @@ export function OfficialQuotationDocument({
             <div className="sidebar-body">
               {activeSidebarTab === 'options' && (
                 <>
-                  {/* MANUAL GOODS EDITOR (Admin when Bay = 0) */}
-                  {isManualGoodsMode && (
+                  {/* MANUAL / CUSTOM GOODS EDITOR (Single or Multi-system Bay = 0) */}
+                  {(isManualGoodsMode || manualSetIndices.length > 0) && (() => {
+                    const editingMultiSys = !isManualGoodsMode && manualSetIndices.length > 0
+                    const targetIdx = editingMultiSys ? (manualSetIndices.includes(selectedManualSetIdx) ? selectedManualSetIdx : manualSetIndices[0]) : 0
+                    const targetSet = editingMultiSys ? (sets[targetIdx] as any) : null
+                    const activeManualRows: ManualGoodsRow[] = editingMultiSys
+                      ? (getSystemManualGoodsRows(targetSet, project.summary, targetIdx) as ManualGoodsRow[])
+                      : manualGoodsRows
+                    const applyManualRowsUpdate = (updater: (prev: ManualGoodsRow[]) => ManualGoodsRow[]) => {
+                      if (editingMultiSys) {
+                        updateSetManualGoodsRows(targetIdx, updater)
+                      } else {
+                        setManualGoodsRows(updater)
+                      }
+                    }
+                    const headingText = editingMultiSys
+                      ? `✏️ CUSTOM ITEMS — ${sanitizeSystemTitleForDisplay(targetSet?.system_title, `SYSTEM ${String.fromCharCode(65 + targetIdx)}`)}`
+                      : (userIsAdmin ? '✏️ MANUAL GOODS (BAY = 0)' : '✏️ CUSTOM ITEMS (BAY = 0)')
+                    return (
                     <div className="option-group-card" style={{ borderLeft: '3px solid #2563eb', background: '#f8fafc' }}>
-                      <div className="option-group-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div className="option-group-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                         <span style={{ color: '#1e40af', fontWeight: 700 }}>
-                          ✏️ MANUAL GOODS (BAY = 0)
+                          {headingText}
                         </span>
                         <button
                           type="button"
                           className="btn primary sm"
                           style={{ fontSize: '11px', padding: '3px 8px' }}
                           onClick={() =>
-                            setManualGoodsRows((prev) => [
+                            applyManualRowsUpdate((prev) => [
                               ...prev,
                               {
                                 id: String(Date.now() + prev.length),
@@ -6318,12 +6426,30 @@ export function OfficialQuotationDocument({
                           + Add Row
                         </button>
                       </div>
+                      {editingMultiSys && manualSetIndices.length > 1 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '8px' }}>
+                          {manualSetIndices.map((mIdx) => {
+                            const mSet: any = sets[mIdx]
+                            const mLabel = sanitizeSystemTitleForDisplay(mSet?.system_title, `SYSTEM ${String.fromCharCode(65 + mIdx)}`)
+                            return (
+                              <button
+                                key={mSet?.id || mIdx}
+                                type="button"
+                                className={`option-pill ${targetIdx === mIdx ? 'active' : ''}`}
+                                onClick={() => setSelectedManualSetIdx(mIdx)}
+                              >
+                                {mLabel}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
                       <p className="tiny muted" style={{ margin: '0 0 8px 0', fontSize: '11px', lineHeight: 1.4 }}>
                         Bay is 0 — enter custom Description of Goods, Quantity, Unit, and Rate manually. Totals &amp; 18% GST update live.
                       </p>
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                        {manualGoodsRows.map((row, idx) => {
+                        {activeManualRows.map((row, idx) => {
                           const rowAmt = Math.max(0, Number(row.quantity) || 0) * Math.max(0, Number(row.rate) || 0)
                           return (
                             <div
@@ -6342,12 +6468,12 @@ export function OfficialQuotationDocument({
                                 <span style={{ fontSize: '11px', fontWeight: 700, color: '#334155' }}>
                                   Item #{idx + 1}
                                 </span>
-                                {manualGoodsRows.length > 1 && (
+                                {activeManualRows.length > 1 && (
                                   <button
                                     type="button"
                                     style={{ background: 'none', border: 'none', color: '#dc2626', cursor: 'pointer', fontSize: '11px', fontWeight: 700 }}
                                     onClick={() =>
-                                      setManualGoodsRows((prev) => prev.filter((_, i) => i !== idx))
+                                      applyManualRowsUpdate((prev) => prev.filter((_, i) => i !== idx))
                                     }
                                     title="Remove item row"
                                   >
@@ -6365,7 +6491,7 @@ export function OfficialQuotationDocument({
                                   value={row.description}
                                   onChange={(e) => {
                                     const val = e.target.value
-                                    setManualGoodsRows((prev) => prev.map((r, i) => (i === idx ? { ...r, description: val } : r)))
+                                    applyManualRowsUpdate((prev) => prev.map((r, i) => (i === idx ? { ...r, description: val } : r)))
                                   }}
                                 />
                               </div>
@@ -6379,7 +6505,7 @@ export function OfficialQuotationDocument({
                                   value={row.sub_description || ''}
                                   onChange={(e) => {
                                     const val = e.target.value
-                                    setManualGoodsRows((prev) => prev.map((r, i) => (i === idx ? { ...r, sub_description: val } : r)))
+                                    applyManualRowsUpdate((prev) => prev.map((r, i) => (i === idx ? { ...r, sub_description: val } : r)))
                                   }}
                                 />
                               </div>
@@ -6394,7 +6520,7 @@ export function OfficialQuotationDocument({
                                     value={row.sl_no !== undefined ? row.sl_no : String(idx + 1)}
                                     onChange={(e) => {
                                       const val = e.target.value
-                                      setManualGoodsRows((prev) =>
+                                      applyManualRowsUpdate((prev) =>
                                         prev.map((r, i) => (i === idx ? { ...r, sl_no: val } : r)),
                                       )
                                     }}
@@ -6410,7 +6536,7 @@ export function OfficialQuotationDocument({
                                     value={row.quantity}
                                     onChange={(e) => {
                                       const val = parseFloat(e.target.value)
-                                      setManualGoodsRows((prev) =>
+                                      applyManualRowsUpdate((prev) =>
                                         prev.map((r, i) => (i === idx ? { ...r, quantity: isNaN(val) ? 0 : Math.max(0, val) } : r)),
                                       )
                                     }}
@@ -6426,7 +6552,7 @@ export function OfficialQuotationDocument({
                                     value={row.rate}
                                     onChange={(e) => {
                                       const val = parseFloat(e.target.value)
-                                      setManualGoodsRows((prev) =>
+                                      applyManualRowsUpdate((prev) =>
                                         prev.map((r, i) => (i === idx ? { ...r, rate: isNaN(val) ? 0 : Math.max(0, val) } : r)),
                                       )
                                     }}
@@ -6445,7 +6571,8 @@ export function OfficialQuotationDocument({
                         })}
                       </div>
                     </div>
-                  )}
+                    )
+                  })()}
 
                   {/* TABLE SIZE, SCALE & DENSITY CONTROLS */}
                   <div className="option-group-card">

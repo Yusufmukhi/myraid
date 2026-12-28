@@ -186,6 +186,160 @@ export function detectSystemBayCount(sys: any, overrides: Overrides = {}): numbe
  * Calculates the exact per-model body rows, quantities, bodies count, and breakdown for any system.
  * Authoritative single formula for Total Bodies.
  */
+export interface ManualGoodsRowItem {
+  id: string
+  sl_no?: string
+  description: string
+  sub_description?: string
+  quantity: number
+  unit: string
+  rate: number
+}
+
+const LEGACY_MANUAL_LABEL_RE = /^manual(\s+quotation)?$/i
+
+/**
+ * Strips legacy `'MANUAL QUOTATION'` or `'MANUAL'` display labels so Staff & lists never render them.
+ */
+export function sanitizeSystemTitleForDisplay(title: string | undefined | null, fallback = ''): string {
+  const clean = String(title ?? '').trim()
+  if (!clean || LEGACY_MANUAL_LABEL_RE.test(clean)) return fallback
+  return clean
+}
+
+/**
+ * Normalizes a system's Set/Qty label, removing legacy `'MANUAL'` strings.
+ */
+export function sanitizeSetLabelForDisplay(
+  label: string | undefined | null,
+  quantity: number = 1,
+  unit: string = 'SET',
+): string {
+  const clean = String(label ?? '').trim()
+  const qty = Math.max(1, Number(quantity) || 1)
+  const cleanUnit = String(unit || 'SET').trim() || 'SET'
+  if (!clean || LEGACY_MANUAL_LABEL_RE.test(clean)) {
+    return qty > 1 ? `${qty} ${cleanUnit}S` : `1 ${cleanUnit}`
+  }
+  return clean
+}
+
+/**
+ * Normalizes manual goods rows into a clean typed list.
+ */
+export function normalizeManualGoodsRows(rows: any): ManualGoodsRowItem[] {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return [
+      {
+        id: '1',
+        sl_no: '1',
+        description: '',
+        sub_description: '',
+        quantity: 1,
+        unit: 'NOS',
+        rate: 0,
+      },
+    ]
+  }
+  return rows.map((r: any, idx: number) => ({
+    id: String(r?.id ?? idx + 1),
+    sl_no: r?.sl_no !== undefined ? String(r.sl_no) : String(idx + 1),
+    description: String(r?.description ?? r?.model_name ?? ''),
+    sub_description: r?.sub_description ? String(r.sub_description) : (r?.dimensions ? String(r.dimensions) : ''),
+    quantity: Number(r?.quantity ?? r?.unit_qty) >= 0 ? Number(r?.quantity ?? r?.unit_qty) : 1,
+    unit: String(r?.unit ?? (r?.model_code && !['DFMU', 'SFMU', 'SFFU', 'DFFU', 'DFMU-D', 'DFFU-D'].includes(String(r.model_code)) ? r.model_code : 'NOS')),
+    rate: Number(r?.rate) >= 0 ? Number(r.rate) : 0,
+  }))
+}
+
+/**
+ * Determines whether a specific quotation system is in manual item mode (Bay = 0 or manual_goods_mode).
+ * A positive Total cal!A3 (> 0) or positive bay count always takes precedence and returns false.
+ */
+export function isSystemManualMode(
+  sys: any,
+  sysOverrides?: Overrides,
+  rootSummary?: any,
+  idx: number = 0,
+  wbInstance?: Workbook | null,
+  isCurrent: boolean = false,
+): boolean {
+  const ov = sysOverrides || sys?.overrides || {}
+  if (ov['Total cal!A3'] !== undefined && ov['Total cal!A3'] !== null && ov['Total cal!A3'] !== '') {
+    const a3 = Number(ov['Total cal!A3'])
+    if (Number.isFinite(a3)) {
+      if (a3 > 0) return false
+      if (a3 === 0) return true
+    }
+  }
+  if (sys?.bay !== undefined && sys?.bay !== null) {
+    const b = Number(sys.bay)
+    if (Number.isFinite(b) && b > 0) return false
+    if (b === 0) return true
+  }
+  if (sys?.bay_count !== undefined && sys?.bay_count !== null) {
+    const bc = Number(sys.bay_count)
+    if (Number.isFinite(bc) && bc > 0) return false
+    if (bc === 0) return true
+  }
+  if (sys?.manual_goods_mode === true) return true
+  if (sys?.manual_goods_mode === false) return false
+  if (isCurrent && wbInstance) {
+    const wbA3 = wbInstance.num('Total cal', 'A3')
+    if (wbA3 === 0) return true
+    if (wbA3 > 0) return false
+  }
+  if (idx === 0 && rootSummary?.manual_goods_mode) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Resolves the manual goods rows belonging to a specific system (with legacy root fallback for system 0).
+ */
+export function getSystemManualGoodsRows(sys: any, rootSummary?: any, idx: number = 0): ManualGoodsRowItem[] {
+  if (Array.isArray(sys?.manual_goods_rows) && sys.manual_goods_rows.length > 0) {
+    return normalizeManualGoodsRows(sys.manual_goods_rows)
+  }
+  if (Array.isArray(sys?.items) && sys.items.length > 0 && sys?.manual_goods_mode) {
+    return normalizeManualGoodsRows(sys.items)
+  }
+  if (idx === 0 && Array.isArray(rootSummary?.manual_goods_rows) && rootSummary.manual_goods_rows.length > 0) {
+    return normalizeManualGoodsRows(rootSummary.manual_goods_rows)
+  }
+  return normalizeManualGoodsRows(null)
+}
+
+/**
+ * Computes raw & discounted totals for a list of manual goods rows.
+ */
+export function computeManualRowsTotals(
+  rows: any[],
+  discountPct: number = 0,
+  sysQty: number = 1,
+): {
+  rawPerSet: number
+  perSetAfterDisc: number
+  totalRawBeforeDisc: number
+  totalAfterDisc: number
+} {
+  const safeRows = Array.isArray(rows) ? rows : []
+  const rawPerSet = safeRows.reduce(
+    (acc, r) => acc + Math.max(0, Number(r?.quantity ?? r?.unit_qty) || 0) * Math.max(0, Number(r?.rate) || 0),
+    0,
+  )
+  const clampedDisc = Math.min(Math.max(Number(discountPct) || 0, 0), 99.99)
+  const perSetAfterDisc = rawPerSet * (1 - clampedDisc / 100)
+  const qty = Math.max(1, Number(sysQty) || 1)
+  return {
+    rawPerSet,
+    perSetAfterDisc,
+    totalRawBeforeDisc: rawPerSet * qty,
+    totalAfterDisc: perSetAfterDisc * qty,
+  }
+}
+
 export function calculateSystemBodies(
   sys: any,
   sysOverrides: Overrides = {},
@@ -195,6 +349,32 @@ export function calculateSystemBodies(
 ): SystemBodiesResult {
   const overrides = sysOverrides || sys?.overrides || {}
   const setsQty = Math.max(1, Number(sys?.quantity) || 1)
+
+  if (isSystemManualMode(sys, overrides, undefined, 0, wbInstance, isCurrent)) {
+    return {
+      dfmuRows: 0,
+      sfmuRows: 0,
+      sffuRows: 0,
+      dffuRows: 0,
+      dfmudRows: 0,
+      dfmuQty: 0,
+      sfmuQty: 0,
+      sffuQty: 0,
+      dffuQty: 0,
+      dfmudQty: 0,
+      dfmuBodies: 0,
+      sfmuBodies: 0,
+      sffuBodies: 0,
+      dffuBodies: 0,
+      dfmudBodies: 0,
+      singleSetBodies: 0,
+      setsQty,
+      totalBodies: 0,
+      models: [],
+      summaryText: '0 Bodies',
+      tooltipText: 'Custom item entry (0 Bodies)',
+    }
+  }
 
   // 1. Detect bay count
   const detectedBay = detectSystemBayCount(sys, overrides)
@@ -600,6 +780,8 @@ export function buildCalcRequestKey(params: {
     includeInstallation: s?.includeInstallation ?? params.includeInstallation,
     extraAmount: Number(s?.extraAmount ?? (idx === params.activeSystemIdx ? params.extraAmount : 0)),
     overrides: stableSortRecord(idx === params.activeSystemIdx ? params.overrides : s?.overrides),
+    manual_goods_mode: Boolean(s?.manual_goods_mode),
+    manual_goods_rows: s?.manual_goods_mode ? s?.manual_goods_rows : undefined,
     formulaOverrides: stableSortRecord(idx === params.activeSystemIdx ? params.formulaOverrides : s?.formulaOverrides),
   }))
   return JSON.stringify({
@@ -633,6 +815,7 @@ export interface CompileQuotationSetsParams {
   isAdminOrOwner: boolean
   bayInput?: string
   projectInputs?: Overrides
+  rootSummary?: any
   serverSystems?: any[] | null
   useServerSetRates?: boolean
   systemBreakdowns: SystemBodiesResult[]
@@ -670,6 +853,7 @@ export function buildCompiledQuotationSets(params: CompileQuotationSetsParams): 
     isAdminOrOwner,
     bayInput,
     projectInputs,
+    rootSummary,
     serverSystems,
     useServerSetRates = true,
     systemBreakdowns,
@@ -693,6 +877,81 @@ export function buildCompiledQuotationSets(params: CompileQuotationSetsParams): 
     const isCurrent = idx === activeSystemIdx
     const sysOv: Overrides = { ...(sys.overrides || {}), ...(isCurrent ? activeOverrides : {}) }
     if (activeOverrides['Total cal!B49'] !== undefined) sysOv['Total cal!B49'] = labourPerBody
+    const sysQty = Math.max(1, Number(sys.quantity) || 1)
+    const fallbackTitle = 'SYSTEM ' + String.fromCharCode(65 + idx)
+    const cleanSysTitle = sanitizeSystemTitleForDisplay(sys.name || sys.system_title, fallbackTitle)
+
+    // Per-system manual item mode (Bay = 0 or manual_goods_mode = true)
+    if (isSystemManualMode(sys, sysOv, rootSummary, idx, wb, isCurrent)) {
+      const manRows = getSystemManualGoodsRows(sys, rootSummary, idx)
+      const { rawPerSet, perSetAfterDisc } = computeManualRowsTotals(manRows, discountPct, sysQty)
+      const rate = Number(perSetAfterDisc.toFixed(2))
+      const amount = Number((rate * sysQty).toFixed(2))
+      const preDiscRate = Number(rawPerSet.toFixed(2))
+      const preDiscAmount = Number((preDiscRate * sysQty).toFixed(2))
+      const gstAmt = applyNoGst ? 0 : rate * 0.18
+      const unitLabel = sys.unit || (liveSystems.length <= 1 ? (manRows[0]?.unit || 'NOS') : 'SET')
+      const cleanSetLabel = sysQty > 1 ? `${sysQty} ${unitLabel}S` : `1 ${unitLabel}`
+
+      const manualSummary: Summary = {
+        ...activeSummary,
+        models: [],
+        bodies: 0,
+        subtotal: rawPerSet,
+        installation: 0,
+        rawInstallation: 0,
+        transport: 0,
+        accommodation: 0,
+        extraAmount: 0,
+        costBase: rate,
+        profitPct: profitPct || 0,
+        profitAmount: 0,
+        subtotalWithProfit: rawPerSet,
+        discountPct: discountPct || 0,
+        discountAmount: Math.max(0, rawPerSet - rate),
+        beforeGst: rate,
+        gst: gstAmt,
+        sales: Math.round(rate + gstAmt),
+        totalWeight: 0,
+        weightWithMachine: 0,
+        labourSubtotal: 0,
+        powderTotal: 0,
+      }
+
+      return {
+        id: sys.id || String(idx + 1),
+        system_title: cleanSysTitle,
+        set_label: cleanSetLabel,
+        quantity: sysQty,
+        unit: unitLabel,
+        rate,
+        amount,
+        pre_discount_rate: preDiscRate,
+        pre_discount_amount: preDiscAmount,
+        bay: 0,
+        bay_count: 0,
+        track_count: 0,
+        manual_goods_mode: true,
+        manual_goods_rows: manRows,
+        overrides: { ...sysOv, 'Total cal!A3': 0 },
+        summary: manualSummary,
+        breakdown: null,
+        items: manRows.map((r, rIdx) => ({
+          id: String(r.id || rIdx + 1),
+          sl_no: r.sl_no !== undefined ? r.sl_no : String(rIdx + 1),
+          model_code: r.unit || 'NOS',
+          unit: r.unit || 'NOS',
+          model_name: r.description || `Item ${rIdx + 1}`,
+          dimensions: r.sub_description || '',
+          unit_qty: Number(r.quantity) || 0,
+          rate: Number(r.rate) || 0,
+          amount: Number(((Number(r.quantity) || 0) * (Number(r.rate) || 0)).toFixed(2)),
+        })),
+        includeInstallation: false,
+        extraAmount: 0,
+      }
+    }
+
     const sysExtra = isCurrent
       ? extraAmount
       : (sys.extraAmount !== undefined
@@ -709,7 +968,6 @@ export function buildCompiledQuotationSets(params: CompileQuotationSetsParams): 
     delete sysOv['Total cal!B19']
 
     const sysFO = isCurrent ? activeFormulaOverrides : (sys.formulaOverrides || {})
-    const sysQty = Math.max(1, Number(sys.quantity) || 1)
 
     const sysBodiesInfo = systemBreakdowns[idx] || calculateSystemBodies(sys, sysOv, wb, isCurrent, activeSummary?.bodies)
     const sysBodies = sysBodiesInfo.singleSetBodies
@@ -858,7 +1116,7 @@ export function buildCompiledQuotationSets(params: CompileQuotationSetsParams): 
 
     return {
       id: sys.id || String(idx + 1),
-      system_title: sys.name || ('SYSTEM ' + String.fromCharCode(65 + idx)),
+      system_title: cleanSysTitle,
       set_label: (sysQty > 1 ? `${sysQty} ${sys.unit || 'SET'}S` : `1 ${sys.unit || 'SET'}`),
       quantity: sys.quantity || 1,
       unit: sys.unit || 'SET',

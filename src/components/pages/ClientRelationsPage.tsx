@@ -7,7 +7,7 @@ import {
 } from '../../lib/clientDirectory'
 import { inr, resolveQuotationAmounts, timeAgo } from '../../lib/format'
 import { getOrderStageLabel, isWonOrderStatus } from '../../lib/orderWorkflow'
-import { detectSystemBayCount } from '../../lib/calculatorCore'
+import { detectSystemBayCount, sanitizeSystemTitleForDisplay } from '../../lib/calculatorCore'
 import { useOrgSync } from '../../lib/orgSync'
 import { Icon, Spinner, useUI } from '../ui'
 
@@ -93,7 +93,7 @@ export function extractQuotationBaysAndSets(proj: Project): QuotationBaysAndSets
     const setsRaw = sys?.quantity ?? qSet?.quantity ?? 1
     const sets = Math.max(0, Math.round(Number(setsRaw) || 0))
     const unit = String(sys?.unit || qSet?.unit || 'SET').trim() || 'SET'
-    const name = String(sys?.name || qSet?.system_title || `SYSTEM ${String.fromCharCode(65 + idx)}`).trim()
+    const name = sanitizeSystemTitleForDisplay(sys?.name || qSet?.system_title, `SYSTEM ${String.fromCharCode(65 + idx)}`)
     return { name, bay, sets, unit }
   }
 

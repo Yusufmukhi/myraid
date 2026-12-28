@@ -1,6 +1,12 @@
 import XLSX from 'xlsx-js-style'
 import { Project } from './api'
-import { detectSystemBayCount } from './calculatorCore'
+import {
+  computeManualRowsTotals,
+  detectSystemBayCount,
+  getSystemManualGoodsRows,
+  isSystemManualMode,
+  sanitizeSystemTitleForDisplay,
+} from './calculatorCore'
 import { resolveProjectReferralSource, SavedClient } from './clientDirectory'
 import { Workbook, Overrides } from './engine'
 import { resolveQuotationAmounts } from './format'
@@ -336,7 +342,8 @@ export function analyzeOrderMetrics(
   const referralSource = resolveProjectReferralSource(proj, savedClients)
 
   const isBayZeroOrUnset = rootInputs['Total cal!A3'] === undefined || Number(rootInputs['Total cal!A3']) === 0
-  const isManualGoods = Boolean(isBayZeroOrUnset && sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows))
+  const isSingleSys = !Array.isArray(sum.systems) || sum.systems.length <= 1
+  const isManualGoods = Boolean(isSingleSys && isBayZeroOrUnset && sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows))
 
   const profitPct = Number(
     sum.profit_pct ?? sum.profitPct ?? rootInputs['__profit_pct'] ?? rootInputs['Total cal!C26'] ?? 25,
@@ -484,7 +491,7 @@ export function analyzeOrderMetrics(
     const qSet = quotationSets.find((qs) => qs?.id !== undefined && sys?.id !== undefined && String(qs.id) === String(sys.id)) ?? quotationSets[idx]
     const sets = Math.max(1, Math.round(Number(sys?.quantity ?? qSet?.quantity ?? 1) || 1))
     const unit = String(sys?.unit || qSet?.unit || 'SET')
-    const sysName = String(sys?.name || qSet?.system_title || `SYSTEM ${String.fromCharCode(65 + idx)}`)
+    const sysName = sanitizeSystemTitleForDisplay(sys?.name || qSet?.system_title, `SYSTEM ${String.fromCharCode(65 + idx)}`)
 
     const baseSysOv: Overrides = (sys?.overrides && Object.keys(sys.overrides).length > 0)
       ? { ...sys.overrides }
@@ -494,6 +501,46 @@ export function analyzeOrderMetrics(
     const sysExtraPerUnit = Number(
       sys?.extraAmount ?? sys?.extra_amount ?? baseSysOv['__extra_amount'] ?? (idx === 0 ? (sum.extra_amount ?? rootInputs['__extra_amount'] ?? 0) : 0),
     ) || 0
+
+    if (isSystemManualMode(sys, baseSysOv, sum, idx)) {
+      const mRows = getSystemManualGoodsRows(sys, sum, idx)
+      const { totalRawBeforeDisc, totalAfterDisc } = computeManualRowsTotals(mRows, discountPct, sets)
+      totalSets += sets
+      totalExWorks += totalRawBeforeDisc
+      c2cCostBaseSum += totalAfterDisc
+      return {
+        name: sysName,
+        bay: 0,
+        sets,
+        unit,
+        exWorks: Math.round(totalRawBeforeDisc),
+        installation: 0,
+        extraTotal: 0,
+        bodies: 0,
+        spNetKg: 0,
+        spWasteKg: 0,
+        spTotalKg: 0,
+        spCost: 0,
+        trolleyNetKg: 0,
+        trolleyWasteKg: 0,
+        trolleyTotalKg: 0,
+        trolleyCost: 0,
+        totalWeightKg: 0,
+        weightWithMachineKg: 0,
+        powderTotal: 0,
+        steelLabour: 0,
+        fittingLabour: 0,
+        clipsCost: 0,
+        labourSubtotal: 0,
+        labourTotal: 0,
+        c2cSteelWeightKg: 0,
+        c2cCostBaseExLogistics: Math.round(totalAfterDisc),
+        c2cLabour: 0,
+        c2cProfit: 0,
+        c2cTotal: 0,
+        models: [],
+      }
+    }
 
     const detectedBay =
       detectSystemBayCount(sys, baseSysOv) ??

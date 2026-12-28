@@ -56,9 +56,10 @@ export function resolveQuotationAmounts(p: {
     Number(inputs['__special_discount'] || 0) === 1,
   )
 
-  // 1. Admin Bay=0 manual quotation rows (only when Bay / Total cal!A3 is 0 or unset)
+  // 1. Admin Bay=0 manual quotation rows (only when Bay / Total cal!A3 is 0 or unset AND single-system)
   const isBayZeroOrUnset = inputs['Total cal!A3'] === undefined || Number(inputs['Total cal!A3']) === 0
-  if (isBayZeroOrUnset && sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows) && sum.manual_goods_rows.length > 0) {
+  const sysListRaw: any[] = Array.isArray(sum.systems) ? sum.systems : []
+  if (sysListRaw.length <= 1 && isBayZeroOrUnset && sum.manual_goods_mode && Array.isArray(sum.manual_goods_rows) && sum.manual_goods_rows.length > 0) {
     const rawSub = sum.manual_goods_rows.reduce(
       (acc: number, r: any) => acc + Math.max(0, Number(r?.quantity) || 0) * Math.max(0, Number(r?.rate) || 0),
       0,
@@ -74,10 +75,19 @@ export function resolveQuotationAmounts(p: {
   const sumBeforeGst = Number(sum.beforeGst) || 0
   const sumSales = Number(sum.sales) || 0
   const sets: any[] = Array.isArray(sum.quotation_sets) ? sum.quotation_sets : []
-  const sysList: any[] = Array.isArray(sum.systems) ? sum.systems : []
+  const sysList: any[] = sysListRaw
+  const discPctFallback = Number(sum.discount_pct ?? sum.discountPct ?? inputs['__discount_pct'] ?? 0) || 0
+  const discFactorFallback = 1 - Math.min(Math.max(discPctFallback, 0), 99.99) / 100
   const setsBeforeGstFromSets = sets.reduce((acc, q) => acc + (Number(q?.amount) || 0), 0)
   const setsBeforeGstFromSystems = sysList.reduce((acc, s) => {
     const qty = Math.max(1, Number(s?.quantity) || 1)
+    if (s?.manual_goods_mode && Array.isArray(s?.manual_goods_rows) && s.manual_goods_rows.length > 0) {
+      const mRaw = s.manual_goods_rows.reduce(
+        (mAcc: number, r: any) => mAcc + Math.max(0, Number(r?.quantity) || 0) * Math.max(0, Number(r?.rate) || 0),
+        0,
+      )
+      return acc + mRaw * discFactorFallback * qty
+    }
     const sb = Number(s?.summary?.beforeGst) || 0
     return acc + sb * qty
   }, 0)

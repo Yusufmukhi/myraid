@@ -5006,14 +5006,14 @@ async function runAllTests() {
       failures79.push('CalculatorPage template version switcher or chip still hides template name')
     }
 
-    // 3. Admin Bay=0 Manual Description of Goods, Unit & Rate editor
+    // 3. Admin & Staff Bay=0 Manual Description of Goods, Unit & Rate editor
     if (
-      !calcSrc79.includes('min={isAdminOrOwner ? 0 : 1}') ||
-      !calcSrc79.includes('isBayZeroOverride={isAdminOrOwner && currentBay === 0}') ||
+      !calcSrc79.includes('min={0}') ||
+      !calcSrc79.includes('isBayZeroOverride={systems.length <= 1 && currentBay === 0}') ||
       !calcSrc79.includes('isManualAdminSave') ||
       !calcSrc79.includes('hasManualBayZero')
     ) {
-      failures79.push('CalculatorPage missing Admin Bay=0 input allow or manual_goods persistence')
+      failures79.push('CalculatorPage missing Bay=0 input allow or manual_goods persistence')
     }
     if (
       !pdfSrc79.includes('export interface ManualGoodsRow') ||
@@ -9981,6 +9981,108 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(148, 'Role-Level Scoping for Updates / Notifications (Floor, Office & Staff)', 'FAILED', (e as Error).message)
+  }
+
+  // Test 149: Staff Manual Quotation Access, Stripped 'MANUAL QUOTATION' Labels & Mixed Per-System Manual Support
+  try {
+    const failures149: string[] = []
+    const core149 = await import('../src/lib/calculatorCore')
+    const fmt149 = await import('../src/lib/format')
+    const { sanitizeSystemTitleForDisplay, sanitizeSetLabelForDisplay, isSystemManualMode, computeManualRowsTotals } = core149
+
+    if (sanitizeSystemTitleForDisplay('MANUAL QUOTATION', 'SYSTEM A') !== 'SYSTEM A') {
+      failures149.push('sanitizeSystemTitleForDisplay failed to strip MANUAL QUOTATION')
+    }
+    if (sanitizeSystemTitleForDisplay('MANUAL', 'SYSTEM B') !== 'SYSTEM B') {
+      failures149.push('sanitizeSystemTitleForDisplay failed to strip MANUAL')
+    }
+    if (sanitizeSystemTitleForDisplay('CUSTOM RACK SYSTEM', 'SYSTEM A') !== 'CUSTOM RACK SYSTEM') {
+      failures149.push('sanitizeSystemTitleForDisplay altered valid custom system title')
+    }
+    if (sanitizeSetLabelForDisplay('MANUAL', 1, 'NOS') !== '1 NOS') {
+      failures149.push('sanitizeSetLabelForDisplay failed to normalize MANUAL set label')
+    }
+
+    // Precedence check: Bay > 0 overrides manual_goods_mode, Bay = 0 enables manual mode
+    if (isSystemManualMode({ manual_goods_mode: true, bay: 4 }, { 'Total cal!A3': 8 }) !== false) {
+      failures149.push('isSystemManualMode did not clear when Bay > 0 (A3=8)')
+    }
+    if (isSystemManualMode({ manual_goods_mode: false }, { 'Total cal!A3': 0 }) !== true) {
+      failures149.push('isSystemManualMode failed to activate on Bay = 0 (A3=0)')
+    }
+
+    // Manual rows math with 10% discount across quantity = 2 sets
+    const manTotals = computeManualRowsTotals(
+      [
+        { quantity: 2, rate: 15000 },
+        { quantity: 1, rate: 10000 },
+      ],
+      10,
+      2,
+    )
+    if (manTotals.rawPerSet !== 40000 || manTotals.perSetAfterDisc !== 36000 || manTotals.totalAfterDisc !== 72000) {
+      failures149.push(`computeManualRowsTotals mismatch: ${JSON.stringify(manTotals)}`)
+    }
+
+    // Mixed Multi-System resolveQuotationAmounts: SYSTEM A (compactor ₹1,00,000) + SYSTEM B (manual ₹36,000)
+    const mixedAmt = fmt149.resolveQuotationAmounts({
+      total: 0,
+      inputs: { 'Total cal!A3': 8 },
+      summary: {
+        systems: [
+          { id: '1', name: 'SYSTEM A', quantity: 1, overrides: { 'Total cal!A3': 8 }, summary: { beforeGst: 100000 } },
+          {
+            id: '2',
+            name: 'SYSTEM B',
+            quantity: 1,
+            bay: 0,
+            manual_goods_mode: true,
+            manual_goods_rows: [
+              { id: 'r1', description: 'Heavy Rack', quantity: 2, unit: 'NOS', rate: 15000 },
+              { id: 'r2', description: 'Partition', quantity: 1, unit: 'SET', rate: 10000 },
+            ],
+          },
+        ],
+        discount_pct: 10,
+      },
+    })
+    if (mixedAmt.beforeGst !== 136000 || mixedAmt.withGst !== Math.round(136000 * 1.18)) {
+      failures149.push(`Mixed multi-system resolveQuotationAmounts mismatch: ${JSON.stringify(mixedAmt)}`)
+    }
+
+    // Source guards: Staff access, zero MANUAL QUOTATION emission, per-system manual support in UI, SQL & Edge
+    const calcSrc149 = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CalculatorPage.tsx'), 'utf8')
+    const pdfSrc149 = fs.readFileSync(path.join(process.cwd(), 'src/components/quotation/OfficialQuotationDocument.tsx'), 'utf8')
+    const schemaSrc149 = fs.readFileSync(path.join(process.cwd(), 'supabase/schema.sql'), 'utf8')
+    const patchSrc149 = fs.readFileSync(path.join(process.cwd(), 'supabase/patch_manual_system_and_staff.sql'), 'utf8')
+    const edgeSrc149 = fs.readFileSync(path.join(process.cwd(), 'supabase/functions/calculate/index.ts'), 'utf8')
+
+    if (calcSrc149.includes("'MANUAL QUOTATION'") || pdfSrc149.includes("'MANUAL QUOTATION'")) {
+      failures149.push("CalculatorPage or OfficialQuotationDocument still emits 'MANUAL QUOTATION'")
+    }
+    if (calcSrc149.includes("set_label: 'MANUAL'") || pdfSrc149.includes("set_label: 'MANUAL'")) {
+      failures149.push("CalculatorPage or OfficialQuotationDocument still emits set_label: 'MANUAL'")
+    }
+    if (pdfSrc149.includes('if (!userIsAdmin) return false')) {
+      failures149.push('OfficialQuotationDocument still blocks Staff from manual goods mode')
+    }
+    if (!calcSrc149.includes('handleAddManualSystemMatrix') || !pdfSrc149.includes('updateSetManualGoodsRows')) {
+      failures149.push('Missing per-system manual editor / add custom system controls')
+    }
+    for (const [label, txt] of [['schema.sql', schemaSrc149], ['patch_manual_system_and_staff.sql', patchSrc149], ['edge calculate/index.ts', edgeSrc149]] as const) {
+      if (!txt.includes('manual_goods_rows') || !txt.includes('manual_goods_mode')) {
+        failures149.push(`${label} missing per-system manual_goods support`)
+      }
+    }
+
+    if (failures149.length === 0) {
+      logResult(149, 'Staff Manual Entry, Stripped Manual Labels & Mixed Per-System Manual Support', 'PASSED',
+        'Verified Staff unlocked Bay=0/manual quotation creation & editing, stripped MANUAL QUOTATION / MANUAL labels across UI/PDF/lists, and full mixed multi-system (Compactor + Manual Bay=0) support across Calculator, PDF, Edge & SQL.')
+    } else {
+      logResult(149, 'Staff Manual Entry, Stripped Manual Labels & Mixed Per-System Manual Support', 'FAILED', failures149.join(' | '))
+    }
+  } catch (e) {
+    logResult(149, 'Staff Manual Entry, Stripped Manual Labels & Mixed Per-System Manual Support', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')
