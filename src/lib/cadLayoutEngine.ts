@@ -1411,6 +1411,84 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   return dxf.build(layers)
 }
 
+/**
+ * Combines multiple system CAD drawings side-by-side into ONE single valid AC1009 .DXF file
+ * so engineers can open all systems together in a single AutoCAD / LibreCAD workspace.
+ */
+export function buildMultiSystemCompactorDxfString(results: CompactorCadResult[]): string {
+  const valid = (results || []).filter(Boolean)
+  if (valid.length === 0) return ''
+  if (valid.length === 1) return buildCompactorDxfString(valid[0])
+
+  const dxf = new DxfBuilder()
+  const layers = [
+    { name: '0', color: 7 },
+    { name: 'BORDER', color: 7 },
+    { name: 'WALLS', color: 3 },
+    { name: 'DOORS', color: 3 },
+    { name: 'TRACKS', color: 7 },
+    { name: 'COMPACTOR_UNITS', color: 5 },
+    { name: 'AISLE', color: 6 },
+    { name: 'DIMENSIONS', color: 1 },
+    { name: 'ELEVATION', color: 5 },
+    { name: 'ISOMETRIC', color: 5 },
+    { name: 'TABLE', color: 7 },
+    { name: 'TEXT', color: 7 },
+    { name: 'TITLE_BLOCK', color: 7 },
+  ]
+
+  const sheetGapX = 20000
+  valid.forEach((res, idx) => {
+    const dx = idx * sheetGapX
+    const single = buildCompactorDxfString(res)
+    const parsed = parseDxfEntities(single)
+    for (const e of parsed.entities) {
+      if (e.type === 'LINE' && e.x1 !== undefined && e.y1 !== undefined && e.x2 !== undefined && e.y2 !== undefined) {
+        dxf.line(e.x1 + dx, e.y1, e.x2 + dx, e.y2, e.layer, e.color)
+      } else if (e.type === 'POLYLINE' && e.pts.length >= 2) {
+        dxf.polyline(
+          e.pts.map(([px, py]) => [px + dx, py]),
+          e.layer,
+          Boolean(e.closed),
+          e.color,
+        )
+      } else if (e.type === 'CIRCLE' && e.x1 !== undefined && e.y1 !== undefined && e.h !== undefined) {
+        dxf.circle(e.x1 + dx, e.y1, e.h, e.layer, e.color)
+      } else if (
+        e.type === 'ARC' &&
+        e.x1 !== undefined &&
+        e.y1 !== undefined &&
+        e.h !== undefined &&
+        e.a1 !== undefined &&
+        e.a2 !== undefined
+      ) {
+        dxf.arc(e.x1 + dx, e.y1, e.h, e.a1, e.a2, e.layer, e.color)
+      } else if (
+        e.type === 'SOLID' &&
+        e.x1 !== undefined &&
+        e.y1 !== undefined &&
+        e.x2 !== undefined &&
+        e.y2 !== undefined &&
+        e.x3 !== undefined &&
+        e.y3 !== undefined
+      ) {
+        dxf.solidTriangle(e.x1 + dx, e.y1, e.x2 + dx, e.y2, e.x3 + dx, e.y3, e.layer, e.color)
+      } else if (e.type === 'TEXT' && e.str && e.h !== undefined) {
+        const rx = (e.hAlign ? (e.x2 ?? e.x1 ?? 0) : (e.x1 ?? 0)) + dx
+        const ry = e.hAlign ? (e.y2 ?? e.y1 ?? 0) : (e.y1 ?? 0)
+        dxf.text(rx, ry, e.str, e.h, e.layer, {
+          color: e.color,
+          rotation: e.a1 || 0,
+          hAlign: e.hAlign || 0,
+          vAlign: 2,
+        })
+      }
+    }
+  })
+
+  return dxf.build(layers)
+}
+
 export function parseDxfEntities(txt: string): ParsedDxf {
   const raw = txt.replace(/\r\n/g, '\n').split('\n')
   const entities: DxfEntity[] = []

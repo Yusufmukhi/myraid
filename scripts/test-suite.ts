@@ -10467,7 +10467,8 @@ async function runAllTests() {
       shopRes.handleAfterMm !== 600 ||
       shopParsed.layers.includes('WALLS') ||
       shopParsed.entities.some((e) => e.layer === 'AISLE' && e.type === 'POLYLINE' && e.closed && e.pts.length === 4) ||
-      !shopDxf.includes('160 (TROLLEY+TRACK)') ||
+      !shopDxf.includes('40 TOP') ||
+      shopDxf.includes('(TROLLEY+TRACK)') ||
       !shopDxf.includes('HANDLE: 200 MM 3-ARM (+600 MM CLEAR)')
     ) {
       failures153.push(`160mm/200+600 CAD geometry mismatch: ht=${shopRes?.heightMm}/${shopRes?.bodyHeightMm}, hdl=${shopRes?.handleDepthMm}+${shopRes?.handleAfterMm}`)
@@ -10532,7 +10533,7 @@ async function runAllTests() {
     const actSrc153 = fs.readFileSync('src/components/pages/ActivityPage.tsx', 'utf8')
     if (
       !cadSrc153.includes('handleSaveCadLayout') ||
-      !cadSrc153.includes('Save CAD') ||
+      (!cadSrc153.includes('Save CAD') && !cadSrc153.includes('Save Draft')) ||
       !cadSrc153.includes('Activity Log') ||
       !cadSrc153.includes('api.activityList') ||
       !cadSrc153.includes('findBestBayScenarios') ||
@@ -10609,6 +10610,361 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(154, 'Staff Shared Quotation Access (Case/@/Wildcard/Client/Multi-FY/Pending-Order + Lock Release)', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 155: CAD QTN Spec Extraction Isolation from Polluted Shared Workbook Overrides
+  // -------------------------------------------------------------------------
+  try {
+    const { extractQtnSpecsForCad } = await import('../src/lib/cadLayoutEngine')
+    const pollutedWb = new Workbook(rawWb, SERVER_CONSTANTS)
+    pollutedWb.setTemplateDefaults({ 'Total cal!C3': 2200, 'Total cal!E3': 610 })
+    // Simulate a previously opened project that had HT=2950 and DFMU Depth=900 still sitting in baseWb overrides
+    pollutedWb.setOverrides({ 'Total cal!C3': 2950, 'Total cal!E3': 900, 'Total cal!A3': 0 })
+
+    const standardQtn = {
+      name: 'QTN-STANDARD-2200',
+      inputs: { 'Total cal!A3': 6, 'Total cal!D3': 2745, 'Total cal!G4': 3, 'Total cal!G8': 1, 'Total cal!G12': 1 },
+      summary: {
+        systems: [
+          {
+            name: 'SYSTEM A',
+            quantity: 1,
+            overrides: { 'Total cal!A3': 6, 'Total cal!D3': 2745, 'Total cal!G4': 3, 'Total cal!G8': 1, 'Total cal!G12': 1 },
+          },
+        ],
+      },
+    } as any
+
+    const extracted = extractQtnSpecsForCad(standardQtn, pollutedWb, 0)
+    const { solveCompactorCadLayouts: solve155, buildCompactorDxfString: dxf155 } = await import('../src/lib/cadLayoutEngine')
+    const openFloorWithDoor = solve155({
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 2200,
+      doors: [{ wall: 'bottom', offset: 0, width: 900, swing: 'outward', gap: 150 }],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: '',
+      dwgNo: '',
+    })[0]
+    const openFloorDoorDxf = dxf155(openFloorWithDoor)
+    const openDoorOk = !openFloorWithDoor.hasRoom && openFloorWithDoor.doors.length === 1 && openFloorDoorDxf.includes('D1:900')
+    if (extracted.systemHeightMm === 2200 && extracted.dfmuDepth === 610 && extracted.dfmuQty === 3 && openDoorOk) {
+      logResult(155, 'CAD QTN Spec Isolation & Optional Door in 0x0 Open-Floor Mode', 'PASSED',
+        'Verified extractQtnSpecsForCad ignores stale baseWb.overrides (2950/900) and cleanly extracts HT=2200, DFMU=610; optional doors render/validate even when roomX=0 & roomY=0.')
+    } else {
+      logResult(155, 'CAD QTN Spec Isolation & Optional Door in 0x0 Open-Floor Mode', 'FAILED',
+        `Expected HT=2200 & DFMU=610 & openDoorOk=true, got HT=${extracted.systemHeightMm}, DFMU=${extracted.dfmuDepth}, dfmuQty=${extracted.dfmuQty}, openDoorOk=${openDoorOk}`)
+    }
+  } catch (e) {
+    logResult(155, 'CAD QTN Spec Extraction Isolation from Polluted Shared Workbook Overrides', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 156: Dark CAD PDF, Drawing Name, Final-Save Lock & Two-Way Multi-System CAD <-> QTN
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve156,
+      buildCompactorDxfString: dxf156,
+      buildQtnSystemOverridesFromCad,
+    } = await import('../src/lib/cadLayoutEngine')
+    const { buildCadPdfDocument } = await import('../src/lib/cadPdfExport')
+    const failures156: string[] = []
+
+    const resA = solve156({
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 2200,
+      doors: [],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      systemLabel: 'System A',
+      clientName: 'Acme Storage',
+      dwgNo: 'DWG-501',
+      drawingName: 'Basement Compactor Block A',
+    })[0]
+
+    const dxfWithTitle = dxf156(resA)
+    if (!dxfWithTitle.includes('DRAWING: Basement Compactor Block A')) {
+      failures156.push('DXF missing DRAWING: Basement Compactor Block A title block text')
+    }
+
+    const darkPdf = buildCadPdfDocument(
+      [{ systemLabel: 'System A', result: resA, drawingName: 'Basement Compactor Block A' }],
+      { darkMode: true, drawingName: 'Basement Compactor Block A' },
+    )
+    const page1Commands = Array.isArray((darkPdf as any)?.internal?.pages?.[1])
+      ? (darkPdf as any).internal.pages[1].join('\n')
+      : ''
+    if (!page1Commands.includes('0.04 0.06 0.09 rg') || !page1Commands.includes('Basement Compactor Block A')) {
+      failures156.push('Dark CAD PDF did not emit dark background fill (#0b1017) or drawing name')
+    }
+
+    const ovA = buildQtnSystemOverridesFromCad(resA, { sffuDepth: 330, dfmuDepth: 610, sfmuDepth: 475 })
+    if (
+      ovA['Total cal!A3'] !== 6 ||
+      ovA['Total cal!B3'] !== 5 ||
+      ovA['Total cal!C3'] !== 2200 ||
+      ovA['Total cal!D3'] !== 2745 ||
+      ovA['Total cal!E3'] !== 610 ||
+      ovA['Total cal!E7'] !== 475 ||
+      ovA['Total cal!E11'] !== 330 ||
+      ovA['Total cal!I3'] !== 2 ||
+      ovA['Total cal!G4'] !== 3 ||
+      ovA['Total cal!G8'] !== 1 ||
+      ovA['Total cal!G12'] !== 1
+    ) {
+      failures156.push(`CAD->QTN overrides mismatch: ${JSON.stringify(ovA)}`)
+    }
+
+    const cadPageSrc156 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    const calcPageSrc156 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const projPageSrc156 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const wsSrc156 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+
+    if (
+      !cadPageSrc156.includes('darkMode: darkCad') ||
+      !cadPageSrc156.includes('🔒 Final Save') ||
+      !cadPageSrc156.includes('<fieldset disabled={isFinalLocked}') ||
+      !cadPageSrc156.includes('🧾 Create QTN') ||
+      !cadPageSrc156.includes('↗ Open QTN') ||
+      !calcPageSrc156.includes('onOpenCadStudio') ||
+      !projPageSrc156.includes('onOpenCadStudio') ||
+      !wsSrc156.includes('handleCreateQuotationFromCad') ||
+      !wsSrc156.includes('handleOpenInCadStudio')
+    ) {
+      failures156.push('Missing darkMode PDF, Final Save lock, Create QTN, or two-way CAD<->QTN navigation hooks')
+    }
+
+    if (failures156.length === 0) {
+      logResult(156, 'Dark CAD PDF, Drawing Name, Final-Save Lock & Two-Way Multi-System CAD <-> QTN', 'PASSED',
+        'Verified AutoCAD Dark vector PDF export, Drawing Name in DXF/PDF headers, Final Save read-only locking, multi-system CAD -> QTN creation, and bidirectional CAD <-> QTN navigation.')
+    } else {
+      logResult(156, 'Dark CAD PDF, Drawing Name, Final-Save Lock & Two-Way Multi-System CAD <-> QTN', 'FAILED', failures156.join(' | '))
+    }
+  } catch (e) {
+    logResult(156, 'Dark CAD PDF, Drawing Name, Final-Save Lock & Two-Way Multi-System CAD <-> QTN', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 157: Minimal CAD Top Menu, Auto-Final on QTN Create, Combined/Multi PDF/DXF & Workspace CAD Drawings
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve157,
+      buildCompactorDxfString: dxfSingle157,
+      buildMultiSystemCompactorDxfString,
+      parseDxfEntities,
+    } = await import('../src/lib/cadLayoutEngine')
+    const { buildCadPdfDocument: buildPdf157 } = await import('../src/lib/cadPdfExport')
+    const { getMergedCadDrawings } = await import('../src/lib/cadStorage')
+    const failures157: string[] = []
+
+    const sysARes = solve157({
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 2200,
+      doors: [],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      systemLabel: 'System Alpha',
+      clientName: 'Alpha Logistics',
+      dwgNo: 'DWG-701',
+      drawingName: 'Dual System Vault',
+    })[0]
+
+    const sysBRes = solve157({
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 2400,
+      doors: [],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: [1170, 1170],
+      autoUnits: false,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 2,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      systemLabel: 'System Beta',
+      clientName: 'Alpha Logistics',
+      dwgNo: 'DWG-701',
+      drawingName: 'Dual System Vault',
+    })[0]
+
+    const singleDxf = dxfSingle157(sysARes)
+    const combinedDxf = buildMultiSystemCompactorDxfString([sysARes, sysBRes])
+    const parsedSingle = parseDxfEntities(singleDxf)
+    const parsedCombined = parseDxfEntities(combinedDxf)
+    if (
+      !combinedDxf.includes('EOF') ||
+      parsedCombined.entities.length <= parsedSingle.entities.length ||
+      !combinedDxf.includes('SYSTEM ALPHA') ||
+      !combinedDxf.includes('SYSTEM BETA')
+    ) {
+      failures157.push('Combined multi-system DXF did not include both System Alpha and System Beta entities cleanly')
+    }
+
+    const multiPdf = buildPdf157(
+      [
+        { systemLabel: 'System Alpha', result: sysARes, drawingName: 'Dual System Vault' },
+        { systemLabel: 'System Beta', result: sysBRes, drawingName: 'Dual System Vault' },
+      ],
+      { darkMode: true, drawingName: 'Dual System Vault' },
+    )
+    if (multiPdf.getNumberOfPages() !== 2) {
+      failures157.push(`Expected 2 pages in combined CAD PDF, got ${multiPdf.getNumberOfPages()}`)
+    }
+
+    const merged = getMergedCadDrawings(
+      'org_test_157',
+      [
+        {
+          id: 'p_cad_157',
+          org_id: 'org_test_157',
+          name: 'QTN-701',
+          status: 'quoted',
+          total: 500000,
+          inputs: {},
+          formula_overrides: {},
+          updated_at: '2026-12-29T06:00:00Z',
+          summary: {
+            client_id: 'cli_157',
+            total_combined_bodies: 24,
+            client_info: { buyer_name: 'Dir Fallback', qtn_no: 'QTN-701' },
+            cad_layout: {
+              drawingName: 'Dual System Vault',
+              clientName: 'Alpha Logistics',
+              dwgNo: 'DWG-701',
+              isFinal: true,
+              savedAt: '2026-12-29T06:00:00Z',
+              savedBy: 'admin',
+              systems: [{ systemName: 'System Alpha' }, { systemName: 'System Beta' }],
+            },
+          },
+        } as any,
+      ],
+      [{ id: 'cli_157', name: 'Alpha Logistics' } as any],
+    )
+    if (
+      merged.length !== 1 ||
+      merged[0].drawingName !== 'Dual System Vault' ||
+      merged[0].clientName !== 'Alpha Logistics' ||
+      merged[0].systemCount !== 2 ||
+      merged[0].isFinal !== true
+    ) {
+      failures157.push(`getMergedCadDrawings mismatch: ${JSON.stringify(merged)}`)
+    }
+
+    const cadPageSrc157 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    const cadDrawingsSrc157 = fs.readFileSync('src/components/pages/CadDrawingsPage.tsx', 'utf8')
+    const navSrc157 = fs.readFileSync('src/components/Navigation.tsx', 'utf8')
+    const wsSrc157 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+
+    if (
+      cadPageSrc157.includes('showSavedDrawer') ||
+      cadPageSrc157.includes('📂 Saved (') ||
+      !cadPageSrc157.includes('Drawing Name') ||
+      !cadPageSrc157.includes('QTN Name / No') ||
+      !cadPageSrc157.includes('Client Name') ||
+      !cadPageSrc157.includes('Single Combined PDF') ||
+      !cadPageSrc157.includes('Multiple PDFs') ||
+      !cadPageSrc157.includes('Single Combined .DXF') ||
+      !cadPageSrc157.includes('Multiple .DXFs') ||
+      !cadPageSrc157.includes('setIsFinalLocked(true)')
+    ) {
+      failures157.push('CadLayoutPage missing minimal header, multi-system download choices, or auto-final lock on QTN create')
+    }
+
+    if (
+      !cadDrawingsSrc157.includes('New CAD Drawing') ||
+      !cadDrawingsSrc157.includes('Search saved client or type client name...') ||
+      !cadDrawingsSrc157.includes('Create &amp; Open CAD Studio') ||
+      !navSrc157.includes("onSelectTab('cad_drawings')") ||
+      !navSrc157.includes('CAD Drawings') ||
+      !wsSrc157.includes("tab === 'cad_drawings'") ||
+      !wsSrc157.includes('isFinal: true')
+    ) {
+      failures157.push('Missing Workspace CAD Drawings page, Navigation link, or client-based drawing creation')
+    }
+
+    if (failures157.length === 0) {
+      logResult(157, 'Minimal CAD Top Menu, Auto-Final on QTN Create, Combined/Multi PDF/DXF & Workspace CAD Drawings', 'PASSED',
+        'Verified minimal header (Drawing/QTN/Client, zero Saved badge clutter), auto Final Save lock when QTN is created, single/multiple PDF & .DXF exports for multi-system drawings, and Workspace CAD Drawings directory with Client selection.')
+    } else {
+      logResult(157, 'Minimal CAD Top Menu, Auto-Final on QTN Create, Combined/Multi PDF/DXF & Workspace CAD Drawings', 'FAILED', failures157.join(' | '))
+    }
+  } catch (e) {
+    logResult(157, 'Minimal CAD Top Menu, Auto-Final on QTN Create, Combined/Multi PDF/DXF & Workspace CAD Drawings', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

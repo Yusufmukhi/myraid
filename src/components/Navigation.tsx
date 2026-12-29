@@ -1,14 +1,16 @@
 import { Org } from '../lib/api'
 import { Icon } from './ui'
 
-export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics' | 'order_analytics' | 'order_pipeline' | 'cad_studio'
+export type NavTab = 'dashboard' | 'projects' | 'shared_projects' | 'calendar' | 'clients' | 'client_relations' | 'calculator' | 'details' | 'approvals' | 'settings' | 'members' | 'activity' | 'business' | 'staff_analytics' | 'order_analytics' | 'order_pipeline' | 'cad_drawings' | 'cad_studio'
 
 interface Props {
   currentTab: NavTab
   onSelectTab: (tab: NavTab) => void
   org: Org
   currentProjectName?: string | null
+  currentCadName?: string | null
   projectCount?: number
+  cadCount?: number
   sharedCount?: number
   clientCount?: number
   activeOrdersCount?: number
@@ -22,7 +24,9 @@ export function Navigation({
   onSelectTab,
   org,
   currentProjectName,
+  currentCadName,
   projectCount,
+  cadCount,
   sharedCount,
   clientCount,
   activeOrdersCount,
@@ -144,6 +148,18 @@ export function Navigation({
           {typeof projectCount === 'number' && <span className="nav-badge">{projectCount}</span>}
         </button>
 
+        {isAdminOrOwner ? (
+          <button
+            className={`nav-item ${currentTab === 'cad_drawings' ? 'active' : ''}`}
+            onClick={() => onSelectTab('cad_drawings')}
+            title="View, create, and manage AutoCAD (.DXF) compactor drawings by client"
+          >
+            <span className="nav-icon">{Icon.grid}</span>
+            <span className="nav-text">CAD Drawings</span>
+            {typeof cadCount === 'number' && <span className="nav-badge">{cadCount}</span>}
+          </button>
+        ) : null}
+
         {!isAdminOrOwner && (
           <button
             className={`nav-item ${currentTab === 'shared_projects' ? 'active' : ''}`}
@@ -243,6 +259,22 @@ export function Navigation({
             <span className="nav-badge-pill">15 sheets</span>
           </button>
         )}
+
+        {isAdminOrOwner && (
+          <button
+            className={`nav-item ${currentTab === 'cad_studio' ? 'active' : ''}`}
+            onClick={() => onSelectTab('cad_studio')}
+            title="Admin Only: Open AutoCAD (.DXF) Studio Editor"
+          >
+            <span className="nav-icon">{Icon.layers}</span>
+            <div className="nav-stacked">
+              <span className="nav-text">CAD Studio</span>
+              <span className="nav-subtext">
+                {currentCadName || '+ New Drawing'}
+              </span>
+            </div>
+          </button>
+        )}
       </div>
 
       {isAdminOrOwner && (
@@ -273,16 +305,6 @@ export function Navigation({
           >
             <span className="nav-icon">{Icon.dashboard}</span>
             <span className="nav-text">Profit &amp; Steel Analytics</span>
-          </button>
-
-          <button
-            className={`nav-item ${currentTab === 'cad_studio' ? 'active' : ''}`}
-            onClick={() => onSelectTab('cad_studio')}
-            title="Admin Only: Generate 1:1 AutoCAD (.DXF) room layouts, door clearances, tracks &amp; elevations"
-          >
-            <span className="nav-icon">{Icon.grid}</span>
-            <span className="nav-text">CAD Layout (.DXF)</span>
-            <span className="nav-badge-pill">CAD</span>
           </button>
 
           <button

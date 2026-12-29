@@ -29,6 +29,7 @@ import {
   resolveProjectClientName,
   SavedClient,
 } from '../lib/clientDirectory'
+import { getMergedCadDrawings } from '../lib/cadStorage'
 import { canStaffSeeOrder, isSpecialDiscountProject } from '../lib/orderWorkflow'
 import {
   getRecentProjectsForUser,
@@ -54,6 +55,7 @@ const BusinessProfilePage = lazy(() => import('./pages/BusinessProfilePage').the
 const StaffPerformancePage = lazy(() => import('./pages/StaffPerformancePage').then((m) => ({ default: m.StaffPerformancePage })))
 const OrderProfitAnalyticsPage = lazy(() => import('./pages/OrderProfitAnalyticsPage').then((m) => ({ default: m.OrderProfitAnalyticsPage })))
 const OrderPipelinePage = lazy(() => import('./pages/OrderPipelinePage').then((m) => ({ default: m.OrderPipelinePage })))
+const CadDrawingsPage = lazy(() => import('./pages/CadDrawingsPage').then((m) => ({ default: m.CadDrawingsPage })))
 const CadLayoutPage = lazy(() => import('./pages/CadLayoutPage').then((m) => ({ default: m.CadLayoutPage })))
 import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useSavePulse, useUI } from './ui'
@@ -141,6 +143,8 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     cadId?: string
     seq: number
   } | null>(null)
+  const [cadRefreshSeq, setCadRefreshSeq] = useState(0)
+  const [currentCadName, setCurrentCadName] = useState<string | null>(null)
 
   const [justCreatedProjectId, setJustCreatedProjectId] = useState<string | null>(() => {
     try {
@@ -1223,6 +1227,15 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       })
 
       const nowDate = new Date()
+      const nowIso = new Date().toISOString()
+      const finalCadLayout = {
+        ...(payload.cadLayout || {}),
+        isFinal: true,
+        finalizedAt: payload.cadLayout?.finalizedAt || nowIso,
+        finalizedBy: payload.cadLayout?.finalizedBy || session.username,
+        savedAt: payload.cadLayout?.savedAt || nowIso,
+        savedBy: payload.cadLayout?.savedBy || session.username,
+      }
       const primaryOv = { ...builtSystems[0].overrides }
       const initialSummary: any = {
         profit_pct: clientMargin,
@@ -1253,7 +1266,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             },
         fy: getFiscalYear(nowDate),
         systems: builtSystems,
-        cad_layout: payload.cadLayout,
+        cad_layout: finalCadLayout,
       }
 
       const res = await api.projectCreate(
@@ -2489,7 +2502,16 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             onSelectTab={handleTabSwitch}
             org={org}
             currentProjectName={currentProject ? currentProject.name : null}
+            currentCadName={currentCadName}
             projectCount={isAdminOrOwner ? myVisibleProjects.length : myCreatedProjects.length}
+            cadCount={
+              isAdminOrOwner
+                ? (() => {
+                    void cadRefreshSeq
+                    return getMergedCadDrawings(org.id, projects, savedClients).length
+                  })()
+                : undefined
+            }
             sharedCount={mySharedProjects.length}
             clientCount={savedClients.length}
             activeOrdersCount={
@@ -2755,6 +2777,21 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
             />
           )}
 
+          {tab === 'cad_drawings' && isAdminOrOwner && (
+            <CadDrawingsPage
+              session={session}
+              orgId={org.id}
+              wb={baseWb}
+              projects={projects}
+              savedClients={savedClients}
+              refreshSeq={cadRefreshSeq}
+              onOpenDrawing={(cadId, qtnId) => handleOpenInCadStudio(qtnId, cadId)}
+              onOpenProject={handleOpenProject}
+              onOpenNewBlankEditor={() => handleTabSwitch('cad_studio')}
+              onDrawingsChanged={() => setCadRefreshSeq((v) => v + 1)}
+            />
+          )}
+
           {tab === 'cad_studio' && isAdminOrOwner && (
             <CadLayoutPage
               session={session}
@@ -2767,6 +2804,9 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               launchTarget={cadLaunchTarget}
               onOpenProject={handleOpenProject}
               onCreateQuotationFromCad={handleCreateQuotationFromCad}
+              onNavigateDrawings={() => handleTabSwitch('cad_drawings')}
+              onActiveCadChange={(nm) => setCurrentCadName(nm)}
+              onDrawingsChanged={() => setCadRefreshSeq((v) => v + 1)}
               sidebarHidden={sidebarCollapsedDesktop}
               onToggleSidebar={() => {
                 if (window.innerWidth <= 960) setNavOpen((v) => !v)
