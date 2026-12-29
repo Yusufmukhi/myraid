@@ -4,6 +4,7 @@ import { SavedClient } from '../../lib/clientDirectory'
 import {
   ACI_DARK,
   ACI_LIGHT,
+  autoOptimizeBestMaxFiles,
   buildCompactorDxfString,
   buildMultiSystemCompactorDxfString,
   buildQtnSystemOverridesFromCad,
@@ -19,9 +20,11 @@ import {
   getDoorClearDepth,
   OrientationPref,
   parseDxfEntities,
+  PillarSpec,
   SidePref,
   solveCompactorCadLayouts,
 } from '../../lib/cadLayoutEngine'
+import { extractRoomLayoutWithGemini, loadCadGeminiKey, saveCadGeminiKey } from '../../lib/cadAiExtractor'
 import { downloadCadPdf } from '../../lib/cadPdfExport'
 import {
   ActiveCadSessionState,
@@ -93,6 +96,7 @@ function createDefaultSystemState(index = 0, name?: string): CadSystemState {
     baseTrackMm: '160',
     totalWidthInput: '2745',
     doors: [],
+    pillars: [],
     autoBays: false,
     allowedBays: [1170, 915, 750],
     manualBayWidths: ['915', '915', '915'],
@@ -124,12 +128,20 @@ function buildParamsForSystem(
   isMultiSystem: boolean,
   drawingName = '',
 ): CompactorCadParams {
-  const doors: DoorSpec[] = sys.doors.map((d) => ({
+  const doors: DoorSpec[] = (sys.doors || []).map((d) => ({
     wall: d.wall,
     swing: d.swing,
     offset: parseNonNeg(d.offset, 0),
     width: Math.max(300, parseNum(d.width, 900)),
     gap: parseNonNeg(d.gap, 0),
+  }))
+
+  const pillars: PillarSpec[] = (sys.pillars || []).map((p, idx) => ({
+    x: parseNonNeg(p.x, 0),
+    y: parseNonNeg(p.y, 0),
+    w: Math.max(50, parseNum(p.w, 300)),
+    h: Math.max(50, parseNum(p.h, 300)),
+    label: (p.label || `P${idx + 1}`).trim(),
   }))
 
   const bayWidths = (sys.manualBayWidths.length > 0 ? sys.manualBayWidths : ['915'])
@@ -153,6 +165,7 @@ function buildParamsForSystem(
     baseTrackMm: parseNonNeg(sys.baseTrackMm, 160),
     systemLabel: isMultiSystem ? sys.systemName : '',
     doors,
+    pillars,
     allowedBays: sys.allowedBays.length > 0 ? sys.allowedBays : [1170, 915, 750],
     autoBays: sys.autoBays,
     manualBayWidths: bayWidths,
@@ -246,6 +259,16 @@ export function CadLayoutPage({
   const [activityLoading, setActivityLoading] = useState(false)
   const [showAllOrgActivity, setShowAllOrgActivity] = useState(false)
 
+  const [geminiKeyInput, setGeminiKeyInput] = useState<string>(() => loadCadGeminiKey(resolvedOrgId))
+  const [showGeminiKey, setShowGeminiKey] = useState(false)
+  const [aiExtracting, setAiExtracting] = useState(false)
+  const [aiSummaryNote, setAiSummaryNote] = useState<string | null>(null)
+  const aiFileInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    setGeminiKeyInput(loadCadGeminiKey(resolvedOrgId))
+  }, [resolvedOrgId])
+
   useEffect(() => {
     setSavedLayouts(loadLocalSavedCad(resolvedOrgId))
   }, [resolvedOrgId])
@@ -292,6 +315,109 @@ export function CadLayoutPage({
     },
     [safeSysIdx, isFinalLocked],
   )
+
+  const applyBestMaxCapacityLayout = useCallback(
+    (
+      overrideSys?: CadSystemState,
+      locks: { lockBays?: boolean; lockUnits?: boolean; lockDepths?: boolean } = {},
+      cName?: string,
+      dNo?: string,
+      dName?: string,
+    ) => {
+      const targetSys = overrideSys || activeSys
+      const preparedSys: CadSystemState = {
+        ...targetSys,
+        autoBays: locks.lockBays ? targetSys.autoBays : true,
+        autoUnits: locks.lockUnits ? targetSys.autoUnits : true,
+        orientationPref: 'auto',
+        aisleSidePref: 'auto',
+        handleSidePref: 'auto',
+        endUnitPref: locks.lockUnits ? targetSys.endUnitPref : 'auto',
+      }
+      const baseParams = buildParamsForSystem(
+        preparedSys,
+        cName ?? clientName,
+        dNo ?? dwgNo,
+        isMultiSystem,
+        dName ?? drawingName,
+      )
+      const bestCandidates = autoOptimizeBestMaxFiles(baseParams, locks)
+      const best = bestCandidates[0]
+      if (!best) {
+        updateActiveSys(preparedSys)
+        return
+      }
+      const bestDfmuDepth = best.units.find((u) => u.type.startsWith('DFMU'))?.depth
+      updateActiveSys({
+        ...preparedSys,
+        autoBays: locks.lockBays ? preparedSys.autoBays : false,
+        manualBayWidths: locks.lockBays ? preparedSys.manualBayWidths : best.bayWidths.map(String),
+        autoUnits: locks.lockUnits ? preparedSys.autoUnits : false,
+        manualDfmuQty: locks.lockUnits ? preparedSys.manualDfmuQty : String(best.dfmuCount),
+        dfmuDepth: locks.lockDepths ? preparedSys.dfmuDepth : String(bestDfmuDepth || preparedSys.dfmuDepth || '610'),
+        orientationPref: best.orientation,
+        aisleSidePref: best.aisleSide,
+        handleSidePref: best.handleSide,
+        endUnitPref: best.endTypeMode,
+        selectedRankIdx: 0,
+      })
+      toast(
+        `★ Best Max-Files Layout: ${best.approxFiles} Files (${best.bayWidths.join('+')} mm, ${best.bodies} Body, Zero-Clash ${best.clashes.length === 0 ? '✓' : '⚠'})`,
+      )
+    },
+    [activeSys, clientName, dwgNo, isMultiSystem, drawingName, updateActiveSys, toast],
+  )
+
+  const handleAiFloorPlanUpload = async (file: File) => {
+    const key = geminiKeyInput.trim()
+    if (!key) {
+      toast('Enter your Gemini API key above first.', 'err')
+      return
+    }
+    saveCadGeminiKey(resolvedOrgId, key)
+    setAiExtracting(true)
+    setAiSummaryNote(null)
+    try {
+      const extracted = await extractRoomLayoutWithGemini(file, key)
+      const nextClient = extracted.clientName && !clientName.trim() ? extracted.clientName : clientName
+      const nextDwgName = extracted.drawingName && !drawingName.trim() ? extracted.drawingName : drawingName
+      if (extracted.clientName && !clientName.trim()) setClientName(extracted.clientName)
+      if (extracted.drawingName && !drawingName.trim()) setDrawingName(extracted.drawingName)
+
+      const nextSys: CadSystemState = {
+        ...activeSys,
+        roomX: extracted.roomX > 0 ? String(extracted.roomX) : activeSys.roomX,
+        roomY: extracted.roomY > 0 ? String(extracted.roomY) : activeSys.roomY,
+        roomH: extracted.roomH > 0 ? String(extracted.roomH) : activeSys.roomH,
+        doors: extracted.doors.map((d) => ({
+          wall: d.wall,
+          swing: d.swing,
+          offset: String(d.offset),
+          width: String(d.width),
+          gap: String(d.gap),
+        })),
+        pillars: extracted.pillars.map((p, idx) => ({
+          x: String(p.x),
+          y: String(p.y),
+          w: String(p.w),
+          h: String(p.h),
+          label: p.label || `P${idx + 1}`,
+        })),
+        totalWidthInput: '',
+        autoBays: true,
+        autoUnits: true,
+      }
+      setAiSummaryNote(
+        `Room ${extracted.roomX}×${extracted.roomY}${extracted.roomH ? `×${extracted.roomH}` : ''} mm · ${extracted.doors.length} door(s) · ${extracted.pillars.length} pillar(s)${extracted.notes ? ` — ${extracted.notes}` : ''}`,
+      )
+      applyBestMaxCapacityLayout(nextSys, {}, nextClient, dwgNo, nextDwgName)
+    } catch (err) {
+      toast(`AI floor-plan read failed: ${(err as Error).message}`, 'err')
+    } finally {
+      setAiExtracting(false)
+      if (aiFileInputRef.current) aiFileInputRef.current.value = ''
+    }
+  }
 
   const clientById = useMemo(() => {
     const m = new Map<string, SavedClient>()
@@ -1680,6 +1806,81 @@ export function CadLayoutPage({
         {!controlsHidden && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'calc(100vh - 195px)', overflowY: 'auto', paddingRight: 4 }}>
             <fieldset disabled={isFinalLocked} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 10, opacity: isFinalLocked ? 0.85 : 1 }}>
+            {/* 0. Gemini AI Floor Plan -> Room + Doors + Pillars + Max Files Auto-Solver */}
+            <div
+              className="card"
+              style={{
+                padding: 11,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+                background: 'linear-gradient(135deg, #f0f9ff 0%, #eef2ff 100%)',
+                border: '1px solid #bfdbfe',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <strong style={{ fontSize: 12, color: '#1e3a8a' }}>✨ AI PLAN TO MAX-FILES LAYOUT</strong>
+                <button
+                  type="button"
+                  className="btn primary xs"
+                  style={{ fontSize: 10.5 }}
+                  disabled={!hasRoom}
+                  title={hasRoom ? 'Auto-compute best clash-free max Box Files layout for current room, doors & pillars' : 'Enter Room Width X & Length Y (or upload AI floor plan) first'}
+                  onClick={() => applyBestMaxCapacityLayout(undefined, {})}
+                >
+                  ★ Auto Max Files
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                <input
+                  className="cad-input font-mono"
+                  type={showGeminiKey ? 'text' : 'password'}
+                  placeholder="Paste Gemini API Key (AIza...)"
+                  value={geminiKeyInput}
+                  style={{ flex: 1, fontSize: 11, background: '#fff' }}
+                  onChange={(e) => {
+                    setGeminiKeyInput(e.target.value)
+                    saveCadGeminiKey(resolvedOrgId, e.target.value)
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  title={showGeminiKey ? 'Hide key' : 'Show key'}
+                  onClick={() => setShowGeminiKey((v) => !v)}
+                >
+                  {showGeminiKey ? 'Hide' : 'Show'}
+                </button>
+                <input
+                  ref={aiFileInputRef}
+                  type="file"
+                  accept="image/*,application/pdf,.pdf"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    if (f) void handleAiFloorPlanUpload(f)
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn primary xs"
+                  disabled={aiExtracting}
+                  onClick={() => aiFileInputRef.current?.click()}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
+                  {aiExtracting ? 'Reading...' : '📷 Upload Plan'}
+                </button>
+              </div>
+              {aiSummaryNote && (
+                <div style={{ fontSize: 10.5, color: '#1e40af', background: '#dbeafe', padding: '4px 7px', borderRadius: 6, lineHeight: 1.35 }}>
+                  <strong>AI Detected:</strong> {aiSummaryNote}
+                </div>
+              )}
+              <div style={{ fontSize: 10.5, color: '#475569', lineHeight: 1.35 }}>
+                Upload an image or PDF floor plan → AI detects <strong>Room, Doors &amp; Pillars</strong> and solves <strong>Max Box Files</strong>. Then tweak only what you want below!
+              </div>
+            </div>
+
             {/* 1. Room / System Height & Clearances */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
@@ -1932,6 +2133,119 @@ export function CadLayoutPage({
                   })
                 )}
 
+                {/* Pillars / Columns inside Room */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #e2e8f0', paddingTop: 8, marginTop: 4 }}>
+                  <strong style={{ fontSize: 11.5, color: '#0f172a' }}>PILLARS / COLUMNS (MM)</strong>
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    onClick={() =>
+                      updateActiveSys((prev) => ({
+                        ...prev,
+                        pillars: [
+                          ...(prev.pillars || []),
+                          { x: '0', y: '0', w: '300', h: '300', label: `P${(prev.pillars || []).length + 1}` },
+                        ],
+                      }))
+                    }
+                  >
+                    + Add Pillar
+                  </button>
+                </div>
+
+                {(!activeSys.pillars || activeSys.pillars.length === 0) ? (
+                  <div className="tiny muted">No pillars added. Add any structural columns so units &amp; bays clear them cleanly.</div>
+                ) : (
+                  activeSys.pillars.map((pil, pIdx) => (
+                    <div key={pIdx} style={{ padding: 8, borderRadius: 7, background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                        <input
+                          className="cad-input"
+                          style={{ width: 90, fontWeight: 700, fontSize: 11, height: 24 }}
+                          value={pil.label || `P${pIdx + 1}`}
+                          onChange={(e) =>
+                            updateActiveSys((prev) => ({
+                              ...prev,
+                              pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, label: e.target.value } : x)),
+                            }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ color: '#dc2626', padding: '0 6px' }}
+                          onClick={() =>
+                            updateActiveSys((prev) => ({
+                              ...prev,
+                              pillars: (prev.pillars || []).filter((_, i) => i !== pIdx),
+                            }))
+                          }
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>X (mm)</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            value={pil.x}
+                            onChange={(e) =>
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, x: e.target.value } : x)),
+                              }))
+                            }
+                          />
+                        </label>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>Y (mm)</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            value={pil.y}
+                            onChange={(e) =>
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, y: e.target.value } : x)),
+                              }))
+                            }
+                          />
+                        </label>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>W (mm)</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            value={pil.w}
+                            onChange={(e) =>
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, w: e.target.value } : x)),
+                              }))
+                            }
+                          />
+                        </label>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>D (mm)</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            value={pil.h}
+                            onChange={(e) =>
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, h: e.target.value } : x)),
+                              }))
+                            }
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))
+                )}
+
                 {chosen && activeSys.doors.length > 0 && (
                   <div
                     style={{
@@ -1951,17 +2265,30 @@ export function CadLayoutPage({
 
             {/* 3. Total Width Scenarios + Bays & Per-Bay Width */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6, gap: 6 }}>
                 <strong style={{ fontSize: 12, color: '#0f172a' }}>3. WIDTH SPLIT &amp; BAYS (1170 / 915 / 750)</strong>
-                <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
-                  <input
-                    type="checkbox"
-                    checked={activeSys.autoBays && hasRoom}
-                    disabled={!hasRoom}
-                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoBays: e.target.checked })}
-                  />
-                  Auto Fit Room
-                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {hasRoom && !activeSys.autoBays && (
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      style={{ fontSize: 10, padding: '1px 6px', color: '#1d4ed8', borderColor: '#93c5fd' }}
+                      title="Keep your selected bay count/widths and auto-solve unit qty, orientation, and handles around them"
+                      onClick={() => applyBestMaxCapacityLayout(undefined, { lockBays: true, lockDepths: true })}
+                    >
+                      ★ Fit Units to Bays
+                    </button>
+                  )}
+                  <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
+                    <input
+                      type="checkbox"
+                      checked={activeSys.autoBays && hasRoom}
+                      disabled={!hasRoom}
+                      onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoBays: e.target.checked })}
+                    />
+                    Auto Fit Room
+                  </label>
+                </div>
               </div>
 
               {/* Total Width -> Best Scenario Solver */}
@@ -2155,17 +2482,30 @@ export function CadLayoutPage({
 
             {/* 4. Faces, Handles (200+600), Depths & Tracks */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6, gap: 6 }}>
                 <strong style={{ fontSize: 12, color: '#0f172a' }}>4. FACES, HANDLES (200+600) &amp; TRACKS</strong>
-                <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
-                  <input
-                    type="checkbox"
-                    checked={activeSys.autoUnits && hasRoom}
-                    disabled={!hasRoom}
-                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoUnits: e.target.checked })}
-                  />
-                  Auto Pack
-                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {hasRoom && !activeSys.autoUnits && (
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      style={{ fontSize: 10, padding: '1px 6px', color: '#1d4ed8', borderColor: '#93c5fd' }}
+                      title="Keep your chosen unit qty & depths and auto-solve best bays, direction & handle placement"
+                      onClick={() => applyBestMaxCapacityLayout(undefined, { lockUnits: true, lockDepths: true })}
+                    >
+                      ★ Fit Bays to Qty
+                    </button>
+                  )}
+                  <label style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: hasRoom ? '#0f172a' : '#94a3b8' }}>
+                    <input
+                      type="checkbox"
+                      checked={activeSys.autoUnits && hasRoom}
+                      disabled={!hasRoom}
+                      onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoUnits: e.target.checked })}
+                    />
+                    Auto Pack
+                  </label>
+                </div>
               </div>
 
               {activeSys.qtnFacesSummary && (
@@ -2544,6 +2884,16 @@ export function CadLayoutPage({
                     onClick={() => updateActiveSys({ handleSidePref: chosen.recommendedHandleSide!, selectedRankIdx: 0 })}
                   >
                     Fix: Move Handles to {chosen.orientation === 'horizontal' ? (chosen.recommendedHandleSide === 'start' ? 'Left' : 'Right') : (chosen.recommendedHandleSide === 'start' ? 'Bottom' : 'Top')}
+                  </button>
+                )}
+                {hasRoom && !isFinalLocked && chosen.validations.some((v) => v.status === 'error') && (
+                  <button
+                    type="button"
+                    className="btn primary xs"
+                    style={{ marginLeft: chosen.recommendedHandleSide && chosen.handleSide !== chosen.recommendedHandleSide ? 6 : 'auto', background: '#2563eb', borderColor: '#2563eb', fontSize: 10.5 }}
+                    onClick={() => applyBestMaxCapacityLayout(undefined, { lockDepths: true })}
+                  >
+                    ✨ Auto-Solve Best Fit (No Clash)
                   </button>
                 )}
               </div>

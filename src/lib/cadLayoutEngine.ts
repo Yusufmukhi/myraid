@@ -23,6 +23,14 @@ export interface DoorSpec {
   gap: number
 }
 
+export interface PillarSpec {
+  x: number
+  y: number
+  w: number
+  h: number
+  label?: string
+}
+
 export interface CompactorUnitSpec {
   label: string
   type: UnitType
@@ -54,6 +62,7 @@ export interface CompactorCadParams {
   roomY: number
   roomH: number
   doors: DoorSpec[]
+  pillars?: PillarSpec[]
   allowedBays: number[]
   autoBays: boolean
   manualBayWidths: number[]
@@ -85,7 +94,7 @@ export interface CompactorCadParams {
 }
 
 export interface CadValidationItem {
-  key: 'room_width' | 'room_length' | 'room_height' | 'doors' | 'handle_side' | 'aisle' | 'bays' | 'compartments' | 'tracks'
+  key: 'room_width' | 'room_length' | 'room_height' | 'doors' | 'pillars' | 'handle_side' | 'aisle' | 'bays' | 'compartments' | 'tracks'
   label: string
   status: 'ok' | 'warn' | 'error'
   message: string
@@ -134,6 +143,7 @@ export interface CompactorCadResult {
   totalShelves: number
   approxFiles: number
   doors: DoorSpec[]
+  pillars: PillarSpec[]
   clashes: string[]
   validations: CadValidationItem[]
   recommendedHandleSide?: 'start' | 'end' | null
@@ -236,6 +246,7 @@ function checkAllDoorCollisions(
   roomY: number,
   unitRects: Array<{ x1: number; y1: number; x2: number; y2: number; label: string }>,
   doors: DoorSpec[],
+  pillars: PillarSpec[] = [],
 ): string[] {
   const clashes: string[] = []
   for (let i = 0; i < doors.length; i++) {
@@ -245,6 +256,17 @@ function checkAllDoorCollisions(
     for (const r of unitRects) {
       if (rectsOverlap(z, r)) {
         clashes.push(`Door ${i + 1} (${d.wall}, ${d.width} mm + ${Number(d.gap) || 0} mm gap) interferes with ${r.label}!`)
+        break
+      }
+    }
+  }
+  for (let i = 0; i < pillars.length; i++) {
+    const p = pillars[i]
+    if (p.w <= 0 || p.h <= 0) continue
+    const pz = { x1: p.x, y1: p.y, x2: p.x + p.w, y2: p.y + p.h }
+    for (const r of unitRects) {
+      if (rectsOverlap(pz, r)) {
+        clashes.push(`Pillar ${p.label || `P${i + 1}`} (${p.w}×${p.h}) interferes with ${r.label}!`)
         break
       }
     }
@@ -452,6 +474,7 @@ function computePlacementAlongBayAxis(
   backGapMm: number,
   doors: DoorSpec[],
   handleDepthMm = 200,
+  pillars: PillarSpec[] = [],
 ) {
   const zones = doors.map((d) => ({ door: d, zone: getDoorSwingZone(d, roomX, roomY), depth: getDoorClearDepth(d) }))
   const wallSpan = orientation === 'vertical' ? roomY : roomX
@@ -472,6 +495,19 @@ function computePlacementAlongBayAxis(
     doorEndReserve = zones
       .filter((z) => z.door.wall === 'top' && z.depth > 0 && z.zone.x2 > unitMinDepthCoord + 5 && z.zone.x1 < unitMaxDepthCoord - 5)
       .reduce((mx, z) => Math.max(mx, z.depth), 0)
+  }
+
+  // Respect any pillar obstructing the unit band along the bay axis (left/right or bottom/top side pillars)
+  for (const pil of pillars) {
+    if (pil.w <= 0 || pil.h <= 0) continue
+    const pilDepth1 = orientation === 'horizontal' ? pil.y : pil.x
+    const pilDepth2 = orientation === 'horizontal' ? pil.y + pil.h : pil.x + pil.w
+    if (pilDepth2 <= unitMinDepthCoord + 5 || pilDepth1 >= unitMaxDepthCoord - 5) continue
+    const pilBay1 = orientation === 'horizontal' ? pil.x : pil.y
+    const pilBay2 = orientation === 'horizontal' ? pil.x + pil.w : pil.y + pil.h
+    const pilMid = (pilBay1 + pilBay2) * 0.5
+    if (pilMid <= wallSpan * 0.5) doorStartReserve = Math.max(doorStartReserve, pilBay2)
+    else doorEndReserve = Math.max(doorEndReserve, wallSpan - pilBay1)
   }
 
   const baseStartGap = handleSide === 'start' ? Math.max(200, totalHandleSpaceMm) : Math.max(100, backGapMm)
@@ -592,9 +628,43 @@ function solveCandidate(
     : null
 
   let dfmuCount = manualDfmuQty
+  const activePillars = (params.pillars || []).filter((p) => p.w > 0 && p.h > 0)
+  const pillarDepthReserveStart = (() => {
+    if (!hasRoom || !effectiveAutoUnits || activePillars.length === 0) return 0
+    const depthRunRaw = orientation === 'vertical' ? roomX : roomY
+    const bayWallRaw = orientation === 'vertical' ? roomY : roomX
+    // Check pillars that lie in the central compactor band (not already cleared near edges)
+    return activePillars.reduce((mx, p) => {
+      const d1 = orientation === 'vertical' ? p.x : p.y
+      const d2 = orientation === 'vertical' ? p.x + p.w : p.y + p.h
+      const b1 = orientation === 'vertical' ? p.y : p.x
+      const b2 = orientation === 'vertical' ? p.y + p.h : p.x + p.w
+      if (b2 > 400 && b1 < bayWallRaw - 400 && d2 < depthRunRaw * 0.45) {
+        return Math.max(mx, d2 + 20)
+      }
+      return mx
+    }, 0)
+  })()
+  const pillarDepthReserveEnd = (() => {
+    if (!hasRoom || !effectiveAutoUnits || activePillars.length === 0) return 0
+    const depthRunRaw = orientation === 'vertical' ? roomX : roomY
+    const bayWallRaw = orientation === 'vertical' ? roomY : roomX
+    return activePillars.reduce((mx, p) => {
+      const d1 = orientation === 'vertical' ? p.x : p.y
+      const b1 = orientation === 'vertical' ? p.y : p.x
+      const b2 = orientation === 'vertical' ? p.y + p.h : p.x + p.w
+      if (b2 > 400 && b1 < bayWallRaw - 400 && d1 > depthRunRaw * 0.55) {
+        return Math.max(mx, depthRunRaw - d1 + 20)
+      }
+      return mx
+    }, 0)
+  })()
+
   if (effectiveAutoUnits) {
     const depthRunRaw = orientation === 'vertical' ? roomX : roomY
-    const avail = Math.max(900, depthRunRaw - walkingMm)
+    const pillarReduce = aisleSide === 'start' ? pillarDepthReserveStart : pillarDepthReserveEnd
+    const effectiveAisleAvail = Math.max(walkingMm, pillarReduce)
+    const avail = Math.max(900, depthRunRaw - effectiveAisleAvail)
     const startConsume = hasStartSffu ? sffuDepth : 0
     if (endTypeMode === 'sfmu') dfmuCount = Math.max(0, Math.floor((avail - startConsume - sfmuDepth) / dfmuDepth))
     else if (endTypeMode === 'dfmu_door') dfmuCount = Math.max(0, Math.floor((avail - startConsume - dfmuDoorDepth) / dfmuDepth))
@@ -647,7 +717,7 @@ function solveCandidate(
   const mainMinD = !hasRoom ? packed.unitMinD : (mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD)
   const mainMaxD = !hasRoom ? packed.unitMaxD : (mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD)
 
-  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors, handleDepthMm)
+  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors, handleDepthMm, activePillars)
   const safeBaySpan = Math.max(750, env.bayEndLimit - env.bayStartOffset)
   const bayWidths = effectiveAutoBays
     ? (enumerateBayCombinations(safeBaySpan, allowedBays)[0]?.bayWidths || [allowedBays[0] || 915])
@@ -693,8 +763,8 @@ function solveCandidate(
         : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(effRoomY, bayEnd + handleDepthMm), label: 'Handle Swing' }
 
   const clashes =
-    hasRoom || activeDoors.length > 0
-      ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors)
+    hasRoom || activeDoors.length > 0 || activePillars.length > 0
+      ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors, activePillars)
       : []
   if (hasRoom) {
     const fitsRoomDepth = unitsDepthSum + walkingMm <= depthRunMm + 2
@@ -811,6 +881,18 @@ function solveCandidate(
           ? 'No door added (clear perimeter).'
           : `All ${activeDoors.length} ${activeDoors.length === 1 ? 'door' : 'doors'} clear — zero swing/gap interference.`),
     },
+    ...(activePillars.length > 0
+      ? [
+          {
+            key: 'pillars' as const,
+            label: 'Pillars / Columns',
+            status: clashes.some((c) => c.startsWith('Pillar')) ? ('error' as const) : ('ok' as const),
+            message:
+              clashes.find((c) => c.startsWith('Pillar')) ||
+              `All ${activePillars.length} ${activePillars.length === 1 ? 'pillar' : 'pillars'} clear — zero unit clash.`,
+          },
+        ]
+      : []),
     {
       key: 'handle_side',
       label: 'Handle Side & Access',
@@ -922,6 +1004,7 @@ function solveCandidate(
     totalShelves,
     approxFiles,
     doors,
+    pillars: activePillars,
     clashes: allClashes,
     validations,
     recommendedHandleSide,
@@ -1004,6 +1087,60 @@ export function solveCompactorCadLayouts(params: CompactorCadParams): CompactorC
     return b.approxFiles - a.approxFiles || b.bodies - a.bodies || (a.aisleSide === 'start' ? -1 : 1)
   })
   return candidates
+}
+
+export interface MaxCapacityOptimizationLocks {
+  lockDepths?: boolean
+  lockBays?: boolean
+  lockUnits?: boolean
+}
+
+/**
+ * Evaluates standard DFMU depths (610 / 762 / custom), orientations, handle sides, and end units
+ * around the user's locked preferences to find the highest Box-File-capacity clash-free layouts.
+ */
+export function autoOptimizeBestMaxFiles(
+  baseParams: CompactorCadParams,
+  locks: MaxCapacityOptimizationLocks = {},
+): CompactorCadResult[] {
+  const dfmuDepthCandidates = locks.lockDepths
+    ? [baseParams.dfmuDepth]
+    : Array.from(new Set([baseParams.dfmuDepth || 610, 610, 762].filter((d) => d >= 300)))
+  const allCandidates: CompactorCadResult[] = []
+  const seenKey = new Set<string>()
+
+  for (const dDepth of dfmuDepthCandidates) {
+    const candidateParams: CompactorCadParams = {
+      ...baseParams,
+      dfmuDepth: dDepth,
+      autoBays: locks.lockBays ? baseParams.autoBays : true,
+      autoUnits: locks.lockUnits ? baseParams.autoUnits : true,
+    }
+    const solved = solveCompactorCadLayouts(candidateParams)
+    for (const r of solved) {
+      const key = `${r.orientation}|${r.endTypeMode}|${r.aisleSide}|${r.handleSide}|${r.bayWidths.join('+')}|${r.units.map((u) => `${u.type}:${u.depth}`).join(',')}`
+      if (!seenKey.has(key)) {
+        seenKey.add(key)
+        allCandidates.push(r)
+      }
+    }
+  }
+
+  allCandidates.sort((a, b) => {
+    const aErr = a.validations.filter((v) => v.status === 'error').length
+    const bErr = b.validations.filter((v) => v.status === 'error').length
+    if (aErr !== bErr) return aErr - bErr
+    if ((a.clashes.length === 0) !== (b.clashes.length === 0)) return a.clashes.length === 0 ? -1 : 1
+    const aDoorMatch = a.recommendedHandleSide ? (a.handleSide === a.recommendedHandleSide ? 1 : 0) : 1
+    const bDoorMatch = b.recommendedHandleSide ? (b.handleSide === b.recommendedHandleSide ? 1 : 0) : 1
+    if (aDoorMatch !== bDoorMatch) return bDoorMatch - aDoorMatch
+    const aWarn = a.validations.filter((v) => v.status === 'warn').length
+    const bWarn = b.validations.filter((v) => v.status === 'warn').length
+    if (aWarn !== bWarn) return aWarn - bWarn
+    return b.approxFiles - a.approxFiles || b.bodies - a.bodies
+  })
+
+  return allCandidates
 }
 
 class DxfBuilder {
@@ -1427,6 +1564,27 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       dxf.text((dx1 + dx2) / 2, ry1 + (d.swing !== 'outward' ? leaf * 0.55 : -w * 0.45), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     }
   })
+
+  // Pillars / Columns inside room (hatched green wall box + cross diagonals + red label)
+  if (cfg.hasRoom && cfg.pillars && cfg.pillars.length > 0) {
+    cfg.pillars.forEach((pil, pIdx) => {
+      if (pil.w <= 0 || pil.h <= 0) return
+      const px1 = rx1 + pil.x
+      const py1 = ry1 + pil.y
+      const px2 = px1 + pil.w
+      const py2 = py1 + pil.h
+      dxf.rect(px1, py1, pil.w, pil.h, 'WALLS', 3)
+      drawWallHatchStrip(px1, py1, px2, py2, 95)
+      dxf.line(px1, py1, px2, py2, 'WALLS', 3)
+      dxf.line(px1, py2, px2, py1, 'WALLS', 3)
+      const pName = (pil.label || `P${pIdx + 1}`).trim()
+      dxf.text((px1 + px2) * 0.5, (py1 + py2) * 0.5, `${pName}:${pil.w}x${pil.h}`, 75, 'TEXT', {
+        color: 1,
+        hAlign: 1,
+        vAlign: 2,
+      })
+    })
+  }
 
   const drawHandle3Arm = (bx: number, by: number, nx: number, ny: number, depthMm = cfg.handleDepthMm || 200) => {
     const tx = -ny

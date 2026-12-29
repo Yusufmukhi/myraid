@@ -11531,6 +11531,118 @@ async function runAllTests() {
     logResult(164, 'CAD Save/Restore Persistence + Clean Doors/Elevation + 1726.dwg Isometric & Box File Replica', 'FAILED', (e as Error).message)
   }
 
+  // Test 165: Gemini AI Floor-Plan JSON Parser + Pillar Clearance/Rendering + Max-Files Auto-Optimizer
+  try {
+    const failures165: string[] = []
+    const { autoOptimizeBestMaxFiles: opt165, buildCompactorDxfString: dxf165, parseDxfEntities: parse165 } = await import('../src/lib/cadLayoutEngine')
+    const { parseAiRoomJson, loadCadGeminiKey, saveCadGeminiKey, CAD_GEMINI_KEY_PREFIX } = await import('../src/lib/cadAiExtractor')
+
+    // 1. parseAiRoomJson cleans fenced JSON and extracts room, doors, pillars
+    const parsedAi = parseAiRoomJson(
+      '```json\n{"roomX": 5400, "roomY": 4800, "roomH": 3100, "doors": [{"wall":"left","offset":200,"width":900,"swing":"inward","gap":150}], "pillars": [{"x":0,"y":0,"w":450,"h":450,"label":"COL1"}], "clientName": "Acme Corp", "drawingName": "Basement Store"}\n```',
+    )
+    if (
+      parsedAi.roomX !== 5400 ||
+      parsedAi.roomY !== 4800 ||
+      parsedAi.doors.length !== 1 ||
+      parsedAi.pillars.length !== 1 ||
+      parsedAi.pillars[0].label !== 'COL1' ||
+      parsedAi.clientName !== 'Acme Corp'
+    ) {
+      failures165.push(`AI room JSON parse mismatch: ${JSON.stringify(parsedAi)}`)
+    }
+
+    // 2. Gemini API key storage per org
+    const mem165: Record<string, string> = {}
+    const origW165 = (globalThis as any).window
+    const origL165 = (globalThis as any).localStorage
+    ;(globalThis as any).window = {}
+    ;(globalThis as any).localStorage = {
+      getItem: (k: string) => (k in mem165 ? mem165[k] : null),
+      setItem: (k: string, v: string) => { mem165[k] = String(v) },
+      removeItem: (k: string) => { delete mem165[k] },
+    }
+    try {
+      saveCadGeminiKey('orgAI', 'AIzaTestKey123')
+      if (loadCadGeminiKey('orgAI') !== 'AIzaTestKey123' || mem165[`${CAD_GEMINI_KEY_PREFIX}orgAI`] !== 'AIzaTestKey123') {
+        failures165.push('Gemini API key storage helper failed')
+      }
+    } finally {
+      ;(globalThis as any).window = origW165
+      ;(globalThis as any).localStorage = origL165
+    }
+
+    // 3. Pillar collision avoidance & max-files optimizer + DXF pillar hatch
+    const optResults = opt165({
+      roomX: 5400,
+      roomY: 5000,
+      roomH: 3000,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'left', offset: 150, width: 900, swing: 'inward', gap: 150 }],
+      pillars: [{ x: 4950, y: 2000, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      orientationPref: 'auto',
+      aisleSidePref: 'auto',
+      handleSidePref: 'auto',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'auto',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'AI Client',
+      dwgNo: 'AI-101',
+    })
+    const topPlan = optResults[0]
+    const pillarVal = topPlan?.validations.find((v) => v.key === 'pillars')
+    const rawPillarDxf = topPlan ? dxf165(topPlan) : ''
+    const parsedPillarDxf = parse165(rawPillarDxf)
+    if (
+      !topPlan ||
+      topPlan.clashes.length > 0 ||
+      topPlan.approxFiles < 1000 ||
+      !pillarVal ||
+      pillarVal.status !== 'ok' ||
+      !rawPillarDxf.includes('P1:450x450') ||
+      !parsedPillarDxf.layers.includes('WALLS')
+    ) {
+      failures165.push(
+        `Pillar optimization or DXF render failed: clashes=${JSON.stringify(topPlan?.clashes)}, files=${topPlan?.approxFiles}, pillarVal=${JSON.stringify(pillarVal)}`,
+      )
+    }
+
+    const cadSrc165 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (
+      !cadSrc165.includes('Upload Plan') ||
+      !cadSrc165.includes('+ Add Pillar') ||
+      !cadSrc165.includes('Auto Max Files') ||
+      !cadSrc165.includes('Auto-Solve Best Fit')
+    ) {
+      failures165.push('CadLayoutPage missing AI upload, Add Pillar, Auto Max Files, or Auto-Solve UI controls')
+    }
+
+    if (failures165.length === 0) {
+      logResult(165, 'Gemini AI Floor Plan Extractor, Pillars Clearance & Max-Files Auto-Optimizer', 'PASSED',
+        `Verified AI room/door/pillar JSON parser, per-org Gemini key helper, pillar-clearing Max-Files optimizer (${topPlan.approxFiles} files, zero clashes), and P1:450x450 hatched DXF pillar rendering.`)
+    } else {
+      logResult(165, 'Gemini AI Floor Plan Extractor, Pillars Clearance & Max-Files Auto-Optimizer', 'FAILED', failures165.join(' | '))
+    }
+  } catch (e) {
+    logResult(165, 'Gemini AI Floor Plan Extractor, Pillars Clearance & Max-Files Auto-Optimizer', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

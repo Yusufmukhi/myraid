@@ -10,6 +10,14 @@ export interface EditableDoorSpec {
   gap: string
 }
 
+export interface EditablePillarSpec {
+  x: string
+  y: string
+  w: string
+  h: string
+  label?: string
+}
+
 export interface CadSystemState {
   systemName: string
   roomX: string
@@ -20,6 +28,7 @@ export interface CadSystemState {
   baseTrackMm: string
   totalWidthInput: string
   doors: EditableDoorSpec[]
+  pillars?: EditablePillarSpec[]
   autoBays: boolean
   allowedBays: number[]
   manualBayWidths: string[]
