@@ -11975,6 +11975,83 @@ async function runAllTests() {
     logResult(168, 'Max 6-Bay Manufacturing Limit & Pillar-Aligned DFFU + Dual-Side Walking Aisle', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 169: Full-Run Right-Handle Pillar Corridor Optimization & 2-Zone / Pillar-DFFU Best Productivity Showcase
+  // -------------------------------------------------------------------------
+  try {
+    const { autoOptimizeBestMaxFiles: opt169 } = await import('../src/lib/cadLayoutEngine')
+    const failures169: string[] = []
+
+    const exactScreenshotRoom = {
+      roomX: 6706,
+      roomY: 14630,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'right' as const, offset: 13700, width: 900, swing: 'inward' as const, gap: 0 }],
+      pillars: [{ x: 4460, y: 4572, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'auto' as const,
+      aisleSidePref: 'auto' as const,
+      handleSidePref: 'auto' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'auto' as const,
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Productivity Room',
+      dwgNo: 'MSSLP/26-27/169',
+    }
+
+    const candidates169 = opt169(exactScreenshotRoom, { lockDepths: true }).filter(
+      (r) => r.clashes.length === 0 && r.validations.every((v) => v.status !== 'error'),
+    )
+    const best169 = candidates169[0]
+    const fullRunRight = candidates169.find(
+      (r) => r.orientation === 'horizontal' && r.handleSide === 'end' && !r.usePostPillarSpace && !r.splitAtPillarAsDffu,
+    )
+    const pillarDffuRight = candidates169.find(
+      (r) => r.orientation === 'horizontal' && r.handleSide === 'end' && r.splitAtPillarAsDffu,
+    )
+
+    if (!best169 || best169.bodies < 170 || best169.handleSide !== 'end' || best169.orientation !== 'horizontal') {
+      failures169.push(`Expected top layout to beat 60-body vertical (>=170 bodies, H, Right handles), got: ${best169 ? `${best169.bodies} bodies, ${best169.orientation}, h=${best169.handleSide}` : 'none'}`)
+    }
+    if (!fullRunRight || fullRunRight.bodies < 160 || fullRunRight.bayWidths.length > 6) {
+      failures169.push(`Expected Full-Run Horizontal Hdl-R >=160 bodies & <=6 bays, got: ${fullRunRight ? `${fullRunRight.bodies} bodies, ${fullRunRight.bayWidths.length}B` : 'none'}`)
+    }
+    if (!pillarDffuRight || pillarDffuRight.bodies < 140) {
+      failures169.push(`Expected Pillar-DFFU Horizontal Hdl-R >=140 bodies, got: ${pillarDffuRight ? `${pillarDffuRight.bodies} bodies` : 'none'}`)
+    }
+
+    const cadSrc169 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc169.includes('topProductivityOptions') || !cadSrc169.includes('Best Productivity:')) {
+      failures169.push('CadLayoutPage missing topProductivityOptions 1-click showcase strip')
+    }
+
+    if (failures169.length === 0) {
+      logResult(169, 'Full-Run Right-Handle Pillar Corridor & Multi-Option Productivity Optimizer', 'PASSED',
+        `Verified 6706x14630 P1(4460,4572) finds #1 Best (${best169?.bodies} bodies / ${best169?.approxFiles} files, Hdl-R), Full-Run (${fullRunRight?.bodies} bodies), and Pillar-DFFU (${pillarDffuRight?.bodies} bodies) with 0 clashes vs old 60-body vertical.`)
+    } else {
+      logResult(169, 'Full-Run Right-Handle Pillar Corridor & Multi-Option Productivity Optimizer', 'FAILED', failures169.join(' | '))
+    }
+  } catch (e) {
+    logResult(169, 'Full-Run Right-Handle Pillar Corridor & Multi-Option Productivity Optimizer', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

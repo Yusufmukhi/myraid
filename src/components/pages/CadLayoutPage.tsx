@@ -349,13 +349,18 @@ export function CadLayoutPage({
         handleSidePref: 'auto',
         endUnitPref: locks.lockUnits ? targetSys.endUnitPref : 'auto',
       }
-      const baseParams = buildParamsForSystem(
+      const rawBaseParams = buildParamsForSystem(
         preparedSys,
         cName ?? clientName,
         dNo ?? dwgNo,
         isMultiSystem,
         dName ?? drawingName,
       )
+      const baseParams: CompactorCadParams = {
+        ...rawBaseParams,
+        usePostPillarSpace: targetSys.splitAtPillarAsDffu ? false : undefined,
+        splitAtPillarAsDffu: targetSys.splitAtPillarAsDffu ? true : undefined,
+      }
       const bestCandidates = autoOptimizeBestMaxFiles(baseParams, locks)
       const best = bestCandidates[0]
       if (!best) return { nextSys: preparedSys, best: null as CompactorCadResult | null }
@@ -567,6 +572,64 @@ export function CadLayoutPage({
   const chosen = activeBundle?.chosen
 
   const hasRoom = parseNonNeg(activeSys.roomX, 0) > 0 && parseNonNeg(activeSys.roomY, 0) > 0
+
+  const topProductivityOptions = useMemo(() => {
+    if (!hasRoom) return [] as Array<{ tag: string; result: CompactorCadResult }>
+    const base = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
+    const explored = autoOptimizeBestMaxFiles(
+      {
+        ...base,
+        orientationPref: 'auto',
+        aisleSidePref: 'auto',
+        handleSidePref: 'auto',
+        endUnitPref: 'auto',
+        autoBays: true,
+        autoUnits: true,
+        usePostPillarSpace: undefined,
+        splitAtPillarAsDffu: undefined,
+      },
+      { lockDepths: true },
+    ).filter((r) => r.clashes.length === 0 && r.validations.every((v) => v.status !== 'error'))
+
+    const picks: Array<{ tag: string; result: CompactorCadResult }> = []
+    const usedSig = new Set<string>()
+    const addPick = (tag: string, item?: CompactorCadResult) => {
+      if (!item) return
+      const sig = `${item.orientation}|${item.handleSide}|${item.splitAtPillarAsDffu}|${item.usePostPillarSpace}|${item.bodies}|${item.bayWidths.join('+')}`
+      if (usedSig.has(sig)) return
+      usedSig.add(sig)
+      picks.push({ tag, result: item })
+    }
+
+    addPick('Best Max', explored[0])
+    addPick('Full-Run Hdl-R', explored.find((r) => r.orientation === 'horizontal' && r.handleSide === 'end' && !r.usePostPillarSpace && !r.splitAtPillarAsDffu))
+    addPick('Pillar DFFU', explored.find((r) => r.splitAtPillarAsDffu && r.handleSide === 'end') || explored.find((r) => r.splitAtPillarAsDffu))
+    addPick('2-Zone Full', explored.find((r) => r.usePostPillarSpace && !r.splitAtPillarAsDffu))
+    addPick('Hdl Right', explored.find((r) => r.orientation === 'horizontal' && r.handleSide === 'end'))
+    return picks.slice(0, 4)
+  }, [hasRoom, activeSys, clientName, dwgNo, isMultiSystem, drawingName])
+
+  const applyProductivityOption = useCallback(
+    (opt: CompactorCadResult) => {
+      if (isFinalLocked) return
+      updateActiveSys((prev) => ({
+        ...prev,
+        autoBays: false,
+        manualBayWidths: opt.bayWidths.map(String),
+        autoUnits: false,
+        manualDfmuQty: String(opt.dfmuCount),
+        orientationPref: opt.orientation,
+        aisleSidePref: opt.aisleSide,
+        handleSidePref: opt.handleSide,
+        endUnitPref: opt.endTypeMode,
+        splitParts: String(opt.splitParts || 1),
+        splitAtPillarAsDffu: opt.splitAtPillarAsDffu,
+        usePostPillarSpace: opt.usePostPillarSpace,
+        selectedRankIdx: 0,
+      }))
+    },
+    [isFinalLocked, updateActiveSys],
+  )
 
   const bayLimitMm = useMemo(() => {
     const targetW = parseNonNeg(activeSys.totalWidthInput, 0)
@@ -3156,6 +3219,43 @@ export function CadLayoutPage({
               </div>
             )}
           </div>
+
+          {topProductivityOptions.length > 0 && !isFinalLocked && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed #e2e8f0' }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>Best Productivity:</span>
+              {topProductivityOptions.map(({ tag, result: opt }, idx) => {
+                const isActiveOpt =
+                  chosen &&
+                  chosen.orientation === opt.orientation &&
+                  chosen.handleSide === opt.handleSide &&
+                  chosen.bodies === opt.bodies &&
+                  chosen.splitAtPillarAsDffu === opt.splitAtPillarAsDffu &&
+                  chosen.usePostPillarSpace === opt.usePostPillarSpace
+                const hdlTag =
+                  opt.orientation === 'horizontal'
+                    ? (opt.handleSide === 'end' ? 'Hdl-R' : 'Hdl-L')
+                    : (opt.handleSide === 'end' ? 'Hdl-Top' : 'Hdl-Bot')
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => applyProductivityOption(opt)}
+                    className={isActiveOpt ? 'btn primary xs' : 'btn ghost xs'}
+                    style={{
+                      fontSize: 11,
+                      padding: '3px 8px',
+                      borderColor: isActiveOpt ? '#1d4ed8' : '#cbd5e1',
+                      fontWeight: isActiveOpt ? 700 : 600,
+                    }}
+                    title={`${opt.optionTitle} — ${opt.bayWidths.join('+')} mm (${opt.approxFiles} Files)`}
+                  >
+                    {idx === 0 ? '★ ' : ''}
+                    {tag}: {opt.bodies} Body · {opt.bayWidths.length}B · {hdlTag} ({opt.approxFiles}F)
+                  </button>
+                )
+              })}
+            </div>
+          )}
 
           {/* Real-World Engineering Validation Strip (every rule checked live) */}
           {chosen && (

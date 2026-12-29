@@ -867,6 +867,7 @@ function solveCandidate(
   handleSide: 'start' | 'end',
   labelPrefix: string,
   walkingOverride: number | null = null,
+  ignoreDepthPillarClip = false,
 ): CompactorCadResult {
   const {
     roomX,
@@ -934,7 +935,9 @@ function solveCandidate(
   const fallbackBaySpan = (bayWidthsTemp || [915]).reduce((a, b) => a + b, 0)
 
   // Detect if any non-divider pillar restricts the primary depth run before/after it along the unit track zone
-  const depthBlockingPillars = usePillarAsDffu && divPil ? activePillars.filter((p) => p !== divPil) : activePillars
+  const depthBlockingPillars = ignoreDepthPillarClip || (usePillarAsDffu && divPil)
+    ? (ignoreDepthPillarClip ? [] : activePillars.filter((p) => p !== divPil))
+    : activePillars
   const blockingEndPillar = hasRoom
     ? depthBlockingPillars
         .filter((p) => {
@@ -1488,8 +1491,19 @@ export function solveCompactorCadLayouts(params: CompactorCadParams): CompactorC
   const handleSides: Array<'start' | 'end'> = params.handleSidePref === 'auto' ? ['end', 'start'] : [params.handleSidePref]
   const endModes: Array<Exclude<EndUnitPref, 'auto'>> =
     params.endUnitPref === 'auto' ? ['sfmu', 'dfmu_door', 'dual_sffu'] : [params.endUnitPref]
+  const hasPillars = Boolean((params.pillars || []).some((p) => p.w > 0 && p.h > 0))
+  const clipModes: boolean[] = hasPillars && !params.splitAtPillarAsDffu ? [true, false] : [false]
 
   const candidates: CompactorCadResult[] = []
+  const seenCandKey = new Set<string>()
+  const pushUnique = (c: CompactorCadResult) => {
+    const key = `${c.orientation}|${c.endTypeMode}|${c.aisleSide}|${c.handleSide}|${c.usePostPillarSpace}|${c.splitAtPillarAsDffu}|${c.bayWidths.join('+')}|${c.units.map((u) => `${u.label}:${u.depth}`).join(',')}|${c.aisleWidthMm}`
+    if (!seenCandKey.has(key)) {
+      seenCandKey.add(key)
+      candidates.push(c)
+    }
+  }
+
   for (const orient of orientations) {
     for (const aSide of aisleSides) {
       for (const hSide of handleSides) {
@@ -1500,7 +1514,11 @@ export function solveCompactorCadLayouts(params: CompactorCadParams): CompactorC
             orient === 'horizontal'
               ? `${aSide === 'start' ? 'Aisle-Bot' : 'Aisle-Top'} · Hdl-${hSide === 'start' ? 'L' : 'R'}`
               : `${aSide === 'start' ? 'Aisle-L' : 'Aisle-R'} · Hdl-${hSide === 'start' ? 'Bot' : 'Top'}`
-          candidates.push(solveCandidate(params, orient, em, aSide, hSide, `${oriLabel} · ${emLabel} (${dirTag})`))
+
+          for (const noDepthClip of clipModes) {
+            const tag = noDepthClip ? `${oriLabel} · ${emLabel} (${dirTag} · Full-Run)` : `${oriLabel} · ${emLabel} (${dirTag})`
+            pushUnique(solveCandidate(params, orient, em, aSide, hSide, tag, null, noDepthClip))
+          }
 
           if (params.autoUnits && params.roomX > 0 && params.roomY > 0) {
             let aisleNeeded = params.walkingMm
@@ -1532,7 +1550,12 @@ export function solveCompactorCadLayouts(params: CompactorCadParams): CompactorC
             }
             const depthRunMm = orient === 'vertical' ? params.roomX : params.roomY
             if (aisleNeeded > params.walkingMm + 5 && aisleNeeded <= depthRunMm - 950) {
-              candidates.push(solveCandidate(params, orient, em, aSide, hSide, `${oriLabel} · ${emLabel} (${dirTag}, Gap-Aisle)`, aisleNeeded))
+              for (const noDepthClip of clipModes) {
+                const tag = noDepthClip
+                  ? `${oriLabel} · ${emLabel} (${dirTag}, Gap-Aisle · Full-Run)`
+                  : `${oriLabel} · ${emLabel} (${dirTag}, Gap-Aisle)`
+                pushUnique(solveCandidate(params, orient, em, aSide, hSide, tag, aisleNeeded, noDepthClip))
+              }
             }
           }
         }
@@ -1576,24 +1599,29 @@ export function autoOptimizeBestMaxFiles(
   const hasPillars = Boolean((baseParams.pillars || []).some((p) => p.w > 0 && p.h > 0))
   const postPillarVariants =
     hasPillars && baseParams.usePostPillarSpace === undefined ? [true, false] : [Boolean(baseParams.usePostPillarSpace)]
+  const splitDffuVariants =
+    hasPillars && baseParams.splitAtPillarAsDffu === undefined ? [false, true] : [Boolean(baseParams.splitAtPillarAsDffu)]
   const allCandidates: CompactorCadResult[] = []
   const seenKey = new Set<string>()
 
   for (const dDepth of dfmuDepthCandidates) {
-    for (const postPillar of postPillarVariants) {
-      const candidateParams: CompactorCadParams = {
-        ...baseParams,
-        dfmuDepth: dDepth,
-        usePostPillarSpace: postPillar,
-        autoBays: locks.lockBays ? baseParams.autoBays : true,
-        autoUnits: locks.lockUnits ? baseParams.autoUnits : true,
-      }
-      const solved = solveCompactorCadLayouts(candidateParams)
-      for (const r of solved) {
-        const key = `${r.orientation}|${r.endTypeMode}|${r.aisleSide}|${r.aisleGapMode}|${r.splitParts}|${r.splitAtPillarAsDffu}|${r.usePostPillarSpace}|${r.handleSide}|${r.bayWidths.join('+')}|${r.units.map((u) => `${u.type}:${u.depth}`).join(',')}`
-        if (!seenKey.has(key)) {
-          seenKey.add(key)
-          allCandidates.push(r)
+    for (const splitDffu of splitDffuVariants) {
+      for (const postPillar of (splitDffu ? [false] : postPillarVariants)) {
+        const candidateParams: CompactorCadParams = {
+          ...baseParams,
+          dfmuDepth: dDepth,
+          splitAtPillarAsDffu: splitDffu,
+          usePostPillarSpace: postPillar,
+          autoBays: locks.lockBays ? baseParams.autoBays : true,
+          autoUnits: locks.lockUnits ? baseParams.autoUnits : true,
+        }
+        const solved = solveCompactorCadLayouts(candidateParams)
+        for (const r of solved) {
+          const key = `${r.orientation}|${r.endTypeMode}|${r.aisleSide}|${r.aisleGapMode}|${r.splitParts}|${r.splitAtPillarAsDffu}|${r.usePostPillarSpace}|${r.handleSide}|${r.bayWidths.join('+')}|${r.units.map((u) => `${u.type}:${u.depth}`).join(',')}`
+          if (!seenKey.has(key)) {
+            seenKey.add(key)
+            allCandidates.push(r)
+          }
         }
       }
     }
