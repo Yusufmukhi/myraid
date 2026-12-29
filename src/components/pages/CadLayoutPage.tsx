@@ -92,7 +92,7 @@ function createDefaultSystemState(index = 0, name?: string): CadSystemState {
     includeStartSffu: true,
     orientationPref: 'horizontal',
     aisleSidePref: 'start',
-    handleSidePref: 'end',
+    handleSidePref: 'auto',
     handleDepthMm: '200',
     handleGapMm: '600',
     backGapMm: '100',
@@ -597,7 +597,7 @@ export function CadLayoutPage({
         autoUnits: false,
         orientationPref: 'horizontal',
         aisleSidePref: 'start',
-        handleSidePref: 'end',
+        handleSidePref: 'auto',
       }))
       return
     }
@@ -688,7 +688,7 @@ export function CadLayoutPage({
         includeStartSffu: specs.includeStartSffu,
         orientationPref: 'horizontal',
         aisleSidePref: 'start',
-        handleSidePref: 'end',
+        handleSidePref: 'auto',
         handleDepthMm: '200',
         handleGapMm: '600',
         backGapMm: '',
@@ -2363,10 +2363,104 @@ export function CadLayoutPage({
                 <span className="chip sm font-mono" style={{ background: '#f8fafc', color: '#334155', border: '1px solid #cbd5e1' }}>
                   H {chosen.heightMm} ({chosen.compartments}×{Math.round(chosen.compartmentPitchMm)})
                 </span>
-                <span className="tiny muted">Scroll to Zoom · Drag to Pan</span>
+                  {(() => {
+                    const errCount = chosen.validations.filter((v) => v.status === 'error').length
+                    const warnCount = chosen.validations.filter((v) => v.status === 'warn').length
+                    return (
+                      <span
+                        className="chip sm font-mono"
+                        style={{
+                          background: errCount > 0 ? '#fef2f2' : warnCount > 0 ? '#fffbeb' : '#f0fdf4',
+                          color: errCount > 0 ? '#b91c1c' : warnCount > 0 ? '#b45309' : '#166534',
+                          border: `1px solid ${errCount > 0 ? '#fecaca' : warnCount > 0 ? '#fde68a' : '#bbf7d0'}`,
+                          fontWeight: 700,
+                        }}
+                      >
+                        {errCount > 0
+                          ? `✕ ${errCount} Error${errCount > 1 ? 's' : ''}`
+                          : warnCount > 0
+                            ? `⚠ ${warnCount} Warning${warnCount > 1 ? 's' : ''}`
+                            : `✓ ${chosen.validations.length}/${chosen.validations.length} Valid`}
+                      </span>
+                    )
+                  })()}
+                  <span className="tiny muted">Scroll to Zoom · Drag to Pan</span>
               </div>
             )}
           </div>
+
+          {/* Real-World Engineering Validation Strip (every rule checked live) */}
+          {chosen && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                padding: '7px 10px',
+                borderRadius: 8,
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                {chosen.validations.map((v) => {
+                  const bg = v.status === 'error' ? '#fef2f2' : v.status === 'warn' ? '#fffbeb' : '#f0fdf4'
+                  const fg = v.status === 'error' ? '#991b1b' : v.status === 'warn' ? '#92400e' : '#166534'
+                  const bd = v.status === 'error' ? '#fecaca' : v.status === 'warn' ? '#fde68a' : '#bbf7d0'
+                  const icon = v.status === 'error' ? '✕' : v.status === 'warn' ? '⚠' : '✓'
+                  return (
+                    <span
+                      key={v.key}
+                      title={v.message}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        padding: '2px 7px',
+                        borderRadius: 6,
+                        background: bg,
+                        color: fg,
+                        border: `1px solid ${bd}`,
+                      }}
+                    >
+                      <span>{icon}</span>
+                      <span>{v.label}</span>
+                    </span>
+                  )
+                })}
+                {chosen.recommendedHandleSide && chosen.handleSide !== chosen.recommendedHandleSide && !isFinalLocked && (
+                  <button
+                    type="button"
+                    className="btn primary xs"
+                    style={{ marginLeft: 'auto', background: '#d97706', borderColor: '#d97706', fontSize: 10.5 }}
+                    onClick={() => updateActiveSys({ handleSidePref: chosen.recommendedHandleSide!, selectedRankIdx: 0 })}
+                  >
+                    Fix: Move Handles to {chosen.orientation === 'horizontal' ? (chosen.recommendedHandleSide === 'start' ? 'Left' : 'Right') : (chosen.recommendedHandleSide === 'start' ? 'Bottom' : 'Top')}
+                  </button>
+                )}
+              </div>
+              {chosen.validations.some((v) => v.status !== 'ok') && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  {chosen.validations
+                    .filter((v) => v.status !== 'ok')
+                    .map((v) => (
+                      <div
+                        key={v.key}
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: v.status === 'error' ? '#b91c1c' : '#b45309',
+                        }}
+                      >
+                        {v.status === 'error' ? '✕' : '⚠'} <strong>{v.label}:</strong> {v.message}
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div
             style={{

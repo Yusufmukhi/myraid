@@ -84,6 +84,13 @@ export interface CompactorCadParams {
   drawingName?: string
 }
 
+export interface CadValidationItem {
+  key: 'room_width' | 'room_length' | 'room_height' | 'doors' | 'handle_side' | 'aisle' | 'bays' | 'compartments' | 'tracks'
+  label: string
+  status: 'ok' | 'warn' | 'error'
+  message: string
+}
+
 export interface CompactorCadResult {
   optionTitle: string
   systemLabel?: string
@@ -128,6 +135,8 @@ export interface CompactorCadResult {
   approxFiles: number
   doors: DoorSpec[]
   clashes: string[]
+  validations: CadValidationItem[]
+  recommendedHandleSide?: 'start' | 'end' | null
   trackCount: number
   trackSideOffset: number
   trackOffsets: number[]
@@ -442,6 +451,7 @@ function computePlacementAlongBayAxis(
   totalHandleSpaceMm: number,
   backGapMm: number,
   doors: DoorSpec[],
+  handleDepthMm = 200,
 ) {
   const zones = doors.map((d) => ({ door: d, zone: getDoorSwingZone(d, roomX, roomY), depth: getDoorClearDepth(d) }))
   const wallSpan = orientation === 'vertical' ? roomY : roomX
@@ -466,8 +476,10 @@ function computePlacementAlongBayAxis(
 
   const baseStartGap = handleSide === 'start' ? Math.max(200, totalHandleSpaceMm) : Math.max(100, backGapMm)
   const baseEndGap = handleSide === 'end' ? Math.max(200, totalHandleSpaceMm) : Math.max(100, backGapMm)
-  const bayStartOffset = Math.max(baseStartGap, doorStartReserve > 0 ? doorStartReserve + 100 : 100)
-  const bayEndClear = Math.max(baseEndGap, doorEndReserve > 0 ? doorEndReserve + 100 : 100)
+  const startHandleClear = handleSide === 'start' ? Math.max(100, handleDepthMm) : 100
+  const endHandleClear = handleSide === 'end' ? Math.max(100, handleDepthMm) : 100
+  const bayStartOffset = Math.max(baseStartGap, doorStartReserve > 0 ? doorStartReserve + startHandleClear : 100)
+  const bayEndClear = Math.max(baseEndGap, doorEndReserve > 0 ? doorEndReserve + endHandleClear : 100)
   const bayEndLimit = wallSpan - bayEndClear
   return { bayStartOffset, bayEndLimit }
 }
@@ -635,7 +647,7 @@ function solveCandidate(
   const mainMinD = !hasRoom ? packed.unitMinD : (mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD)
   const mainMaxD = !hasRoom ? packed.unitMaxD : (mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD)
 
-  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors)
+  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors, handleDepthMm)
   const safeBaySpan = Math.max(750, env.bayEndLimit - env.bayStartOffset)
   const bayWidths = effectiveAutoBays
     ? (enumerateBayCombinations(safeBaySpan, allowedBays)[0]?.bayWidths || [allowedBays[0] || 915])
@@ -695,6 +707,175 @@ function solveCandidate(
   const handleAfterMm = Math.max(0, Math.round(handleClearMm - handleDepthMm))
   const trackOffsets = computeTrackPositions(systemSpan, trackCount, trackSideOffset)
 
+  // Real-world door-to-handle accessibility & engineering validation checks
+  let recommendedHandleSide: 'start' | 'end' | null = null
+  if (hasRoom && activeDoors.length > 0) {
+    if (orientation === 'horizontal') {
+      const hasLeftDoor = activeDoors.some((d) => d.wall === 'left')
+      const hasRightDoor = activeDoors.some((d) => d.wall === 'right')
+      if (hasLeftDoor && !hasRightDoor) recommendedHandleSide = 'start'
+      else if (hasRightDoor && !hasLeftDoor) recommendedHandleSide = 'end'
+      else if (!hasLeftDoor && !hasRightDoor) {
+        const avgMidX = activeDoors.reduce((s, d) => s + d.offset + d.width / 2, 0) / activeDoors.length
+        recommendedHandleSide = avgMidX <= effRoomX / 2 ? 'start' : 'end'
+      }
+    } else {
+      const hasBotDoor = activeDoors.some((d) => d.wall === 'bottom')
+      const hasTopDoor = activeDoors.some((d) => d.wall === 'top')
+      if (hasBotDoor && !hasTopDoor) recommendedHandleSide = 'start'
+      else if (hasTopDoor && !hasBotDoor) recommendedHandleSide = 'end'
+      else if (!hasBotDoor && !hasTopDoor) {
+        const avgMidY = activeDoors.reduce((s, d) => s + d.offset + d.width / 2, 0) / activeDoors.length
+        recommendedHandleSide = avgMidY <= effRoomY / 2 ? 'start' : 'end'
+      }
+    }
+  }
+
+  const outOfWallDoorMsg: string[] = []
+  if (hasRoom) {
+    activeDoors.forEach((d, idx) => {
+      const wallMax = d.wall === 'left' || d.wall === 'right' ? effRoomY : effRoomX
+      if (d.offset < 0 || d.offset + d.width > wallMax + 1) {
+        outOfWallDoorMsg.push(`Door ${idx + 1} (${d.wall}, ${d.offset}..${d.offset + d.width} mm) extends outside ${wallMax} mm wall!`)
+      }
+    })
+  }
+  const allClashes = [...clashes, ...outOfWallDoorMsg]
+
+  const fitsRoomWidth = !hasRoom || (bayStart >= 98 && bayEnd + 100 <= bayWallLen + 2)
+  const fitsRoomLength = !hasRoom || unitsDepthSum + walkingMm <= depthRunMm + 2
+  const fitsCeiling = !(hasRoom && params.roomH && params.roomH > 0 && heightMm + topClearMm > params.roomH + 1)
+  const bayOutOfRange = bayWidths.find((bw) => bw < 450 || bw > 1500)
+  const minTrackGap =
+    trackOffsets.length >= 2
+      ? Math.min(...trackOffsets.slice(1).map((v, i) => v - trackOffsets[i]))
+      : 0
+
+  const handleSideHuman =
+    orientation === 'horizontal' ? (handleSide === 'start' ? 'Left' : 'Right') : handleSide === 'start' ? 'Bottom' : 'Top'
+  const recSideHuman =
+    recommendedHandleSide === null
+      ? null
+      : orientation === 'horizontal'
+        ? recommendedHandleSide === 'start'
+          ? 'Left'
+          : 'Right'
+        : recommendedHandleSide === 'start'
+          ? 'Bottom'
+          : 'Top'
+
+  const doorAccessMismatch = Boolean(hasRoom && recommendedHandleSide && handleSide !== recommendedHandleSide)
+  const minHandleWalk = handleDepthMm + 400
+  const hardHandleMin = handleDepthMm + 250
+
+  const validations: CadValidationItem[] = [
+    {
+      key: 'room_width',
+      label: 'Room / Track Width',
+      status: fitsRoomWidth ? 'ok' : 'error',
+      message: fitsRoomWidth
+        ? hasRoom
+          ? `Fits ${bayWallLen} mm wall (${systemSpan} mm bays + 200 mm track overhangs).`
+          : `Open-floor width ${systemSpan} mm (${systemSpan + 200} mm total tracks).`
+        : `Bays + tracks (${bayStart - 100}..${bayEnd + 100} mm) exceed ${bayWallLen} mm wall!`,
+    },
+    {
+      key: 'room_length',
+      label: 'Units + Aisle Length',
+      status: fitsRoomLength ? 'ok' : 'error',
+      message: fitsRoomLength
+        ? `${units.length} units (${unitsDepthSum} mm) + ${aisleBox.width} mm aisle fit inside ${depthRunMm} mm.`
+        : `Units (${unitsDepthSum} mm) + walking aisle (${walkingMm} mm) = ${unitsDepthSum + walkingMm} mm exceeds ${depthRunMm} mm!`,
+    },
+    {
+      key: 'room_height',
+      label: 'Height & Ceiling',
+      status: heightMm < 1200 || bodyH < 400 || !fitsCeiling ? 'error' : 'ok',
+      message:
+        heightMm < 1200
+          ? `Total height ${heightMm} mm is below realistic 1200 mm minimum.`
+          : bodyH < 400
+            ? `Body height ${bodyH} mm is too small after deducting ${baseTrackMm} mm base/track.`
+            : !fitsCeiling
+              ? `Compactor (${heightMm} mm) + ${topClearMm} mm clearance exceeds ${params.roomH} mm ceiling!`
+              : `${heightMm} mm total (${bodyH} mm body, ${baseTrackMm} mm trolley/track).`,
+    },
+    {
+      key: 'doors',
+      label: 'Door Swing & Clearance',
+      status: outOfWallDoorMsg.length > 0 || clashes.some((c) => c.startsWith('Door')) ? 'error' : 'ok',
+      message:
+        outOfWallDoorMsg[0] ||
+        clashes.find((c) => c.startsWith('Door')) ||
+        (activeDoors.length === 0
+          ? 'No door added (clear perimeter).'
+          : `All ${activeDoors.length} ${activeDoors.length === 1 ? 'door' : 'doors'} clear — zero swing/gap interference.`),
+    },
+    {
+      key: 'handle_side',
+      label: 'Handle Side & Access',
+      status:
+        hasRoom && handleClearMm < hardHandleMin
+          ? 'error'
+          : doorAccessMismatch || (hasRoom && handleClearMm < minHandleWalk)
+            ? 'warn'
+            : 'ok',
+      message:
+        hasRoom && handleClearMm < hardHandleMin
+          ? `Only ${handleClearMm} mm on ${handleSideHuman} side — impossible for operator to stand & turn ${handleDepthMm} mm handle (need ≥ ${minHandleWalk} mm).`
+          : doorAccessMismatch
+            ? `Door enters on ${recSideHuman} side while handles are on ${handleSideHuman} side — switch Handle Side to ${recSideHuman} (or Auto) for realistic direct access.`
+            : hasRoom && handleClearMm < minHandleWalk
+              ? `Tight ${handleSideHuman} handle space (${handleClearMm} mm) — recommend ≥ ${minHandleWalk} mm.`
+              : `${handleSideHuman} handles (${handleDepthMm} mm + ${handleAfterMm} mm standing = ${handleClearMm} mm clear).`,
+    },
+    {
+      key: 'aisle',
+      label: 'Walking Aisle',
+      status:
+        units.some((u) => u.type === 'DFMU' || u.type === 'SFMU') && aisleBox.width < 550
+          ? 'error'
+          : units.some((u) => u.type === 'DFMU' || u.type === 'SFMU') && aisleBox.width < 750
+            ? 'warn'
+            : 'ok',
+      message:
+        aisleBox.width < 550
+          ? `Aisle (${aisleBox.width} mm) is narrower than 550 mm — too narrow for human entry!`
+          : aisleBox.width < 750
+            ? `Aisle (${aisleBox.width} mm) is tight — 750–900 mm recommended.`
+            : `${aisleBox.width} mm walkable aisle.`,
+    },
+    {
+      key: 'bays',
+      label: 'Bay Widths',
+      status: bayOutOfRange !== undefined ? 'error' : 'ok',
+      message:
+        bayOutOfRange !== undefined
+          ? `Bay width ${bayOutOfRange} mm is outside realistic 450–1500 mm range.`
+          : `${numBays} ${numBays === 1 ? 'bay' : 'bays'} (${bayWidths.join(' + ')} = ${systemSpan} mm).`,
+    },
+    {
+      key: 'compartments',
+      label: 'Compartment Pitch',
+      status: pitch < 240 ? 'warn' : 'ok',
+      message:
+        pitch < 240
+          ? `Pitch ${Math.round(pitch)} mm is below standard 350 mm box-file height.`
+          : `${compartments} compartments @ ${Math.round(pitch)} mm each.`,
+    },
+    {
+      key: 'tracks',
+      label: 'Track Layout',
+      status: trackCount < 2 || (trackOffsets.length >= 2 && minTrackGap < 250) ? 'error' : 'ok',
+      message:
+        trackCount < 2
+          ? 'At least 2 tracks are required.'
+          : trackOffsets.length >= 2 && minTrackGap < 250
+            ? `Track spacing (${minTrackGap} mm) is too narrow.`
+            : `${trackCount} tracks @ ${trackSideOffset} mm edge offset.`,
+    },
+  ]
+
   const now = new Date()
   const dateStr = `${String(now.getDate()).padStart(2, '0')}-${String(now.getMonth() + 1).padStart(2, '0')}-${now.getFullYear()}`
 
@@ -741,7 +922,9 @@ function solveCandidate(
     totalShelves,
     approxFiles,
     doors,
-    clashes,
+    clashes: allClashes,
+    validations,
+    recommendedHandleSide,
     trackCount,
     trackSideOffset,
     trackOffsets,
@@ -808,7 +991,16 @@ export function solveCompactorCadLayouts(params: CompactorCadParams): CompactorC
   }
 
   candidates.sort((a, b) => {
+    const aErr = a.validations.filter((v) => v.status === 'error').length
+    const bErr = b.validations.filter((v) => v.status === 'error').length
+    if (aErr !== bErr) return aErr - bErr
     if ((a.clashes.length === 0) !== (b.clashes.length === 0)) return a.clashes.length === 0 ? -1 : 1
+    const aDoorMatch = a.recommendedHandleSide ? (a.handleSide === a.recommendedHandleSide ? 1 : 0) : 1
+    const bDoorMatch = b.recommendedHandleSide ? (b.handleSide === b.recommendedHandleSide ? 1 : 0) : 1
+    if (aDoorMatch !== bDoorMatch) return bDoorMatch - aDoorMatch
+    const aWarn = a.validations.filter((v) => v.status === 'warn').length
+    const bWarn = b.validations.filter((v) => v.status === 'warn').length
+    if (aWarn !== bWarn) return aWarn - bWarn
     return b.approxFiles - a.approxFiles || b.bodies - a.bodies || (a.aisleSide === 'start' ? -1 : 1)
   })
   return candidates
@@ -1073,9 +1265,12 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   const ry2 = py0 + cfg.roomLengthY
 
   const ex0 = widePlan ? 7650 : Math.max(8200, px0 + cfg.roomWidthX + 1950)
-  const eyFloor = widePlan ? 2200 : 7850
+  const isoDrop = systemSpan * 0.5 + 980
   const isoX0 = widePlan ? 1950 : ex0
-  const isoY0 = widePlan ? 2150 : 2950
+  const isoY0 = Math.max(widePlan ? 2150 : 2950, Math.round(520 + isoDrop))
+  const eyFloor = widePlan
+    ? 2200
+    : Math.max(7850, isoY0 + cfg.heightMm + Math.round(dFull * 0.5) + 1250)
 
   const isoProjRight = isoX0 + (systemSpan + dFull) * Math.cos(Math.PI / 6) + 1200
   const elevRight = ex0 + systemSpan + 950
@@ -1162,7 +1357,11 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     const dCol = cfg.clashes.length > 0 && getDoorClearDepth(d) > 0 ? 1 : 3
     if (gap > 0 && cfg.hasRoom) {
       dxf.rect(rx1 + z.x1, ry1 + z.y1, z.x2 - z.x1, z.y2 - z.y1, 'DOORS', 4)
-      dxf.text(rx1 + (z.x1 + z.x2) / 2, ry1 + z.y1 + Math.max(120, (z.y2 - z.y1) * 0.22), `GAP:${gap}`, 75, 'DOORS', { color: 4, hAlign: 1, vAlign: 2 })
+      const gapTxtY =
+        d.wall === 'left' || d.wall === 'right'
+          ? ry1 + z.y2 - Math.min(110, gap * 0.45)
+          : ry1 + z.y1 + Math.max(110, (z.y2 - z.y1) * 0.16)
+      dxf.text(rx1 + (z.x1 + z.x2) / 2, gapTxtY, `GAP:${gap}`, 72, 'DOORS', { color: 4, hAlign: 1, vAlign: 2 })
     }
     if (d.wall === 'left') {
       const dy1 = ry1 + d.offset
@@ -1401,20 +1600,33 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
         drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0)
       }
       dxf.text(bx0 + systemSpan * 0.5, uY1 + uH / 2, pu.label, 110, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-      dxf.dimV(bx0, bx0 - 300, uY1, uY2, String(Math.round(uH)), 'DIMENSIONS', 95, 1)
     }
 
     if (cfg.aisleBox.width > 0) {
       const ay1 = ry1 + cfg.aisleBox.y1
       const ay2 = ry1 + cfg.aisleBox.y2
       dxf.text(bx0 + systemSpan * 0.5, (ay1 + ay2) * 0.5, `AISLE SPACE (${cfg.aisleBox.width})`, 115, 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
-      dxf.dimV(bx0, bx0 - 300, ay1, ay2, String(cfg.aisleBox.width), 'DIMENSIONS', 95, 6)
     }
 
     const hTipX = cfg.handleSide === 'start' ? bx0 - Math.min(220, cfg.handleDepthMm) : bx1 + Math.min(220, cfg.handleDepthMm)
-    const midMovH = cfg.positionedUnits.find((p) => p.type === 'DFMU') || cfg.positionedUnits[0]
+    const dfmuListH = cfg.positionedUnits.filter((p) => p.type === 'DFMU' || p.type === 'DFMU-D')
+    const midMovH = dfmuListH[Math.floor(dfmuListH.length / 2)] || cfg.positionedUnits[0]
     if (midMovH) {
       drawOperatorPlan(hTipX + hNormX * 195, ry1 + (midMovH.y1 + midMovH.y2) / 2, -hNormX, 0)
+    }
+
+    // Place unit depth dims outside room wall when hasRoom so they never collide with door leaves on left wall
+    const unitDimOriginX = cfg.hasRoom ? rx1 : bx0
+    const unitDimX = cfg.hasRoom ? rx1 - 360 : bx0 - 300
+    for (const pu of cfg.positionedUnits) {
+      const uY1 = ry1 + pu.y1
+      const uY2 = ry1 + pu.y2
+      dxf.dimV(unitDimOriginX, unitDimX, uY1, uY2, String(Math.round(pu.y2 - pu.y1)), 'DIMENSIONS', 92, 1)
+    }
+    if (cfg.aisleBox.width > 0) {
+      const ay1 = ry1 + cfg.aisleBox.y1
+      const ay2 = ry1 + cfg.aisleBox.y2
+      dxf.dimV(unitDimOriginX, unitDimX, ay1, ay2, String(cfg.aisleBox.width), 'DIMENSIONS', 92, 6)
     }
 
     if (cfg.hasRoom) {
@@ -1423,22 +1635,22 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       if (Math.round(hcX2 - hcX1) >= 200) {
         dxf.dimH(hcX1, hcX2, ry2, ry2 + 230, String(Math.round(hcX2 - hcX1)), 'DIMENSIONS', 90, 1)
       }
-      dxf.dimV(rx1, rx1 - 700, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 125, 1)
-      dxf.dimH(rx1, rx2, ry1, ry1 - 820, String(cfg.roomWidthX), 'DIMENSIONS', 125, 1)
+      dxf.dimV(rx1, rx1 - 760, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 125, 1)
+      dxf.dimH(rx1, rx2, ry1, ry1 - 880, String(cfg.roomWidthX), 'DIMENSIONS', 125, 1)
     } else {
-      dxf.dimV(bx0, bx0 - 620, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 120, 1)
+      dxf.dimV(bx0, bx0 - 650, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 120, 1)
     }
 
     for (let b = 0; b < numBays; b++) {
       const x1 = bx0 + bayCum[b]
       const x2 = bx0 + bayCum[b + 1]
       dxf.dimH(x1, x2, ry1, ry1 - 240, String(bayWidths[b]), 'DIMENSIONS', 100, 1)
-      dxf.text((x1 + x2) / 2, ry1 - 920, `BAY 0${b + 1}`, 95, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+      dxf.text((x1 + x2) / 2, ry1 - (cfg.hasRoom ? 1140 : 940), `BAY 0${b + 1}`, 95, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
     }
     dxf.dimH(bx0, bx1, ry1, ry1 - 460, String(systemSpan), 'DIMENSIONS', 110, 1)
     dxf.dimH(trStart, trEnd, ry1, ry1 - 680, String(trackTotal), 'DIMENSIONS', 115, 1)
     planCenterX = bx0 + systemSpan / 2
-    planTitleY = ry1 - (cfg.hasRoom ? 1240 : 1140)
+    planTitleY = ry1 - (cfg.hasRoom ? 1440 : 1240)
   } else {
     const by0 = ry1 + cfg.bayStartOffset
     const by1 = by0 + systemSpan
@@ -1600,9 +1812,10 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   dxf.line(isoTrackPt[0], isoTrackPt[1], isoTrackPt[0] + 350, isoTrackPt[1] - 240, 'TEXT', 7)
   dxf.text(isoTrackPt[0] + 380, isoTrackPt[1] - 240, 'Track', 85, 'TEXT', { vAlign: 2 })
 
+  const isoLowestCorner = iso(systemSpan, -200, 0)
   const isoBotCenter = iso(systemSpan / 2, 0, 0)
-  const isoTitleY = Math.max(700, isoBotCenter[1] - 780)
-  dxf.text(isoBotCenter[0], isoTitleY, 'FRONT ELEVATION ISOMETRIC', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  const isoTitleY = Math.max(600, Math.min(isoLowestCorner[1], isoBotCenter[1]) - 520)
+  dxf.text(isoBotCenter[0], isoTitleY, 'FRONT ELEVATION ISOMETRIC', 195, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(isoBotCenter[0] - 1500, isoTitleY - 135, isoBotCenter[0] + 1500, isoTitleY - 135, 'DIMENSIONS', 1)
 
   // BOX FILE Isometric Inset Diagram (350 H x 290 D x 85 W mm, matching 1940/1935)

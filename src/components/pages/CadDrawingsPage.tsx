@@ -43,7 +43,7 @@ function makeFreshCadSystem(index = 0, name?: string): CadSystemState {
     includeStartSffu: true,
     orientationPref: 'horizontal',
     aisleSidePref: 'start',
-    handleSidePref: 'end',
+    handleSidePref: 'auto',
     handleDepthMm: '200',
     handleGapMm: '600',
     backGapMm: '100',
