@@ -50,7 +50,7 @@ export function computePillarZonePresets(
   roomX: number,
   roomY: number,
   pillar?: PillarSpec,
-  padMm = 80,
+  padMm = 10,
 ): { left: RoomZoneRect; right: RoomZoneRect; below: RoomZoneRect; above: RoomZoneRect } | null {
   if (!pillar || roomX <= 0 || roomY <= 0) return null
   const px1 = Math.max(0, pillar.x)
@@ -1210,17 +1210,40 @@ function solveCandidate(
     }
 
     // Exterior open-room space adjacent to the handle side lets handles/walking clearance use room outside zoneRect
+    // (clamped against any pillars, peer systems, or door swing zones sitting outside the handle edge).
     const effHandleDepthZ = Math.max(0, Number(params.handleDepthMm ?? (params.handleAfterMm !== undefined ? 200 : 100)))
     const effHandleNeedZ =
       params.handleAfterMm !== undefined
         ? Math.max(effHandleDepthZ, effHandleDepthZ + Math.max(0, Number(params.handleAfterMm)))
         : Math.max(effHandleDepthZ, params.handleGapMm || 800)
-    const outsideHandleGap =
+    let outsideHandleGap =
       orientation === 'horizontal'
         ? (handleSide === 'start' ? zx1 : masterX - zx2)
         : (handleSide === 'start' ? zy1 : masterY - zy2)
-    const localHandleGap = outsideHandleGap >= 200 ? Math.max(100, effHandleNeedZ - outsideHandleGap) : effHandleNeedZ
-    const localHandleDepth = outsideHandleGap >= effHandleDepthZ + 100 ? 0 : effHandleDepthZ
+    const extObstacles: Array<{ x1: number; y1: number; x2: number; y2: number }> = [
+      ...(params.pillars || [])
+        .filter((p) => p.w > 0 && p.h > 0)
+        .map((p) => ({ x1: p.x, y1: p.y, x2: p.x + p.w, y2: p.y + p.h })),
+      ...(params.otherSystemBoxes || [])
+        .filter((p) => p.w > 0 && p.h > 0)
+        .map((p) => ({ x1: p.x, y1: p.y, x2: p.x + p.w, y2: p.y + p.h })),
+      ...(params.doors || [])
+        .map((d) => getDoorSwingZone(d, masterX, masterY))
+        .filter((z) => z.x2 > z.x1 && z.y2 > z.y1),
+    ]
+    for (const obs of extObstacles) {
+      if (orientation === 'horizontal') {
+        if (obs.y2 <= zy1 + 5 || obs.y1 >= zy2 - 5) continue
+        if (handleSide === 'start' && obs.x2 <= zx1 + 20) outsideHandleGap = Math.min(outsideHandleGap, Math.max(0, zx1 - obs.x2))
+        if (handleSide === 'end' && obs.x1 >= zx2 - 20) outsideHandleGap = Math.min(outsideHandleGap, Math.max(0, obs.x1 - zx2))
+      } else {
+        if (obs.x2 <= zx1 + 5 || obs.x1 >= zx2 - 5) continue
+        if (handleSide === 'start' && obs.y2 <= zy1 + 20) outsideHandleGap = Math.min(outsideHandleGap, Math.max(0, zy1 - obs.y2))
+        if (handleSide === 'end' && obs.y1 >= zy2 - 20) outsideHandleGap = Math.min(outsideHandleGap, Math.max(0, obs.y1 - zy2))
+      }
+    }
+    const localHandleGap = outsideHandleGap >= 20 ? Math.max(100, effHandleNeedZ - outsideHandleGap) : effHandleNeedZ
+    const localHandleDepth = outsideHandleGap >= effHandleDepthZ + 100 ? 0 : Math.max(0, effHandleDepthZ - outsideHandleGap)
 
     const localRes = solveCandidate(
       {
@@ -1288,14 +1311,20 @@ function solveCandidate(
       [...(params.pillars || []), ...(params.otherSystemBoxes || [])].filter((p) => p.w > 0 && p.h > 0),
     )
 
-    const masterClearMm = outsideHandleGap >= 200 ? Math.round(localRes.handleClearMm + outsideHandleGap) : localRes.handleClearMm
+    const masterClearMm = outsideHandleGap >= 20 ? Math.round(localRes.handleClearMm + outsideHandleGap) : localRes.handleClearMm
     const masterAfterMm = Math.max(0, masterClearMm - effHandleDepthZ)
+    const expAfterZ = params.handleAfterMm !== undefined ? Math.max(0, Number(params.handleAfterMm)) : undefined
+    const hardMinZ = effHandleDepthZ + (expAfterZ !== undefined ? Math.min(250, expAfterZ) : 250)
+    const walkMinZ = Math.max(hardMinZ, effHandleDepthZ + (expAfterZ !== undefined ? Math.min(400, Math.max(100, expAfterZ)) : 400))
     const patchedValidations = localRes.validations.map((v) =>
-      v.key === 'handle_side' && outsideHandleGap >= 200
+      v.key === 'handle_side' && outsideHandleGap >= 20
         ? {
             ...v,
-            status: 'ok' as const,
-            message: `${handleSide === 'start' ? (localRes.orientation === 'horizontal' ? 'Left' : 'Bottom') : (localRes.orientation === 'horizontal' ? 'Right' : 'Top')} handles (${effHandleDepthZ} mm + ${masterAfterMm} mm corridor = ${masterClearMm} mm clear).`,
+            status: (masterClearMm < hardMinZ ? 'error' : masterClearMm < walkMinZ && (expAfterZ === undefined || masterAfterMm < expAfterZ) ? 'warn' : 'ok') as 'ok' | 'warn' | 'error',
+            message:
+              masterClearMm < hardMinZ
+                ? `Only ${masterClearMm} mm on ${handleSide === 'start' ? (localRes.orientation === 'horizontal' ? 'Left' : 'Bottom') : (localRes.orientation === 'horizontal' ? 'Right' : 'Top')} side — need ≥ ${hardMinZ} mm.`
+                : `${handleSide === 'start' ? (localRes.orientation === 'horizontal' ? 'Left' : 'Bottom') : (localRes.orientation === 'horizontal' ? 'Right' : 'Top')} handles (${effHandleDepthZ} mm + ${masterAfterMm} mm corridor = ${masterClearMm} mm clear).`,
           }
         : v,
     )
@@ -1843,8 +1872,12 @@ function solveCandidate(
           : 'Top'
 
   const doorAccessMismatch = Boolean(hasRoom && recommendedHandleSide && handleSide !== recommendedHandleSide)
-  const minHandleWalk = handleDepthMm + 400
-  const hardHandleMin = handleDepthMm + 250
+  const explicitHandleAfter = params.handleAfterMm !== undefined ? Math.max(0, Number(params.handleAfterMm)) : undefined
+  const hardHandleMin = handleDepthMm + (explicitHandleAfter !== undefined ? Math.min(250, explicitHandleAfter) : 250)
+  const minHandleWalk = Math.max(
+    hardHandleMin,
+    handleDepthMm + (explicitHandleAfter !== undefined ? Math.min(400, Math.max(100, explicitHandleAfter)) : 400),
+  )
 
   const validations: CadValidationItem[] = [
     {
@@ -1919,7 +1952,7 @@ function solveCandidate(
       status:
         hasRoom && handleClearMm < hardHandleMin
           ? 'error'
-          : doorAccessMismatch || (hasRoom && handleClearMm < minHandleWalk)
+          : doorAccessMismatch || (hasRoom && handleClearMm < minHandleWalk && (explicitHandleAfter === undefined || handleAfterMm < explicitHandleAfter))
             ? 'warn'
             : 'ok',
       message:
@@ -1928,7 +1961,7 @@ function solveCandidate(
           : doorAccessMismatch
             ? `Door enters on ${recSideHuman} side while handles are on ${handleSideHuman} side — switch Handle Side to ${recSideHuman} (or Auto) for realistic direct access.`
             : hasRoom && handleClearMm < minHandleWalk
-              ? `Tight ${handleSideHuman} handle space (${handleClearMm} mm) — recommend ≥ ${minHandleWalk} mm.`
+              ? `Tight ${handleSideHuman} handle space (${handleClearMm} mm; recommend ≥ ${minHandleWalk} mm).`
               : `${handleSideHuman} handles (${handleDepthMm} mm + ${handleAfterMm} mm standing = ${handleClearMm} mm clear).`,
     },
     {
@@ -2632,7 +2665,7 @@ export function buildCompactorDxfString(
   const elevRight = ex0 + systemSpan + 950
   const boxFileX = Math.max(elevRight + 450, isoProjRight + 350)
   const rxT1 = Math.max(13800, boxFileX + 1350, px0 + cfg.roomWidthX + 2000)
-  const rxT2 = rxT1 + 4500
+  const rxT2 = rxT1 + 4900
   const rW = rxT2 - rxT1
   const sheetW = rxT2 + 400
   const sheetH = Math.max(12800, ry2 + 1600, eyFloor + cfg.heightMm + 1400)
@@ -3406,12 +3439,12 @@ export function buildCompactorDxfString(
   // Right Panel Schedule Table + Technical Specification + Important Note + Title Block
   dxf.rect(rxT1, 10400, rW, 1950, 'TABLE', 7)
   dxf.line(rxT1, 12050, rxT2, 12050, 'TABLE', 7)
-  dxf.text((rxT1 + rxT2) / 2, 12180, 'ALL DIMENSION ARE IN MM', 95, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text((rxT1 + rxT2) / 2, 12180, 'ALL DIMENSION ARE IN MM', 86, 'TEXT', { hAlign: 1, vAlign: 2 })
   dxf.line(rxT1, 11750, rxT2, 11750, 'TABLE', 7)
-  dxf.text(rxT1 + 70, 11880, 'SR.NO', 85, 'TEXT', { vAlign: 2 })
-  dxf.text(rxT1 + 1250, 11880, 'DESCRIPTION', 95, 'TEXT', { hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3350, 11880, 'SIZE (HT X W X D)±3%', 82, 'TEXT', { hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 4250, 11880, 'QTY', 88, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 190, 11885, 'SR.NO', 70, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 1580, 11885, 'DESCRIPTION', 78, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3600, 11885, 'SIZE (HT X W X D) ±3%', 68, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 4580, 11885, 'QTY', 74, 'TEXT', { hAlign: 1, vAlign: 2 })
 
   const grouped = new Map<string, { sysTag: string; type: UnitType; depth: number; span: number; h: number; count: number }>()
   allPlanSystems.forEach((sCfg, sIdx) => {
@@ -3437,31 +3470,31 @@ export function buildCompactorDxfString(
   }
   let rIdx = 0
   const rowPitch = grouped.size > 3 ? Math.max(120, Math.floor(840 / grouped.size)) : 230
-  const rowTextH = rowPitch < 165 ? 64 : 76
+  const rowTextH = rowPitch < 165 ? 52 : 60
   const startRowY = grouped.size > 3 ? 11560 : 11480
   grouped.forEach((g) => {
     const ry = startRowY - rIdx * rowPitch
-    if (ry < 10760) return
+    if (ry < 10780) return
     dxf.line(rxT1, ry - Math.round(rowPitch * 0.48), rxT2, ry - Math.round(rowPitch * 0.48), 'TABLE', 7)
-    dxf.text(rxT1 + 160, ry, String(rIdx + 1), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 400, ry, `${g.sysTag}${descMap[g.type] || g.type}`, rowTextH, 'TEXT', { vAlign: 2 })
-    dxf.text(rxT1 + 3350, ry, `${g.h} X ${g.span} X ${g.depth}`, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 4250, ry, String(g.count), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 190, ry, String(rIdx + 1), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 430, ry, `${g.sysTag}${descMap[g.type] || g.type}`, rowTextH, 'TEXT', { vAlign: 2 })
+    dxf.text(rxT1 + 3600, ry, `${g.h} X ${g.span} X ${g.depth}`, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 4580, ry, String(g.count), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
     rIdx++
   })
   const sumFiles = allPlanSystems.reduce((a, s) => a + s.approxFiles, 0)
   const sumUnits = allPlanSystems.reduce((a, s) => a + s.units.length, 0)
   const sumBodies = allPlanSystems.reduce((a, s) => a + s.bodies, 0)
   const sumShelves = allPlanSystems.reduce((a, s) => a + s.totalShelves, 0)
-  dxf.text(rxT1 + 1400, 10690, `${sumFiles} APPROX BOX FILE 85 mm STORE IN SYSTEM`, 80, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3350, 10690, 'TOTAL', 86, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 4250, 10690, `${sumUnits} NOS`, 86, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 140, 10690, `${sumFiles} APPROX BOX FILES (85MM) IN SYSTEM`, 68, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3600, 10690, 'TOTAL', 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 4580, 10690, `${sumUnits} NOS`, 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(rxT1, 10570, rxT2, 10570, 'TABLE', 7)
-  dxf.text(rxT1 + 950, 10475, `${sumBodies} BODIES`, 92, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3250, 10475, `TOTAL ${sumShelves} SHELVES`, 92, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 1050, 10475, `${sumBodies} BODIES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3550, 10475, `TOTAL ${sumShelves} SHELVES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
   dxf.rect(rxT1, 5750, rW, 4500, 'TABLE', 7)
-  dxf.text((rxT1 + rxT2) / 2, 10070, 'TECHNICAL SPECIFICATION', 105, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text((rxT1 + rxT2) / 2, 10070, 'TECHNICAL SPECIFICATION', 96, 'TEXT', { hAlign: 1, vAlign: 2 })
   ;[
     'STRUCTURE :-',
     'DRIVE COVER MINIMUM 0.8 MM THK C.R.C.A.',
@@ -3476,14 +3509,14 @@ export function buildCompactorDxfString(
     `LOAD LEVELS :- ${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES`,
     'LOAD PER LEVELS :- 60 KG APPROX UDL PER SHELVES (± 3 %)',
   ].forEach((t, i) =>
-    dxf.text(rxT1 + 140, 9760 - i * 340, t, 74, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 }),
+    dxf.text(rxT1 + 140, 9760 - i * 340, t, 64, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 }),
   )
 
   dxf.rect(rxT1, 3350, rW, 2250, 'TABLE', 7)
-  dxf.text(rxT1 + 140, 5350, 'FLOORING FOR IMPORTANT NOTE', 90, 'TEXT', { color: 1, vAlign: 2 })
-  dxf.text(rxT1 + 140, 4950, 'WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE ABOVE SYSTEM HEIGHT', 72, 'TEXT', { vAlign: 2 })
-  dxf.text(rxT1 + 140, 4600, 'LOAD BEARING CAPACITY BY THE CUSTOMER, NOT OUR RESPONSIBILITY', 72, 'TEXT', { vAlign: 2 })
-  dxf.text(rxT1 + 140, 4250, 'FOR GRID 1000X1000, DIFFERENCE IN FLOOR LEVEL < 4 MM (MAX < 10 MM)', 72, 'TEXT', { vAlign: 2 })
+  dxf.text(rxT1 + 140, 5350, 'FLOORING FOR IMPORTANT NOTE', 82, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text(rxT1 + 140, 4950, 'WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE ABOVE SYSTEM HEIGHT', 62, 'TEXT', { vAlign: 2 })
+  dxf.text(rxT1 + 140, 4600, 'LOAD BEARING CAPACITY BY THE CUSTOMER, NOT OUR RESPONSIBILITY', 62, 'TEXT', { vAlign: 2 })
+  dxf.text(rxT1 + 140, 4250, 'FOR GRID 1000X1000, DIFFERENCE IN FLOOR LEVEL < 4 MM (MAX < 10 MM)', 62, 'TEXT', { vAlign: 2 })
   dxf.text(
     rxT1 + 140,
     3800,
@@ -3492,7 +3525,7 @@ export function buildCompactorDxfString(
         ? `ROOM: ${cfg.roomWidthX} X ${cfg.roomLengthY} X ${cfg.roomHeightH} MM · DOOR CLEAR`
         : cfg.clashes[0]
       : 'OPEN FLOOR (NO ROOM) · SYSTEM FOOTPRINT ONLY',
-    76,
+    66,
     'TEXT',
     { color: cfg.clashes.length === 0 ? 3 : 1, vAlign: 2 },
   )

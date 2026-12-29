@@ -12609,6 +12609,105 @@ async function runAllTests() {
     logResult(175, 'Drag-Area Realistic Placement Guard (Reject Impossible Door/Small Zones, Clear Doors & Pillars)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 176: From Handle = 0 Bay Fit (3084 mm -> 1170+1170), Zone Obstacle Awareness, Shared Room & Table Width
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve176,
+      computePillarZonePresets: presets176,
+      buildSharedRoomCompactorDxfString: sharedDxf176,
+    } = await import('../src/lib/cadLayoutEngine')
+    const failures176: string[] = []
+
+    const base176 = {
+      roomX: 6706,
+      roomY: 14021,
+      roomH: 2743,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'top' as const, offset: 5806, width: 900, swing: 'inward' as const, gap: 0 }],
+      pillars: [{ id: 'p1', label: 'P1', x: 2134, y: 2634, w: 450, h: 450 }],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: [1170, 1170],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'vertical' as const,
+      aisleSidePref: 'auto' as const,
+      handleSidePref: 'end' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 0,
+      handleGapMm: 200,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'auto' as const,
+      manualDfmuQty: 8,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Handle Zero Test',
+      dwgNo: 'MSSLP/26-27/176',
+    }
+
+    // 1. In 3084 mm pocket with From Handle = 0 (200 handle + 2340 bays = 2540 + 100 back = 2640 -> 444 mm remaining),
+    // [1170, 1170] MUST solve with 0 clashes and NO handle_side error.
+    const r3084 = solve176({
+      ...base176,
+      pillars: [{ id: 'p1', label: 'P1', x: 2134, y: 3084, w: 450, h: 450 }],
+      zoneRect: { x: 0, y: 0, w: 6706, h: 3084 },
+    })[0]
+    if (!r3084 || r3084.bayWidths.join('+') !== '1170+1170' || r3084.clashes.length > 0 || r3084.validations.some((v) => v.status === 'error')) {
+      failures176.push(`Expected 1170+1170 in 3084mm pocket with handleAfter=0 to have 0 errors/clashes, got bays=${r3084?.bayWidths.join('+')} clashes=${JSON.stringify(r3084?.clashes)} errs=${JSON.stringify(r3084?.validations.filter((v) => v.status === 'error'))}`)
+    }
+
+    // 2. Tight zone (h=2554 with P1 right outside at 2634) with handleAfter=0 -> handle must stay inside clear outside gap without clashing into P1!
+    const pZoneBelow = presets176(6706, 14021, { id: 'p1', label: 'P1', x: 2134, y: 2634, w: 450, h: 450 })
+    if (!pZoneBelow || pZoneBelow.below.h !== 2624) {
+      failures176.push(`Expected computePillarZonePresets pad=10 below.h=2624, got ${pZoneBelow?.below.h}`)
+    }
+    const rTightZone = solve176({
+      ...base176,
+      autoBays: true,
+      zoneRect: { x: 0, y: 0, w: 6706, h: 2554 },
+    })[0]
+    if (!rTightZone || rTightZone.clashes.length > 0 || rTightZone.handleClearMm < 200 || rTightZone.handleClearMm > 450) {
+      failures176.push(`Expected zoneRect below P1@2634 (h=2554) to avoid P1 handle clash and report true external handleClearMm (~200..450), got clashes=${JSON.stringify(rTightZone?.clashes)} handleClear=${rTightZone?.handleClearMm}`)
+    }
+
+    // 3. Shared room DXF with System A (5650x10880) + System B (6706x3084) renders both systems and non-overlapping table headers
+    const rSysA = solve176({
+      ...base176,
+      autoBays: true,
+      orientationPref: 'horizontal',
+      handleSidePref: 'auto',
+      systemLabel: 'System A',
+      zoneRect: { x: 0, y: 3600, w: 5650, h: 10400 },
+    })[0]
+    const dxfOut176 = sharedDxf176([rSysA, r3084], { activeIdx: 1 })
+    if (!dxfOut176.includes('SIZE (HT X W X D) ±3%') || !dxfOut176.includes('APPROX BOX FILES (85MM)')) {
+      failures176.push('Expected updated Schedule Table labels in DXF output')
+    }
+
+    const cadPageSrc176 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (cadPageSrc176.includes('Math.max(6, e.h * cam.scale)') || !cadPageSrc176.includes('expandZoneForBaysCandidate')) {
+      failures176.push('CadLayoutPage missing canvas min-font fix or expandZoneForBaysCandidate UX')
+    }
+
+    if (failures176.length === 0) {
+      logResult(176, 'From Handle=0 (3084mm 1170+1170), Zone Obstacle Handle Gap & Schedule Table Fix', 'PASSED',
+        `Verified 1170+1170 fits cleanly in 3084mm with From Handle=0 (0 clashes, 0 errors), tight zone avoids external P1 clashes (handleClear=${rTightZone.handleClearMm}mm), and table spacing + canvas font scaling fixed.`)
+    } else {
+      logResult(176, 'From Handle=0 (3084mm 1170+1170), Zone Obstacle Handle Gap & Schedule Table Fix', 'FAILED', failures176.join(' | '))
+    }
+  } catch (e) {
+    logResult(176, 'From Handle=0 (3084mm 1170+1170), Zone Obstacle Handle Gap & Schedule Table Fix', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

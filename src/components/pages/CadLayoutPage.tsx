@@ -730,8 +730,62 @@ export function CadLayoutPage({
     return roomMaxW
   }, [activeSys.totalWidthInput, hasRoom, chosen?.maxAvailableBaySpanMm])
 
+  const expandZoneForBaysCandidate = useMemo((): RoomZoneRect | null => {
+    if (!hasRoom || !activeSys.zoneRect || !chosen) return null
+    const z = activeSys.zoneRect
+    const rw = parseNonNeg(activeSys.roomX, 0)
+    const rh = parseNonNeg(activeSys.roomY, 0)
+    if (rw <= 0 || rh <= 0) return null
+    const activeBays = activeSys.manualBayWidths
+    const neededSpan = activeBays.reduce((s, v) => s + parseNonNeg(v, 0), 0)
+    const backFloor = Math.max(100, parseNonNeg(activeSys.backGapMm, 100))
+    const hdlD = Math.max(0, parseNonNeg(activeSys.handleDepthMm, 200))
+    const hdlAfter = Math.max(0, parseNonNeg(activeSys.handleGapMm, 600))
+    const requiredAxisLen = neededSpan + backFloor + hdlD + hdlAfter
+    const otherObs: RoomZoneRect[] = sameRoomMode && isMultiSystem
+      ? allSystemLayouts
+          .filter((_, idx) => idx !== safeSysIdx && !allSystemLayouts[idx]?.sys.zoneUnplaced)
+          .map((b) => {
+            const u = b.chosen?.positionedUnits || []
+            if (u.length) {
+              const x1 = Math.min(...u.map((item) => item.x1))
+              const y1 = Math.min(...u.map((item) => item.y1))
+              return { x: x1, y: y1, w: Math.max(...u.map((item) => item.x2)) - x1, h: Math.max(...u.map((item) => item.y2)) - y1 }
+            }
+            return b.sys.zoneRect || null
+          })
+          .filter((item): item is RoomZoneRect => Boolean(item && item.w > 0 && item.h > 0))
+      : []
+
+    if (chosen.orientation === 'vertical') {
+      if (z.h >= requiredAxisLen) return null
+      // Grow downward or upward clear of obstacles overlapping z.x..z.x+z.w
+      let maxTop = rh
+      let minBot = 0
+      for (const p of [...(chosen.pillars || []), ...otherObs]) {
+        if (p.x + p.w <= z.x + 5 || p.x >= z.x + z.w - 5) continue
+        if (p.y >= z.y + z.h - 20) maxTop = Math.min(maxTop, p.y)
+        if (p.y + p.h <= z.y + 20) minBot = Math.max(minBot, p.y + p.h)
+      }
+      const nextY = z.y <= 150 ? z.y : Math.max(minBot, maxTop - requiredAxisLen)
+      const nextH = Math.min(maxTop - nextY, Math.max(z.h, requiredAxisLen))
+      return nextH > z.h && nextH >= neededSpan + backFloor + 100 ? { x: z.x, y: nextY, w: z.w, h: Math.round(nextH) } : null
+    }
+    if (z.w >= requiredAxisLen) return null
+    let maxRight = rw
+    let minLeft = 0
+    for (const p of [...(chosen.pillars || []), ...otherObs]) {
+      if (p.y + p.h <= z.y + 5 || p.y >= z.y + z.h - 5) continue
+      if (p.x >= z.x + z.w - 20) maxRight = Math.min(maxRight, p.x)
+      if (p.x + p.w <= z.x + 20) minLeft = Math.max(minLeft, p.x + p.w)
+    }
+    const nextX = z.x <= 150 ? z.x : Math.max(minLeft, maxRight - requiredAxisLen)
+    const nextW = Math.min(maxRight - nextX, Math.max(z.w, requiredAxisLen))
+    return nextW > z.w && nextW >= neededSpan + backFloor + 100 ? { x: nextX, y: z.y, w: Math.round(nextW), h: z.h } : null
+  }, [hasRoom, activeSys, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx])
+
   const bayFitStatus = useMemo(() => {
-    if (activeSys.autoBays) return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[] }
+    if (activeSys.autoBays) return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[], expandZone: null as RoomZoneRect | null }
     const activeBays = activeSys.manualBayWidths
     const activeCount = activeBays.length
     const actualSpan = activeBays.reduce((sum, v) => sum + parseNonNeg(v, 0), 0)
@@ -740,7 +794,7 @@ export function CadLayoutPage({
     const roomMaxW = hasRoom && chosen?.maxAvailableBaySpanMm ? chosen.maxAvailableBaySpanMm : 0
 
     if (bayLimitMm <= 0) {
-      return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[] }
+      return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[], expandZone: null as RoomZoneRect | null }
     }
 
     const maxBaysCap = Math.max(1, Math.min(16, Math.round(parseNum(activeSys.maxBaysPref || '6', 6))))
@@ -749,6 +803,7 @@ export function CadLayoutPage({
         error: `${activeCount} bays exceeds standard ${maxBaysCap}-bay limit — switch Bay Direction or reduce bays to ≤${maxBaysCap}.`,
         canAutoRefit: false,
         refitWidths: [] as number[],
+        expandZone: null as RoomZoneRect | null,
       }
     }
 
@@ -759,12 +814,15 @@ export function CadLayoutPage({
           ? `room available bay width ${roomMaxW} mm`
           : targetW > 0
             ? `width ${targetW} mm`
-            : `room bay width ${roomMaxW} mm`
+            : activeSys.zoneRect
+              ? `selected zone bay width ${roomMaxW} mm`
+              : `room bay width ${roomMaxW} mm`
       const minBay = Math.min(...allowed)
       return {
         error: `${activeCount} bays require at least ${activeCount * minBay} mm (${activeCount} × ${minBay} mm), which exceeds ${limitLabel} (max ${fitCheck.maxFittingBays} ${fitCheck.maxFittingBays === 1 ? 'bay fits' : 'bays fit'}).`,
         canAutoRefit: false,
         refitWidths: [] as number[],
+        expandZone: expandZoneForBaysCandidate,
       }
     }
 
@@ -774,16 +832,19 @@ export function CadLayoutPage({
           ? `room available bay width (${roomMaxW} mm)`
           : targetW > 0
             ? `width (${targetW} mm)`
-            : `room bay width (${roomMaxW} mm)`
+            : activeSys.zoneRect
+              ? `selected zone (${activeSys.zoneRect.w}×${activeSys.zoneRect.h} mm -> max ${roomMaxW} mm bays)`
+              : `room available bay width (${roomMaxW} mm)`
       return {
         error: `Current ${activeCount} bays total ${actualSpan} mm — exceeds ${limitLabel} by ${actualSpan - bayLimitMm} mm.`,
         canAutoRefit: true,
         refitWidths: fitCheck.bayWidths,
+        expandZone: expandZoneForBaysCandidate,
       }
     }
 
-    return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[] }
-  }, [activeSys.autoBays, activeSys.manualBayWidths, activeSys.allowedBays, activeSys.totalWidthInput, hasRoom, chosen?.maxAvailableBaySpanMm, bayLimitMm])
+    return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[], expandZone: null as RoomZoneRect | null }
+  }, [activeSys.autoBays, activeSys.manualBayWidths, activeSys.allowedBays, activeSys.totalWidthInput, activeSys.zoneRect, activeSys.maxBaysPref, hasRoom, chosen?.maxAvailableBaySpanMm, bayLimitMm, expandZoneForBaysCandidate])
 
   const widthScenarios = useMemo(() => {
     const w = parseNonNeg(activeSys.totalWidthInput, 0)
@@ -866,8 +927,8 @@ export function CadLayoutPage({
         ctx.closePath()
         ctx.fill()
       } else if (e.type === 'TEXT' && e.str && e.h !== undefined) {
-        const pxSize = Math.max(6, e.h * cam.scale)
-        if (pxSize < 4.5) continue
+        const pxSize = e.h * cam.scale
+        if (pxSize < 1.8) continue
         ctx.save()
         const rawX = e.hAlign ? (e.x2 ?? e.x1 ?? 0) : (e.x1 ?? 0)
         const rawY = e.hAlign ? (e.y2 ?? e.y1 ?? 0) : (e.y1 ?? 0)
@@ -887,6 +948,7 @@ export function CadLayoutPage({
       if ((sameRoomMode || activeSys.zoneRect) && allSystemLayouts.some((b) => !b.sys.zoneUnplaced)) {
         allSystemLayouts.forEach((b, sIdx) => {
           if (b.sys.zoneUnplaced) return
+          if (!sameRoomMode && sIdx !== safeSysIdx) return
           const z = b.sys.zoneRect
           const res = b.chosen
           let bx1 = 0
@@ -3188,22 +3250,40 @@ export function CadLayoutPage({
                   }}
                 >
                   <span>⚠ {bayFitStatus.error}</span>
-                  {bayFitStatus.canAutoRefit && bayFitStatus.refitWidths.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn primary xs"
-                      style={{ alignSelf: 'flex-start', background: '#dc2626', borderColor: '#dc2626' }}
-                      onClick={() =>
-                        updateActiveSys({
-                          autoBays: false,
-                          manualBayWidths: bayFitStatus.refitWidths.map(String),
-                          selectedRankIdx: 0,
-                        })
-                      }
-                    >
-                      Auto-Fit {bayFitStatus.refitWidths.length} Bays ({bayFitStatus.refitWidths.join('+')})
-                    </button>
-                  )}
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {bayFitStatus.expandZone && (
+                      <button
+                        type="button"
+                        className="btn primary xs"
+                        style={{ background: '#0284c7', borderColor: '#0284c7' }}
+                        onClick={() =>
+                          updateActiveSys({
+                            zoneUnplaced: false,
+                            zoneRect: bayFitStatus.expandZone!,
+                            selectedRankIdx: 0,
+                          })
+                        }
+                      >
+                        ↗ Expand Zone to {bayFitStatus.expandZone.w}×{bayFitStatus.expandZone.h} mm
+                      </button>
+                    )}
+                    {bayFitStatus.canAutoRefit && bayFitStatus.refitWidths.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn primary xs"
+                        style={{ background: '#dc2626', borderColor: '#dc2626' }}
+                        onClick={() =>
+                          updateActiveSys({
+                            autoBays: false,
+                            manualBayWidths: bayFitStatus.refitWidths.map(String),
+                            selectedRankIdx: 0,
+                          })
+                        }
+                      >
+                        Auto-Fit {bayFitStatus.refitWidths.length} Bays ({bayFitStatus.refitWidths.join('+')})
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
