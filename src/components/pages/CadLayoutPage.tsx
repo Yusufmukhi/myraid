@@ -499,7 +499,7 @@ export function CadLayoutPage({
         const rawY = e.hAlign ? (e.y2 ?? e.y1 ?? 0) : (e.y1 ?? 0)
         ctx.translate(tx(rawX), ty(rawY))
         if (e.a1) ctx.rotate((-e.a1 * Math.PI) / 180)
-        ctx.font = `bold ${pxSize}px monospace`
+        ctx.font = `${pxSize}px Arial, Helvetica, sans-serif`
         ctx.textAlign = e.hAlign === 1 ? 'center' : e.hAlign === 2 ? 'right' : 'left'
         ctx.textBaseline = 'middle'
         ctx.fillText(e.str, 0, 0)

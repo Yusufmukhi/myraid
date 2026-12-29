@@ -1163,8 +1163,8 @@ class DxfBuilder {
     this.line(x1, yOrigin, x1, yDim + extDir * 65, layer, color)
     this.line(x2, yOrigin, x2, yDim + extDir * 65, layer, color)
     this.line(x1, yDim, x2, yDim, layer, color)
-    const aLen = Math.min(80, Math.abs(x2 - x1) * 0.22)
-    const aHalf = aLen * 0.3
+    const aLen = Math.min(58, Math.abs(x2 - x1) * 0.18)
+    const aHalf = aLen * 0.22
     this.solidTriangle(x1, yDim, x1 + aLen, yDim + aHalf, x1 + aLen, yDim - aHalf, layer, color)
     this.solidTriangle(x2, yDim, x2 - aLen, yDim + aHalf, x2 - aLen, yDim - aHalf, layer, color)
     this.text((x1 + x2) / 2, yDim + (extDir >= 0 ? 70 : -70), label, textHeight, layer, { color, hAlign: 1, vAlign: 2 })
@@ -1180,8 +1180,8 @@ class DxfBuilder {
     this.line(xOrigin, y1, xDim + extDir * 65, y1, layer, color)
     this.line(xOrigin, y2, xDim + extDir * 65, y2, layer, color)
     this.line(xDim, y1, xDim, y2, layer, color)
-    const aLen = Math.min(80, Math.abs(y2 - y1) * 0.22)
-    const aHalf = aLen * 0.3
+    const aLen = Math.min(58, Math.abs(y2 - y1) * 0.18)
+    const aHalf = aLen * 0.22
     this.solidTriangle(xDim, y1, xDim - aHalf, y1 + aLen, xDim + aHalf, y1 + aLen, layer, color)
     this.solidTriangle(xDim, y2, xDim - aHalf, y2 - aLen, xDim + aHalf, y2 - aLen, layer, color)
     this.text(xDim + (extDir < 0 ? -70 : 70), (y1 + y2) / 2, label, textHeight, layer, { color, rotation: 90, hAlign: 1, vAlign: 2 })
@@ -1488,54 +1488,79 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     dxf.circle(...p(85, 0), 10, 'TEXT', 7)
   }
 
-  // Side-profile standing man in Front Elevation reaching to turn the handle (copied from PLAN_LAYOUT_1940 / 1935)
+  // Side-profile standing operator in Front Elevation reaching to turn the handle (exact silhouette from PLAN_LAYOUT_1940 / 1935)
   const drawOperatorElevation = (footX: number, floorY: number, handX: number, handY: number) => {
-    const sc = Math.min(1.15, Math.max(0.85, cfg.heightMm / 2200))
+    const sc = Math.min(1.12, Math.max(0.84, cfg.heightMm / 2200))
     const p = (dx: number, dy: number): [number, number] => [footX + dx * sc, floorY + dy * sc]
-    // Shoes & legs standing on floor
+    // Front & rear shoes resting flat on floor + trouser outline
     dxf.polyline(
       [
-        p(130, 0),
-        p(340, 0),
-        p(320, 55),
-        p(260, 75),
-        p(235, 860),
-        p(410, 860),
-        p(435, 75),
-        p(495, 55),
-        p(515, 0),
-        p(290, 0),
+        p(145, 0),
+        p(335, 0),
+        p(325, 42),
+        p(270, 58),
+        p(262, 460),
+        p(250, 860),
+        p(445, 860),
+        p(452, 440),
+        p(435, 58),
+        p(485, 42),
+        p(510, 0),
+        p(355, 0),
+        p(348, 52),
+        p(352, 760),
       ],
       'COMPACTOR_UNITS',
       false,
       5,
     )
-    // Inner leg crease
-    dxf.line(...p(315, 65), ...p(325, 790), 'COMPACTOR_UNITS', 5)
-    // Coat / shirt torso
+    // Shirt / polo torso back, collar & front chest facing left
     dxf.polyline(
       [
-        p(215, 860),
-        p(195, 1340),
-        p(265, 1455),
-        p(390, 1455),
-        p(450, 1330),
-        p(425, 860),
-        p(215, 860),
+        p(250, 860),
+        p(236, 1140),
+        p(232, 1340),
+        p(272, 1435),
+        p(292, 1465),
+        p(388, 1462),
+        p(445, 1365),
+        p(475, 1120),
+        p(452, 860),
+        p(250, 860),
       ],
       'COMPACTOR_UNITS',
       false,
       5,
     )
-    // Head & facial profile facing left toward compactor handle
-    const headC = p(300, 1590)
-    dxf.circle(headC[0], headC[1], 105 * sc, 'COMPACTOR_UNITS', 5)
-    dxf.arc(headC[0] + 15 * sc, headC[1] + 20 * sc, 92 * sc, -30, 170, 'TEXT', 7)
-    // Forearm + hand reaching directly to handle
-    const sh = p(245, 1320)
-    const elb = p(80, 1140)
-    dxf.polyline([sh, elb, [handX, handY]], 'COMPACTOR_UNITS', false, 5)
-    dxf.circle(handX, handY, 24, 'TEXT', 7)
+    // Belt band & rolled sleeve cuff
+    dxf.line(...p(245, 895), ...p(450, 895), 'COMPACTOR_UNITS', 5)
+    dxf.polyline([p(290, 1410), p(215, 1295), p(255, 1245), p(315, 1335)], 'COMPACTOR_UNITS', false, 5)
+    // Anatomical side-profile head facing left (chin, nose, brow, hair crown, nape)
+    dxf.polyline(
+      [
+        p(295, 1462),
+        p(292, 1500),
+        p(256, 1508),
+        p(248, 1545),
+        p(235, 1562),
+        p(252, 1595),
+        p(258, 1648),
+        p(305, 1695),
+        p(375, 1692),
+        p(412, 1645),
+        p(408, 1560),
+        p(375, 1462),
+      ],
+      'COMPACTOR_UNITS',
+      false,
+      5,
+    )
+    // Hairline detail
+    dxf.polyline([p(262, 1640), p(305, 1652), p(358, 1615), p(375, 1545), p(406, 1562)], 'COMPACTOR_UNITS', false, 5)
+    // Extended forearm gripping the 3-arm handle
+    dxf.polyline([p(230, 1272), p(115, 1170), [handX + 8, handY + 14]], 'COMPACTOR_UNITS', false, 5)
+    dxf.polyline([p(262, 1235), p(128, 1135), [handX + 8, handY - 14]], 'COMPACTOR_UNITS', false, 5)
+    dxf.circle(handX, handY, 20, 'TEXT', 7)
   }
 
   let planTitleY = ry1 - 1080
@@ -1710,7 +1735,7 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   dxf.rect(ex0 - 30, eyTrackTop, systemSpan + 60, cfg.baseHeightMm, 'ELEVATION', 5)
   if (cfg.baseTrackMm > 0) {
     dxf.dimH(ex0 - 100, ex0, eyFloor, eyFloor - 180, '100', 'DIMENSIONS', 85, 1)
-    dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 160, eyFloor, eyBaseTop, String(cfg.trackHeightMm), 'DIMENSIONS', 80, 1)
+    dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 160, eyFloor, eyTrackTop, String(cfg.trackHeightMm), 'DIMENSIONS', 76, 1)
   }
   for (const toff of cfg.trackOffsets) dxf.circle(ex0 + toff, eyTrackTop + 12, 32, 'TRACKS', 2)
   dxf.rect(ex0, eyBaseTop, systemSpan, cfg.bodyHeightMm, 'ELEVATION', 5)
@@ -1839,23 +1864,39 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
 
   // Callouts matching PLAN_LAYOUT_1726.dwg / 1940: Index, Mechanism Box, Handle, Shelf, Trolley, Track
   const isoIdxPt = iso(-8, (idxD1 + idxD2) / 2, (idxZ1 + idxZ2) / 2)
-  dxf.line(isoIdxPt[0], isoIdxPt[1], isoIdxPt[0] + 420, isoIdxPt[1] + 180, 'TEXT', 7)
-  dxf.text(isoIdxPt[0] + 450, isoIdxPt[1] + 180, 'Index', 88, 'TEXT', { vAlign: 2 })
+  dxf.line(isoIdxPt[0], isoIdxPt[1], isoIdxPt[0] + 430, isoIdxPt[1] + 160, 'TEXT', 7)
+  dxf.text(isoIdxPt[0] + 460, isoIdxPt[1] + 160, 'Index', 88, 'TEXT', { vAlign: 2 })
 
   const isoMechPt = iso(-covOut, covD2, zB + cfg.bodyHeightMm * 0.72)
-  dxf.line(isoMechPt[0], isoMechPt[1], isoMechPt[0] + 380, isoMechPt[1] + 140, 'TEXT', 7)
-  dxf.text(isoMechPt[0] + 410, isoMechPt[1] + 140, 'Mechanism Box', 88, 'TEXT', { vAlign: 2 })
+  dxf.line(isoMechPt[0], isoMechPt[1], isoMechPt[0] + 390, isoMechPt[1] + 130, 'TEXT', 7)
+  dxf.text(isoMechPt[0] + 420, isoMechPt[1] + 130, 'Mechanism Box', 88, 'TEXT', { vAlign: 2 })
 
-  dxf.line(isoHub[0], isoHub[1], isoHub[0] + 380, isoHub[1] - 90, 'TEXT', 7)
-  dxf.text(isoHub[0] + 410, isoHub[1] - 90, 'Handle', 88, 'TEXT', { vAlign: 2 })
+  dxf.line(isoHub[0], isoHub[1], isoHub[0] + 390, isoHub[1] - 80, 'TEXT', 7)
+  dxf.text(isoHub[0] + 420, isoHub[1] - 80, 'Handle', 88, 'TEXT', { vAlign: 2 })
+
+  const isoShelfPt = iso(Math.min(180, bayCum[1] * 0.25), 0, zB + cfg.compartmentPitchMm)
+  dxf.line(isoShelfPt[0], isoShelfPt[1], isoShelfPt[0] + 520, isoShelfPt[1] - 260, 'TEXT', 7)
+  dxf.text(isoShelfPt[0] + 550, isoShelfPt[1] - 260, 'Shelf', 88, 'TEXT', { vAlign: 2 })
 
   const isoBasePt = iso(0, dFull * 0.65, Math.round(cfg.trackHeightMm + cfg.baseHeightMm * 0.5))
-  dxf.line(isoBasePt[0], isoBasePt[1], isoBasePt[0] + 360, isoBasePt[1] - 210, 'TEXT', 7)
-  dxf.text(isoBasePt[0] + 390, isoBasePt[1] - 210, 'Trolley', 88, 'TEXT', { vAlign: 2 })
+  dxf.line(isoBasePt[0], isoBasePt[1], isoBasePt[0] + 370, isoBasePt[1] - 220, 'TEXT', 7)
+  dxf.text(isoBasePt[0] + 400, isoBasePt[1] - 220, 'Trolley', 88, 'TEXT', { vAlign: 2 })
 
   const isoTrackPt = iso(Math.min(220, systemSpan * 0.12), -140, 0)
-  dxf.line(isoTrackPt[0], isoTrackPt[1], isoTrackPt[0] + 380, isoTrackPt[1] - 220, 'TEXT', 7)
-  dxf.text(isoTrackPt[0] + 410, isoTrackPt[1] - 220, 'Track', 88, 'TEXT', { vAlign: 2 })
+  dxf.line(isoTrackPt[0], isoTrackPt[1], isoTrackPt[0] + 390, isoTrackPt[1] - 210, 'TEXT', 7)
+  dxf.text(isoTrackPt[0] + 420, isoTrackPt[1] - 210, 'Track', 88, 'TEXT', { vAlign: 2 })
+
+  // Isometric dimension labels (left height, compartment pitch, right body/trolley/track, top depth & span) matching 1940/1935
+  const isoTopLeft = iso(systemSpan, 0, zT)
+  const isoBotLeft = iso(systemSpan, 0, 0)
+  dxf.dimV(isoTopLeft[0], isoTopLeft[0] - 280, isoBotLeft[1], isoTopLeft[1], String(cfg.heightMm), 'DIMENSIONS', 95, 1)
+  const isoTopBack = iso(systemSpan, dFull, zT)
+  dxf.text((isoTopLeft[0] + isoTopBack[0]) * 0.5 - 80, (isoTopLeft[1] + isoTopBack[1]) * 0.5 + 140, String(dFull), 85, 'DIMENSIONS', { color: 1, hAlign: 1, vAlign: 2 })
+  const isoTopRightBack = iso(0, dFull, zT)
+  dxf.text((isoTopBack[0] + isoTopRightBack[0]) * 0.5 + 110, (isoTopBack[1] + isoTopRightBack[1]) * 0.5 + 160, String(systemSpan), 90, 'DIMENSIONS', { color: 1, hAlign: 1, vAlign: 2 })
+  const isoCladB = iso(0, dFull, zB)
+  const isoCladT = iso(0, dFull, zT)
+  dxf.dimV(isoCladB[0], isoCladB[0] + 150, isoCladB[1], isoCladT[1], String(cfg.bodyHeightMm), 'DIMENSIONS', 82, 1)
 
   const isoLowestCorner = iso(0, 0, 0)
   const isoBotCenter = iso(systemSpan * 0.45, 0, 0)
@@ -1884,10 +1925,12 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     const rz = 172 + rl * 24
     dxf.line(...bfIso(16, 0, rz), ...bfIso(69, 0, rz), 'TEXT', 7)
   }
-  // Oval Finger Pull Hole & Outer Trim Ring near bottom of 85mm spine
+  // Oval Finger Pull Hole & Outer Trim Ring near bottom of 85mm spine + 4kg label on 290mm side face
   const bfHoleC = bfIso(42.5, 0, 72)
   dxf.circle(bfHoleC[0], bfHoleC[1], 14 * bfS, 'TEXT', 7)
   dxf.circle(bfHoleC[0], bfHoleC[1], 18 * bfS, 'TEXT', 7)
+  const bf4kg = bfIso(85, 145, 175)
+  dxf.text(bf4kg[0], bf4kg[1], '4kg', 105, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
   // Exact dimensions: 85 (bottom spine), 290 (bottom depth), 350 (right height)
   dxf.dimH(bfIso(0, 0, -45)[0], bfIso(85, 0, -45)[0], bfIso(0, 0, -45)[1], bfIso(0, 0, -45)[1] - 110, '85', 'DIMENSIONS', 80, 1)
   dxf.dimV(bfIso(85, 290, 0)[0], bfIso(85, 290, 0)[0] + 145, bfIso(85, 290, 0)[1], bfIso(85, 290, 350)[1], '350', 'DIMENSIONS', 80, 1)
@@ -1944,10 +1987,12 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     'BASE FRAME / TROLLEY MINIMUM 2.5 MM THK HR',
     'TRACK / GUIDE RAIL : MINIMUM 28 MM ROUND BAR',
     `HANDLE: ${cfg.handleDepthMm} MM 3-ARM (+${cfg.handleAfterMm} MM CLEAR) · WHEEL: CAST IRON`,
-    'FINAL FINISH: 7 TANK POWDER COATED · ANTIRUST PROCESS',
-    `LOAD LEVELS: ${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES · 60 KG UDL`,
+    'FINAL FINISH :-',
+    'IN-HOUSE 7 TANK POWDER COATED · PHOSPHATING ANTIRUST PROCESS',
+    `LOAD LEVELS :- ${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES`,
+    'LOAD PER LEVELS :- 60 KG APPROX UDL PER SHELVES (± 3 %)',
   ].forEach((t, i) =>
-    dxf.text(rxT1 + 140, 9680 - i * 380, t, 76, 'TEXT', { color: t.endsWith(':-') ? 1 : 7, vAlign: 2 }),
+    dxf.text(rxT1 + 140, 9760 - i * 340, t, 74, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 }),
   )
 
   dxf.rect(rxT1, 3350, rW, 2250, 'TABLE', 7)
@@ -1968,22 +2013,43 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     { color: cfg.clashes.length === 0 ? 3 : 1, vAlign: 2 },
   )
 
-  dxf.rect(rxT1, 2250, rW, 950, 'TITLE_BLOCK', 7)
+  dxf.rect(rxT1, 2280, rW, 920, 'TITLE_BLOCK', 7)
   if (cfg.drawingName) {
-    dxf.text(rxT1 + 180, 2940, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 140, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
-    dxf.text(rxT1 + 180, 2660, `DRAWING: ${cfg.drawingName}`, 120, 'TITLE_BLOCK', { color: 1, vAlign: 2 })
-    dxf.text(rxT1 + 350, 2400, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 102, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2960, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 140, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2680, `DRAWING: ${cfg.drawingName}`, 115, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2430, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 100, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   } else {
-    dxf.text(rxT1 + 180, 2820, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 160, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
-    dxf.text(rxT1 + 350, 2460, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2860, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 155, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2500, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   }
 
-  dxf.rect(rxT1, 400, rW, 1700, 'TITLE_BLOCK', 7)
-  dxf.text((rxT1 + rxT2) / 2, 1850, 'MYRIAD STORAGE SYSTEM LLP', 160, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.line(rxT1, 1250, rxT2, 1250, 'TITLE_BLOCK', 7)
-  dxf.text((rxT1 + rxT2) / 2, 1000, `DATE: ${cfg.date}`, 125, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-  dxf.line(rxT1, 780, rxT2, 780, 'TITLE_BLOCK', 7)
-  dxf.text((rxT1 + rxT2) / 2, 560, `DRAWING NO: ${cfg.drawingNo}`, 115, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+  // MYRIAD Company Brand Box + Address + Separated DATE & DRAWING NO Boxes (matching PLAN_LAYOUT_1940 & 1935)
+  dxf.rect(rxT1, 1140, rW, 1020, 'TITLE_BLOCK', 7)
+  dxf.text((rxT1 + rxT2) / 2, 1980, 'MYRIAD STORAGE SYSTEM LLP', 148, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
+  const logoCx = rxT1 + 760
+  const logoCy = 1520
+  dxf.circle(logoCx, logoCy, 190, 'TITLE_BLOCK', 1)
+  dxf.polyline(
+    [
+      [logoCx - 115, logoCy - 85],
+      [logoCx, logoCy + 115],
+      [logoCx + 115, logoCy - 85],
+      [logoCx - 115, logoCy - 85],
+    ],
+    'TITLE_BLOCK',
+    true,
+    5,
+  )
+  dxf.text(rxT1 + 1120, 1700, 'Gala No. 5, Vakan Compound,', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  dxf.text(rxT1 + 1120, 1560, 'Near Dynamic Co., Vakan Pada Road,', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  dxf.text(rxT1 + 1120, 1420, 'Vasai Phata, Vasai (E),', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  dxf.text(rxT1 + 1120, 1280, 'Dist. Palghar- 401208', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+
+  dxf.rect(rxT1, 740, rW, 330, 'TITLE_BLOCK', 7)
+  dxf.text((rxT1 + rxT2) / 2, 905, `DATE: ${cfg.date}`, 120, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+
+  dxf.rect(rxT1, 340, rW, 330, 'TITLE_BLOCK', 7)
+  dxf.text((rxT1 + rxT2) / 2, 505, `DRAWING NO: ${cfg.drawingNo}`, 115, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
 
   return dxf.build(layers)
 }

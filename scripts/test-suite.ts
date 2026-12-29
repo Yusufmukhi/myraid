@@ -11505,6 +11505,9 @@ async function runAllTests() {
     if (!hasIsoRecesses || !rawDxf164.includes('FRONT ELEVATION ISOMETRIC') || !rawDxf164.includes('BOX FILE')) {
       failures164.push(`Isometric recessed shelves or BOX FILE missing (hasIsoRecesses=${hasIsoRecesses})`)
     }
+    if (!rawDxf164.includes('Shelf') || !rawDxf164.includes('4kg') || !rawDxf164.includes('Gala No. 5, Vakan Compound')) {
+      failures164.push('Missing Shelf callout, 4kg Box File mark, or Myriad Vasai address Title Block in DXF')
+    }
 
     // 3. Check CadLayoutPage & Workspace persistence wiring
     const cadPageSrc164 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')

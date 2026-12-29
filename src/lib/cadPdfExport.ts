@@ -129,8 +129,8 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
     const tx = (x: number) => ox + x * scale
     const ty = (y: number) => oy - y * scale
 
-    pdf.setLineWidth(0.22)
-    pdf.setFont('courier', 'bold')
+    pdf.setLineWidth(0.2)
+    pdf.setFont('helvetica', 'normal')
 
     for (const e of parsed.entities) {
       if (sheet.hiddenLayers?.has(e.layer)) continue
