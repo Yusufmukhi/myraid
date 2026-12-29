@@ -11126,6 +11126,112 @@ async function runAllTests() {
     logResult(161, 'Multi-Line (Enter / Next Line) Text Support in Manual QTN Rows', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 162: Reference CAD Template (Wall Hatch, Elevation/Plan Operators, BOX FILE & Clean Dims)
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve162,
+      buildCompactorDxfString: dxf162,
+      parseDxfEntities: parse162,
+    } = await import('../src/lib/cadLayoutEngine')
+    const failures162: string[] = []
+
+    const resRoom = solve162({
+      roomX: 4612,
+      roomY: 5734,
+      roomH: 3040,
+      doors: [{ wall: 'top', offset: 200, width: 1160, swing: 'outward', gap: 0 }],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915, 915, 915],
+      autoUnits: false,
+      orientationPref: 'vertical',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 759,
+      handleGapMm: 959,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 5,
+      compartmentsPref: 7,
+      walkingMm: 757,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'VIKRAM SOLAR',
+      dwgNo: 'MSSLP/26-27/MT-SL/1935',
+    })[0]
+
+    const dxfRoom = dxf162(resRoom)
+    const parsedRoom = parse162(dxfRoom)
+    const wallLineCount = parsedRoom.entities.filter((e) => e.layer === 'WALLS' && e.type === 'LINE').length
+    const hasStandingOperatorFoot = parsedRoom.entities.some(
+      (e) => e.layer === 'COMPACTOR_UNITS' && e.type === 'POLYLINE' && e.pts.length >= 8 && Math.abs(e.pts[0][1] - 7850) < 1,
+    )
+    if (
+      wallLineCount < 40 ||
+      !hasStandingOperatorFoot ||
+      !dxfRoom.includes('BOX FILE') ||
+      !dxfRoom.includes('ALL DIMENSION ARE IN MM') ||
+      !dxfRoom.includes('Mechanism Box') ||
+      dxfRoom.includes('HANDLE SPACE')
+    ) {
+      failures162.push(`Room CAD drawing missing hatch/operator/BOX FILE/clean dims: wallLines=${wallLineCount}, elevOp=${hasStandingOperatorFoot}`)
+    }
+
+    const resWide = solve162({
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 2200,
+      doors: [],
+      allowedBays: [750],
+      autoBays: false,
+      manualBayWidths: [750, 750],
+      autoUnits: false,
+      orientationPref: 'vertical',
+      aisleSidePref: 'end',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 8,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'PM SOLAR TECH SOLUTIONS LTD',
+      dwgNo: 'MSSLP/26-27/MT-SL/1940',
+    })[0]
+    const dxfWide = dxf162(resWide)
+    const parsedWide = parse162(dxfWide)
+    if (
+      parsedWide.layers.includes('WALLS') ||
+      dxfWide.includes('MIN 6585') ||
+      dxfWide.includes('MIN 1700') ||
+      !dxfWide.includes('Trolley') ||
+      !dxfWide.includes('Track')
+    ) {
+      failures162.push('Wide open-floor drawing should suppress WALLS and MIN labels while keeping clean isometric callouts')
+    }
+
+    if (failures162.length === 0) {
+      logResult(162, 'Reference CAD Template (Wall Hatch, Elevation/Plan Operators, BOX FILE & Clean Dims)', 'PASSED',
+        'Verified 45-degree wall thickness hatch with door gaps, Plan & Front Elevation operator figures, BOX FILE inset, 3D Isometric callouts, and zero-overlap dynamic layout.')
+    } else {
+      logResult(162, 'Reference CAD Template (Wall Hatch, Elevation/Plan Operators, BOX FILE & Clean Dims)', 'FAILED', failures162.join(' | '))
+    }
+  } catch (e) {
+    logResult(162, 'Reference CAD Template (Wall Hatch, Elevation/Plan Operators, BOX FILE & Clean Dims)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

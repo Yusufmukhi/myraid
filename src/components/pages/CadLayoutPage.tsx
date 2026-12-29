@@ -480,25 +480,58 @@ export function CadLayoutPage({
       const ch = canvas.clientHeight
       if (cw <= 0 || ch <= 0) return
 
-      let minX = 0
-      let minY = 0
-      let maxX = 18500
-      let maxY = 12800
-      if (mode === 'plan' && chosen) {
-        minX = 550
-        minY = 1450
-        maxX = 2450 + chosen.roomWidthX
-        maxY = 3550 + chosen.roomLengthY
-      } else if (mode === 'elev' && chosen) {
-        minX = 6800
-        minY = 7150
-        maxX = 8550 + chosen.systemSpan
-        maxY = Math.max(11850, 8250 + chosen.roomHeightH)
-      } else if (mode === 'table') {
-        minX = 13300
-        minY = 300
-        maxX = 18350
-        maxY = 12550
+      const layerFilter =
+        mode === 'plan'
+          ? new Set(['WALLS', 'DOORS', 'COMPACTOR_UNITS', 'AISLE'])
+          : mode === 'elev'
+            ? new Set(['ELEVATION'])
+            : mode === 'table'
+              ? new Set(['TABLE', 'TITLE_BLOCK'])
+              : null
+
+      let minX = Infinity
+      let minY = Infinity
+      let maxX = -Infinity
+      let maxY = -Infinity
+      const touch = (x?: number, y?: number) => {
+        if (x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y)) return
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+      }
+
+      for (const e of parsed.entities) {
+        if (layerFilter && !layerFilter.has(e.layer)) continue
+        if (e.type === 'POLYLINE') {
+          for (const [px, py] of e.pts) touch(px, py)
+        } else if (e.type === 'CIRCLE' || e.type === 'ARC') {
+          const r = e.h || 0
+          if (e.x1 !== undefined && e.y1 !== undefined) {
+            touch(e.x1 - r, e.y1 - r)
+            touch(e.x1 + r, e.y1 + r)
+          }
+        } else {
+          touch(e.x1, e.y1)
+          touch(e.x2, e.y2)
+          touch(e.x3, e.y3)
+        }
+      }
+
+      if (!Number.isFinite(minX)) {
+        minX = 0
+        minY = 0
+        maxX = 18500
+        maxY = 12800
+      } else {
+        const padL = mode === 'plan' ? 1250 : mode === 'elev' ? 950 : mode === 'table' ? 260 : 220
+        const padR = mode === 'plan' ? 950 : mode === 'elev' ? 950 : mode === 'table' ? 260 : 220
+        const padB = mode === 'plan' ? 1350 : mode === 'elev' ? 750 : mode === 'table' ? 260 : 220
+        const padT = mode === 'plan' ? 950 : mode === 'elev' ? 950 : mode === 'table' ? 260 : 220
+        minX -= padL
+        minY -= padB
+        maxX += padR
+        maxY += padT
       }
 
       const scale = Math.min((cw - 32) / Math.max(1, maxX - minX), (ch - 32) / Math.max(1, maxY - minY))
@@ -509,7 +542,7 @@ export function CadLayoutPage({
       }
       drawCanvas()
     },
-    [chosen, drawCanvas],
+    [parsed.entities, drawCanvas],
   )
 
   useEffect(() => {
