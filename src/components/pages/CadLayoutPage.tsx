@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ActivityItem, api, Project, Session } from '../../lib/api'
+import { ActivityItem, api, Project, Session, Template } from '../../lib/api'
 import { SavedClient } from '../../lib/clientDirectory'
 import {
   ACI_DARK,
   ACI_LIGHT,
   buildCompactorDxfString,
+  buildQtnSystemOverridesFromCad,
   CompactorCadParams,
   CompactorCadResult,
   DoorSpec,
@@ -20,7 +21,7 @@ import {
   solveCompactorCadLayouts,
 } from '../../lib/cadLayoutEngine'
 import { downloadCadPdf } from '../../lib/cadPdfExport'
-import { Workbook } from '../../lib/engine'
+import { Overrides, Workbook } from '../../lib/engine'
 import { timeAgo } from '../../lib/format'
 import { useUI } from '../ui'
 
@@ -31,6 +32,22 @@ interface Props {
   projects: Project[]
   currentProject: Project | null
   savedClients?: SavedClient[]
+  templates?: Template[]
+  launchTarget?: { projectId?: string; cadId?: string; seq: number } | null
+  onOpenProject?: (projectId: string) => void
+  onCreateQuotationFromCad?: (payload: {
+    name: string
+    clientId?: string
+    clientName?: string
+    templateId?: string | null
+    systems: Array<{
+      name: string
+      bay: number
+      heightMm: number
+      overrides: Overrides
+    }>
+    cadLayout: any
+  }) => Promise<Project | null>
   sidebarHidden?: boolean
   onToggleSidebar?: () => void
 }
@@ -83,6 +100,7 @@ interface CadSystemState {
 interface SavedCadSnapshot {
   id: string
   title: string
+  drawingName?: string
   qtnId?: string
   qtnNo?: string
   clientName: string
@@ -90,6 +108,9 @@ interface SavedCadSnapshot {
   systemCount: number
   totalBodies: number
   systems: CadSystemState[]
+  isFinal?: boolean
+  finalizedAt?: string
+  finalizedBy?: string
   savedAt: string
   savedBy: string
 }
@@ -165,6 +186,7 @@ function buildParamsForSystem(
   clientName: string,
   dwgNo: string,
   isMultiSystem: boolean,
+  drawingName = '',
 ): CompactorCadParams {
   const doors: DoorSpec[] = sys.doors.map((d) => ({
     wall: d.wall,
@@ -218,6 +240,7 @@ function buildParamsForSystem(
     trackSideOffset: Math.max(50, parseNum(sys.trackSideOffset, 400)),
     clientName: clientName.trim(),
     dwgNo: dwgNo.trim(),
+    drawingName: drawingName.trim(),
   }
 }
 
@@ -228,18 +251,32 @@ export function CadLayoutPage({
   projects,
   currentProject,
   savedClients = [],
+  templates = [],
+  launchTarget = null,
+  onOpenProject,
+  onCreateQuotationFromCad,
   sidebarHidden = false,
   onToggleSidebar,
 }: Props) {
-  const { toast } = useUI()
+  const { toast, confirm } = useUI()
   const resolvedOrgId = orgId || currentProject?.org_id || projects[0]?.org_id || 'default'
   const [controlsHidden, setControlsHidden] = useState(false)
 
   const [clientName, setClientName] = useState('')
   const [dwgNo, setDwgNo] = useState('')
+  const [drawingName, setDrawingName] = useState('')
+  const [activeSavedId, setActiveSavedId] = useState<string | null>(null)
+  const [isFinalLocked, setIsFinalLocked] = useState(false)
   const [systems, setSystems] = useState<CadSystemState[]>(() => [createDefaultSystemState(0, 'System A')])
   const [activeSysIdx, setActiveSysIdx] = useState(0)
   const [exportScope, setExportScope] = useState<ExportScope>('current')
+
+  const [showCreateQtnModal, setShowCreateQtnModal] = useState(false)
+  const [qtnNameInput, setQtnNameInput] = useState('')
+  const [qtnClientIdInput, setQtnClientIdInput] = useState('')
+  const [qtnClientNameInput, setQtnClientNameInput] = useState('')
+  const [qtnTemplateIdInput, setQtnTemplateIdInput] = useState('')
+  const [creatingQtn, setCreatingQtn] = useState(false)
 
   const [darkCad, setDarkCad] = useState(true)
   const [activeCamMode, setActiveCamMode] = useState<CamMode>('plan')
@@ -272,6 +309,7 @@ export function CadLayoutPage({
 
   const updateActiveSys = useCallback(
     (patch: Partial<CadSystemState> | ((prev: CadSystemState) => CadSystemState)) => {
+      if (isFinalLocked) return
       setSystems((prev) =>
         prev.map((s, idx) => {
           if (idx !== safeSysIdx) return s
@@ -279,7 +317,7 @@ export function CadLayoutPage({
         }),
       )
     },
-    [safeSysIdx],
+    [safeSysIdx, isFinalLocked],
   )
 
   const clientById = useMemo(() => {
@@ -339,12 +377,12 @@ export function CadLayoutPage({
 
   const allSystemLayouts = useMemo(() => {
     return systems.map((sys) => {
-      const p = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem)
+      const p = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem, drawingName)
       const ranked = solveCompactorCadLayouts(p)
       const chosen = ranked[Math.min(sys.selectedRankIdx, Math.max(0, ranked.length - 1))] || ranked[0]
       return { sys, ranked, chosen }
     })
-  }, [systems, clientName, dwgNo, isMultiSystem])
+  }, [systems, clientName, dwgNo, isMultiSystem, drawingName])
 
   const activeBundle = allSystemLayouts[safeSysIdx] || allSystemLayouts[0]
   const rankedLayouts = activeBundle?.ranked || []
@@ -542,9 +580,27 @@ export function CadLayoutPage({
     }
     setClientName('')
     setDwgNo('')
+    setDrawingName('')
+    setActiveSavedId(null)
+    setIsFinalLocked(false)
     setSystems([createDefaultSystemState(0, 'System A')])
     setActiveSysIdx(0)
     setExportScope('current')
+  }
+
+  const handleStartNewBlankDrawing = () => {
+    setImportQtnId('')
+    setImportedDxfStr(null)
+    setImportedFileName(null)
+    setClientName('')
+    setDwgNo('')
+    setDrawingName('')
+    setActiveSavedId(null)
+    setIsFinalLocked(false)
+    setSystems([createDefaultSystemState(0, 'System A')])
+    setActiveSysIdx(0)
+    setExportScope('current')
+    toast('Started a fresh editable CAD drawing.')
   }
 
   const applyAllSystemsFromQtn = (proj: Project, ignoreSavedCad = false) => {
@@ -552,10 +608,21 @@ export function CadLayoutPage({
     if (!ignoreSavedCad && savedOnProj && Array.isArray(savedOnProj.systems) && savedOnProj.systems.length > 0) {
       setClientName(String(savedOnProj.clientName ?? resolveProjectClientName(proj) ?? ''))
       setDwgNo(String(savedOnProj.dwgNo ?? proj.summary?.client_info?.qtn_no ?? proj.name ?? ''))
+      setDrawingName(String(savedOnProj.drawingName ?? ''))
+      setActiveSavedId(proj.id ? `qtn_${proj.id}` : null)
+      setIsFinalLocked(Boolean(savedOnProj.isFinal))
       setSystems(savedOnProj.systems)
       setActiveSysIdx(0)
       setExportScope(savedOnProj.systems.length > 1 ? 'all' : 'current')
-      toast(`Loaded saved CAD layout (click ↻ Fresh QTN to re-fetch QTN values)`)
+      toast(
+        savedOnProj.isFinal
+          ? `Opened Final Saved CAD drawing (read-only) for ${proj.summary?.client_info?.qtn_no || proj.name}`
+          : `Loaded saved CAD layout (click ↻ Fresh QTN to re-fetch QTN values)`,
+      )
+      return
+    }
+    if (ignoreSavedCad && savedOnProj?.isFinal) {
+      toast('This quotation has a Final Saved CAD drawing which is locked.', 'err')
       return
     }
 
@@ -621,6 +688,9 @@ export function CadLayoutPage({
 
     setClientName(resolvedClient)
     setDwgNo(resolvedDwg)
+    setDrawingName(String(proj.name || resolvedDwg || ''))
+    setActiveSavedId(proj.id ? `qtn_${proj.id}` : null)
+    setIsFinalLocked(false)
     setSystems(nextSystems)
     setActiveSysIdx(0)
     setExportScope(nextSystems.length > 1 ? 'all' : 'current')
@@ -656,22 +726,61 @@ export function CadLayoutPage({
     }
   }
 
-  const handleSaveCadLayout = async () => {
+  useEffect(() => {
+    if (!launchTarget?.seq) return
+    if (launchTarget.cadId) {
+      const foundSnap = savedLayouts.find((s) => s.id === launchTarget.cadId)
+      if (foundSnap) {
+        setClientName(foundSnap.clientName || '')
+        setDwgNo(foundSnap.dwgNo || '')
+        setDrawingName(foundSnap.drawingName || foundSnap.title || '')
+        setActiveSavedId(foundSnap.id)
+        setIsFinalLocked(Boolean(foundSnap.isFinal))
+        setSystems(foundSnap.systems)
+        if (foundSnap.qtnId) setImportQtnId(foundSnap.qtnId)
+        setActiveSysIdx(0)
+        setExportScope(foundSnap.systems.length > 1 ? 'all' : 'current')
+        return
+      }
+    }
+    if (launchTarget.projectId) {
+      setImportQtnId(launchTarget.projectId)
+      void handleImportFromQtn(launchTarget.projectId, false)
+    }
+  }, [launchTarget?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleSaveCadLayout = async (finalize = false) => {
+    if (isFinalLocked) {
+      toast('This drawing is Final Saved and permanently locked against edits.', 'err')
+      return
+    }
+    if (finalize) {
+      const ok = await confirm({
+        title: 'Final Save & Lock CAD Drawing?',
+        body: 'Once Final Saved, this CAD drawing cannot be edited. You can still view it, download .DXF / .PDF, and create Quotations from it.',
+        confirmLabel: '🔒 Final Save (Lock)',
+      })
+      if (!ok) return
+    }
     setSavingLayout(true)
     try {
       const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
       const nowIso = new Date().toISOString()
       const linkedProj = importQtnId ? projects.find((p) => p.id === importQtnId) : undefined
+      const cleanDrawingName = drawingName.trim()
       const title =
+        cleanDrawingName ||
         dwgNo.trim() ||
         clientName.trim() ||
         linkedProj?.summary?.client_info?.qtn_no ||
         linkedProj?.name ||
         `CAD Layout ${new Date().toLocaleDateString('en-IN')}`
 
+      const snapId = activeSavedId || (importQtnId ? `qtn_${importQtnId}` : `cad_${Date.now()}`)
       const snap: SavedCadSnapshot = {
-        id: importQtnId ? `qtn_${importQtnId}` : `cad_${Date.now()}`,
+        id: snapId,
         title,
+        drawingName: cleanDrawingName,
         qtnId: importQtnId || undefined,
         qtnNo: linkedProj?.summary?.client_info?.qtn_no || linkedProj?.name || undefined,
         clientName: clientName.trim(),
@@ -679,6 +788,8 @@ export function CadLayoutPage({
         systemCount: systems.length,
         totalBodies,
         systems,
+        isFinal: finalize,
+        ...(finalize ? { finalizedAt: nowIso, finalizedBy: session.username } : {}),
         savedAt: nowIso,
         savedBy: session.username,
       }
@@ -686,6 +797,8 @@ export function CadLayoutPage({
       const nextSaved = [snap, ...savedLayouts.filter((s) => s.id !== snap.id)]
       setSavedLayouts(nextSaved)
       saveLocalSavedCad(resolvedOrgId, nextSaved)
+      setActiveSavedId(snap.id)
+      if (finalize) setIsFinalLocked(true)
 
       const summaryLines = allSystemLayouts.map((b) => {
         const res = b.chosen
@@ -701,7 +814,10 @@ export function CadLayoutPage({
             cad_layout: {
               clientName: clientName.trim(),
               dwgNo: dwgNo.trim(),
+              drawingName: cleanDrawingName,
               systems,
+              isFinal: finalize,
+              ...(finalize ? { finalizedAt: nowIso, finalizedBy: session.username } : {}),
               savedAt: nowIso,
               savedBy: session.username,
             },
@@ -715,7 +831,7 @@ export function CadLayoutPage({
             fullProj.formula_overrides || {},
             fullProj.total,
             nextSummary,
-            `Saved CAD Layout (${summaryLines.join(' | ')})`,
+            `${finalize ? 'Final Saved (Locked)' : 'Saved'} CAD Layout "${title}" (${summaryLines.join(' | ')})`,
           )
           persistedToQtn = true
         } catch {
@@ -733,7 +849,9 @@ export function CadLayoutPage({
               source: 'cad_studio',
               log_kind: 'cad_layout',
               name: title,
-              what: `CAD Layout Saved (${systems.length} ${systems.length === 1 ? 'System' : 'Systems'})`,
+              drawing_name: cleanDrawingName || undefined,
+              is_final: finalize,
+              what: `${finalize ? 'CAD Drawing Final Saved (Locked)' : 'CAD Layout Saved'} (${systems.length} ${systems.length === 1 ? 'System' : 'Systems'})`,
               ...(clientName.trim() ? { buyer_name: clientName.trim() } : {}),
               ...(dwgNo.trim() ? { qtn_no: dwgNo.trim() } : {}),
               total_bodies: totalBodies,
@@ -745,9 +863,11 @@ export function CadLayoutPage({
       }
 
       toast(
-        persistedToQtn
-          ? `Saved CAD layout "${title}" to Quotation & Activity Log.`
-          : `Saved CAD layout "${title}" (${systems.length} Sys, ${totalBodies} Body) & logged.`,
+        finalize
+          ? `🔒 Final Saved "${title}" — drawing is now locked against edits.`
+          : persistedToQtn
+            ? `Saved CAD layout "${title}" to Quotation & Activity Log.`
+            : `Saved CAD draft "${title}" (${systems.length} Sys, ${totalBodies} Body) & logged.`,
       )
       if (showActivityModal) void loadCadActivity()
     } catch (e) {
@@ -760,12 +880,110 @@ export function CadLayoutPage({
   const handleLoadSavedSnapshot = (snap: SavedCadSnapshot) => {
     setClientName(snap.clientName || '')
     setDwgNo(snap.dwgNo || '')
+    setDrawingName(snap.drawingName || snap.title || '')
+    setActiveSavedId(snap.id)
+    setIsFinalLocked(Boolean(snap.isFinal))
     setSystems(snap.systems)
-    if (snap.qtnId) setImportQtnId(snap.qtnId)
+    setImportQtnId(snap.qtnId || '')
     setActiveSysIdx(0)
     setExportScope(snap.systems.length > 1 ? 'all' : 'current')
     setShowSavedDrawer(false)
-    toast(`Opened saved CAD layout "${snap.title}".`)
+    toast(
+      snap.isFinal
+        ? `Opened Final Saved drawing "${snap.title}" (read-only).`
+        : `Opened saved CAD layout "${snap.title}".`,
+    )
+  }
+
+  const openCreateQtnModal = () => {
+    const matchedClient = clientName.trim()
+      ? savedClients.find((c) => c.name.trim().toLowerCase() === clientName.trim().toLowerCase())
+      : undefined
+    const suggestedName =
+      dwgNo.trim().toUpperCase().startsWith('QTN')
+        ? dwgNo.trim()
+        : `QTN NO - ${drawingName.trim() || dwgNo.trim() || clientName.trim() || 'COMPACTOR'}`
+    const defTpl = templates.find((t) => t.is_default) || templates[0]
+    setQtnNameInput(suggestedName)
+    setQtnClientIdInput(matchedClient?.id || '')
+    setQtnClientNameInput(matchedClient?.name || clientName.trim())
+    setQtnTemplateIdInput(defTpl?.id || '')
+    setShowCreateQtnModal(true)
+  }
+
+  const handleConfirmCreateQtn = async () => {
+    if (!onCreateQuotationFromCad) return
+    const nm = qtnNameInput.trim()
+    if (!nm) {
+      toast('Enter a Quotation Name.', 'err')
+      return
+    }
+    setCreatingQtn(true)
+    try {
+      const nowIso = new Date().toISOString()
+      const cleanDrawingName = drawingName.trim()
+      const cadSystemsPayload = allSystemLayouts.map((bundle, idx) => {
+        const res = bundle.chosen
+        const sffuD = parseNum(bundle.sys.sffuDepth, 330)
+        const dfmuD = parseNum(bundle.sys.dfmuDepth, 610)
+        const sfmuD = parseNum(bundle.sys.sfmuDepth, 475)
+        const overrides = buildQtnSystemOverridesFromCad(res, { sffuDepth: sffuD, dfmuDepth: dfmuD, sfmuDepth: sfmuD })
+        return {
+          name: bundle.sys.systemName || `SYSTEM ${String.fromCharCode(65 + idx)}`,
+          bay: Math.max(1, res.bayWidths.length),
+          heightMm: Math.max(600, Math.round(res.heightMm || 2200)),
+          overrides,
+        }
+      })
+
+      const cadLayoutSnap = {
+        clientName: (qtnClientNameInput || clientName).trim(),
+        dwgNo: dwgNo.trim() || nm,
+        drawingName: cleanDrawingName || nm,
+        systems,
+        isFinal: isFinalLocked,
+        ...(isFinalLocked ? { finalizedAt: nowIso, finalizedBy: session.username } : {}),
+        savedAt: nowIso,
+        savedBy: session.username,
+      }
+
+      const createdProj = await onCreateQuotationFromCad({
+        name: nm,
+        clientId: qtnClientIdInput || undefined,
+        clientName: (qtnClientNameInput || clientName).trim(),
+        templateId: qtnTemplateIdInput || null,
+        systems: cadSystemsPayload,
+        cadLayout: cadLayoutSnap,
+      })
+
+      if (createdProj) {
+        const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
+        const linkedSnapId = activeSavedId || `qtn_${createdProj.id}`
+        const linkedSnap: SavedCadSnapshot = {
+          id: linkedSnapId,
+          title: cleanDrawingName || dwgNo.trim() || createdProj.name,
+          drawingName: cleanDrawingName || createdProj.name,
+          qtnId: createdProj.id,
+          qtnNo: createdProj.summary?.client_info?.qtn_no || createdProj.name,
+          clientName: (qtnClientNameInput || clientName).trim(),
+          dwgNo: dwgNo.trim() || createdProj.name,
+          systemCount: systems.length,
+          totalBodies,
+          systems,
+          isFinal: isFinalLocked,
+          savedAt: nowIso,
+          savedBy: session.username,
+        }
+        const nextSaved = [linkedSnap, ...savedLayouts.filter((s) => s.id !== linkedSnapId)]
+        setSavedLayouts(nextSaved)
+        saveLocalSavedCad(resolvedOrgId, nextSaved)
+        setImportQtnId(createdProj.id)
+        setActiveSavedId(linkedSnapId)
+        setShowCreateQtnModal(false)
+      }
+    } finally {
+      setCreatingQtn(false)
+    }
   }
 
   const handleDeleteSavedSnapshot = (id: string) => {
@@ -776,6 +994,7 @@ export function CadLayoutPage({
   }
 
   const handleAddBlankSystem = () => {
+    if (isFinalLocked) return
     const nextIdx = systems.length
     const letter = String.fromCharCode(65 + nextIdx)
     setSystems((prev) => [...prev, createDefaultSystemState(nextIdx, `System ${letter}`)])
@@ -783,7 +1002,7 @@ export function CadLayoutPage({
   }
 
   const handleRemoveSystem = (idxToRemove: number) => {
-    if (systems.length <= 1) return
+    if (isFinalLocked || systems.length <= 1) return
     setSystems((prev) => prev.filter((_, i) => i !== idxToRemove))
     setActiveSysIdx((prevIdx) => {
       if (prevIdx > idxToRemove) return prevIdx - 1
@@ -803,7 +1022,7 @@ export function CadLayoutPage({
   }
 
   const handleDownloadDxf = () => {
-    const base = (dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const base = (drawingName.trim() || dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
     let exportedName = `${base}.dxf`
     if (importedDxfStr) {
       triggerDxfDownload(importedDxfStr, exportedName)
@@ -829,7 +1048,7 @@ export function CadLayoutPage({
         what: 'CAD Drawing (.DXF)',
         fileName: exportedName,
         projectId: importQtnId || undefined,
-        projectName: dwgNo || clientName || exportedName,
+        projectName: drawingName.trim() || dwgNo || clientName || exportedName,
         buyerName: clientName || undefined,
         qtnNo: dwgNo || undefined,
         source: 'cad_studio',
@@ -839,12 +1058,14 @@ export function CadLayoutPage({
   }
 
   const handleDownloadPdf = () => {
-    const base = (dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const base = (drawingName.trim() || dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const pdfOpts = { darkMode: darkCad, drawingName: drawingName.trim() }
     let pdfFile = `${base}.pdf`
     if (importedDxfStr) {
       downloadCadPdf(
-        [{ systemLabel: importedFileName || 'IMPORTED DXF', dxfStr: importedDxfStr, hiddenLayers }],
+        [{ systemLabel: importedFileName || 'IMPORTED DXF', dxfStr: importedDxfStr, hiddenLayers, drawingName: drawingName.trim() }],
         base,
+        pdfOpts,
       )
     } else if (exportScope === 'all' && isMultiSystem) {
       const sheets = allSystemLayouts
@@ -853,19 +1074,21 @@ export function CadLayoutPage({
           systemLabel: item.sys.systemName,
           result: item.chosen,
           hiddenLayers,
+          drawingName: drawingName.trim(),
         }))
       pdfFile = `${base}_All_Systems.pdf`
-      downloadCadPdf(sheets, `${base}_All_Systems`)
-      toast(`Downloaded system-wise CAD PDF (${sheets.length} pages).`)
+      downloadCadPdf(sheets, `${base}_All_Systems`, pdfOpts)
+      toast(`Downloaded ${darkCad ? 'Dark' : 'White'} CAD PDF (${sheets.length} pages).`)
     } else {
       if (!chosen) return
       const sysSuffix = isMultiSystem ? `_${activeSys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''
       pdfFile = `${base}${sysSuffix}.pdf`
       downloadCadPdf(
-        [{ systemLabel: activeSys.systemName || 'Layout', result: chosen, hiddenLayers }],
+        [{ systemLabel: activeSys.systemName || 'Layout', result: chosen, hiddenLayers, drawingName: drawingName.trim() }],
         `${base}${sysSuffix}`,
+        pdfOpts,
       )
-      toast(`Downloaded ${activeSys.systemName} CAD PDF.`)
+      toast(`Downloaded ${darkCad ? 'AutoCAD Dark' : 'Paper White'} CAD PDF.`)
     }
 
     if (resolvedOrgId !== 'default') {
@@ -874,7 +1097,7 @@ export function CadLayoutPage({
         what: 'CAD Layout PDF',
         fileName: pdfFile,
         projectId: importQtnId || undefined,
-        projectName: dwgNo || clientName || pdfFile,
+        projectName: drawingName.trim() || dwgNo || clientName || pdfFile,
         buyerName: clientName || undefined,
         qtnNo: dwgNo || undefined,
         source: 'cad_studio',
@@ -942,7 +1165,7 @@ export function CadLayoutPage({
             {controlsHidden ? '⚙ Show Inputs' : '◀ Hide Inputs'}
           </button>
           <div style={{ borderLeft: '1px solid #cbd5e1', paddingLeft: 10 }}>
-            <div style={{ fontWeight: 700, fontSize: 14.5, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 7 }}>
+            <div style={{ fontWeight: 700, fontSize: 14.5, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
               <span>AutoCAD (.DXF) Studio</span>
               <span
                 className="font-mono"
@@ -958,6 +1181,22 @@ export function CadLayoutPage({
               >
                 {hasRoom ? `ROOM ${activeSys.roomX} × ${activeSys.roomY} MM` : 'OPEN FLOOR (NO ROOM)'}
               </span>
+              {isFinalLocked && (
+                <span
+                  className="font-mono"
+                  style={{
+                    fontSize: 10.5,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: '#fef2f2',
+                    color: '#991b1b',
+                    border: '1px solid #fecaca',
+                    fontWeight: 700,
+                  }}
+                >
+                  🔒 FINAL SAVED (READ-ONLY)
+                </span>
+              )}
             </div>
             <div style={{ fontSize: 11.5, color: '#64748b' }}>
               Admin Only · Multi-System CAD Layout · 1:1 `.DXF` &amp; Vector `.PDF` Export
@@ -972,7 +1211,7 @@ export function CadLayoutPage({
                 className="cad-select"
                 value={importQtnId}
                 onChange={(e) => setImportQtnId(e.target.value)}
-                style={{ width: 215, height: 28, fontSize: 11.5 }}
+                style={{ width: 205, height: 28, fontSize: 11.5 }}
                 aria-label="Choose quotation to import specs"
               >
                 <option value="">Select Quotation...</option>
@@ -1002,12 +1241,23 @@ export function CadLayoutPage({
                 <button
                   type="button"
                   className="btn ghost xs"
-                  disabled={loadingQtn}
-                  title="Re-extract fresh specs directly from Quotation ignoring saved CAD overrides"
+                  disabled={loadingQtn || isFinalLocked}
+                  title={isFinalLocked ? 'Final Saved drawing is locked' : 'Re-extract fresh specs directly from Quotation ignoring saved CAD overrides'}
                   onClick={() => handleImportFromQtn(importQtnId, true)}
                   style={{ height: 28, whiteSpace: 'nowrap' }}
                 >
                   ↻ Fresh QTN
+                </button>
+              )}
+              {importQtnId && onOpenProject && (
+                <button
+                  type="button"
+                  className="btn primary xs"
+                  onClick={() => onOpenProject(importQtnId)}
+                  title="Open this quotation in Calculator"
+                  style={{ height: 28, whiteSpace: 'nowrap' }}
+                >
+                  ↗ Open QTN
                 </button>
               )}
             </div>
@@ -1062,7 +1312,10 @@ export function CadLayoutPage({
             </div>
           )}
 
-          <button type="button" className="btn ghost sm" onClick={() => fileInputRef.current?.click()}>
+          <button type="button" className="btn ghost sm" onClick={handleStartNewBlankDrawing} title="Start a brand new editable drawing">
+            + New Drawing
+          </button>
+          <button type="button" className="btn ghost sm" disabled={isFinalLocked} onClick={() => fileInputRef.current?.click()}>
             Open .DXF
           </button>
           <input
@@ -1083,15 +1336,40 @@ export function CadLayoutPage({
           <button type="button" className="btn ghost sm" onClick={() => setDarkCad((v) => !v)}>
             {darkCad ? '☀ Paper White' : '☾ AutoCAD Dark'}
           </button>
-          <button
-            type="button"
-            className="btn ghost sm"
-            style={{ borderColor: '#16a34a', color: '#15803d', fontWeight: 700 }}
-            disabled={savingLayout}
-            onClick={handleSaveCadLayout}
-          >
-            {savingLayout ? 'Saving…' : '💾 Save CAD'}
-          </button>
+          {!isFinalLocked && (
+            <>
+              <button
+                type="button"
+                className="btn ghost sm"
+                style={{ borderColor: '#16a34a', color: '#15803d', fontWeight: 700 }}
+                disabled={savingLayout}
+                onClick={() => handleSaveCadLayout(false)}
+              >
+                {savingLayout ? 'Saving…' : '💾 Save Draft'}
+              </button>
+              <button
+                type="button"
+                className="btn ghost sm"
+                style={{ borderColor: '#b91c1c', color: '#991b1b', background: '#fef2f2', fontWeight: 700 }}
+                disabled={savingLayout}
+                onClick={() => handleSaveCadLayout(true)}
+                title="Final Save locks this drawing so it can never be edited"
+              >
+                🔒 Final Save
+              </button>
+            </>
+          )}
+          {onCreateQuotationFromCad && (
+            <button
+              type="button"
+              className="btn primary sm"
+              style={{ background: '#0f766e', borderColor: '#0f766e', fontWeight: 700 }}
+              onClick={openCreateQtnModal}
+              title="Create a new Quotation directly from this CAD drawing (all systems included)"
+            >
+              🧾 Create QTN
+            </button>
+          )}
           <button
             type="button"
             className="btn ghost sm"
@@ -1107,13 +1385,45 @@ export function CadLayoutPage({
             📜 Activity Log
           </button>
           <button type="button" className="btn ghost sm" style={{ borderColor: '#dc2626', color: '#b91c1c', fontWeight: 700 }} onClick={handleDownloadPdf}>
-            {isMultiSystem && exportScope === 'all' && !importedDxfStr ? `⬇ PDF (All ${systems.length} Sys)` : '⬇ Download PDF'}
+            {isMultiSystem && exportScope === 'all' && !importedDxfStr ? `⬇ PDF (${darkCad ? 'Dark' : 'White'} · ${systems.length} Sys)` : `⬇ Download PDF (${darkCad ? 'Dark' : 'White'})`}
           </button>
           <button type="button" className="btn primary sm" onClick={handleDownloadDxf}>
             {isMultiSystem && exportScope === 'all' && !importedDxfStr ? `⬇ .DXF (${systems.length} Sys)` : '⬇ Download .DXF'}
           </button>
         </div>
       </div>
+
+      {isFinalLocked && (
+        <div
+          className="card"
+          style={{
+            padding: '8px 14px',
+            background: '#fef2f2',
+            borderColor: '#fecaca',
+            color: '#991b1b',
+            fontSize: 12,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>
+            <strong>🔒 Final Saved Drawing Locked:</strong> This drawing is permanently read-only and cannot be modified. You can export `.DXF` / `.PDF` or create a Quotation from it.
+          </span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {importQtnId && onOpenProject && (
+              <button type="button" className="btn primary xs" onClick={() => onOpenProject(importQtnId)}>
+                ↗ Open Linked QTN
+              </button>
+            )}
+            <button type="button" className="btn ghost xs" onClick={handleStartNewBlankDrawing}>
+              + Start New Drawing
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Saved CAD Snapshots Drawer */}
       {showSavedDrawer && (
@@ -1123,21 +1433,33 @@ export function CadLayoutPage({
             <button type="button" className="btn ghost xs" onClick={() => setShowSavedDrawer(false)}>Close ✕</button>
           </div>
           {savedLayouts.length === 0 ? (
-            <div className="tiny muted">No saved CAD layouts yet. Click <strong>💾 Save CAD</strong> to save your current drawing.</div>
+            <div className="tiny muted">No saved CAD layouts yet. Click <strong>💾 Save Draft</strong> or <strong>🔒 Final Save</strong> to save your drawing.</div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(265px, 1fr))', gap: 8 }}>
               {savedLayouts.map((snap) => (
-                <div key={snap.id} style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div key={snap.id} style={{ padding: '8px 10px', borderRadius: 8, border: snap.isFinal ? '1px solid #fca5a5' : '1px solid #e2e8f0', background: snap.isFinal ? '#fffafa' : '#f8fafc', display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <strong style={{ fontSize: 12, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{snap.title}</strong>
+                    <strong style={{ fontSize: 12, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {snap.isFinal ? '🔒 ' : ''}{snap.drawingName || snap.title}
+                    </strong>
                     <span className="font-mono" style={{ fontSize: 10.5, color: '#1d4ed8', fontWeight: 700 }}>{snap.systemCount} Sys · {snap.totalBodies}B</span>
                   </div>
                   <div className="tiny muted">
-                    {snap.clientName || '—'} · Saved by @{snap.savedBy} · {timeAgo(snap.savedAt)}
+                    {snap.clientName || '—'} · {snap.isFinal ? 'Final Locked' : 'Draft'} by @{snap.savedBy} · {timeAgo(snap.savedAt)}
                   </div>
-                  <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
-                    <button type="button" className="btn primary xs" onClick={() => handleLoadSavedSnapshot(snap)}>Open</button>
-                    <button type="button" className="btn ghost xs" style={{ color: '#dc2626' }} onClick={() => handleDeleteSavedSnapshot(snap.id)}>Delete</button>
+                  {snap.qtnNo && (
+                    <div className="tiny font-mono" style={{ color: '#0f766e', fontWeight: 600 }}>
+                      QTN: {snap.qtnNo}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
+                    <button type="button" className="btn primary xs" onClick={() => handleLoadSavedSnapshot(snap)}>Open Drawing</button>
+                    {snap.qtnId && onOpenProject && (
+                      <button type="button" className="btn ghost xs" onClick={() => onOpenProject(snap.qtnId!)}>Open QTN ↗</button>
+                    )}
+                    {!snap.isFinal && (
+                      <button type="button" className="btn ghost xs" style={{ color: '#dc2626' }} onClick={() => handleDeleteSavedSnapshot(snap.id)}>Delete</button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1212,7 +1534,7 @@ export function CadLayoutPage({
                     {bCount}B{span > 0 ? ` · ${span}` : ''} · {bodies} Body
                   </span>
                 </button>
-                {systems.length > 1 && (
+                {systems.length > 1 && !isFinalLocked && (
                   <button
                     type="button"
                     title={`Remove ${bundle.sys.systemName}`}
@@ -1233,12 +1555,19 @@ export function CadLayoutPage({
               </div>
             )
           })}
-          <button type="button" className="btn ghost xs" style={{ height: 28 }} onClick={handleAddBlankSystem}>
-            + Add System
-          </button>
+          {!isFinalLocked && (
+            <button type="button" className="btn ghost xs" style={{ height: 28 }} onClick={handleAddBlankSystem}>
+              + Add System
+            </button>
+          )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: '#475569' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: '#475569', flexWrap: 'wrap' }}>
+          {drawingName.trim() && (
+            <span>
+              Drawing: <strong style={{ color: '#0f172a' }}>{drawingName}</strong>
+            </span>
+          )}
           {clientName.trim() && (
             <span>
               Client: <strong style={{ color: '#0f172a' }}>{clientName}</strong>
@@ -1263,6 +1592,7 @@ export function CadLayoutPage({
       >
         {!controlsHidden && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'calc(100vh - 195px)', overflowY: 'auto', paddingRight: 4 }}>
+            <fieldset disabled={isFinalLocked} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 10, opacity: isFinalLocked ? 0.85 : 1 }}>
             {/* 1. Room / System Height & Clearances */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
@@ -1345,6 +1675,11 @@ export function CadLayoutPage({
                   )}
                 </div>
               )}
+
+              <label style={fieldLabelStyle}>
+                <span style={{ ...captionStyle, color: '#1d4ed8' }}>Drawing Name (Shown on PDF &amp; CAD)</span>
+                <input className="cad-input" type="text" placeholder="e.g. Basement Compactor Layout" value={drawingName} onChange={(e) => setDrawingName(e.target.value)} />
+              </label>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                 <label style={fieldLabelStyle}>
@@ -1884,7 +2219,7 @@ export function CadLayoutPage({
                     textAlign: 'left',
                     padding: '6px 8px',
                     borderRadius: 6,
-                    cursor: 'pointer',
+                    cursor: isFinalLocked ? 'not-allowed' : 'pointer',
                     border: idx === activeSys.selectedRankIdx ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
                     background: idx === activeSys.selectedRankIdx ? '#eff6ff' : '#f8fafc',
                   }}
@@ -1901,6 +2236,7 @@ export function CadLayoutPage({
                 </button>
               ))}
             </div>
+            </fieldset>
 
             {/* 6. CAD Layers */}
             <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -2089,6 +2425,121 @@ export function CadLayoutPage({
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create Quotation Directly from CAD Drawing Modal */}
+      {showCreateQtnModal && (
+        <div className="overlay" onMouseDown={() => !creatingQtn && setShowCreateQtnModal(false)}>
+          <div
+            className="dialog"
+            role="dialog"
+            aria-label="Create Quotation from CAD Drawing"
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{ maxWidth: 560, width: '94vw' }}
+          >
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16 }}>Create Quotation from CAD Drawing</h3>
+                <span className="tiny muted">Automatically populates all {allSystemLayouts.length} {allSystemLayouts.length === 1 ? 'system' : 'systems'} directly into the Calculator</span>
+              </div>
+              <button type="button" className="btn ghost sm" disabled={creatingQtn} onClick={() => setShowCreateQtnModal(false)}>✕</button>
+            </div>
+            <div className="dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 16px' }}>
+              <label style={fieldLabelStyle}>
+                <span style={captionStyle}>Quotation Name / No *</span>
+                <input
+                  className="cad-input font-mono"
+                  type="text"
+                  value={qtnNameInput}
+                  onChange={(e) => setQtnNameInput(e.target.value)}
+                  placeholder="e.g. QTN NO 101"
+                  autoFocus
+                />
+              </label>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Select Client (Directory)</span>
+                  <select
+                    className="cad-select"
+                    value={qtnClientIdInput}
+                    onChange={(e) => {
+                      const cid = e.target.value
+                      setQtnClientIdInput(cid)
+                      const found = savedClients.find((c) => c.id === cid)
+                      if (found) setQtnClientNameInput(found.name)
+                    }}
+                  >
+                    <option value="">— Custom / Manual Client —</option>
+                    {savedClients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Client Name</span>
+                  <input
+                    className="cad-input"
+                    type="text"
+                    value={qtnClientNameInput}
+                    onChange={(e) => setQtnClientNameInput(e.target.value)}
+                    placeholder="Client / Company Name"
+                  />
+                </label>
+              </div>
+
+              {templates.length > 0 && (
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Calculation Template</span>
+                  <select
+                    className="cad-select"
+                    value={qtnTemplateIdInput}
+                    onChange={(e) => setQtnTemplateIdInput(e.target.value)}
+                  >
+                    {templates.filter((t) => t.status === 'published' || t.is_default).map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} (v{t.version_num}){t.is_default ? ' · Default' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <div style={{ padding: '8px 10px', borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0f172a', marginBottom: 6 }}>
+                  CAD Systems to Insert ({allSystemLayouts.length})
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {allSystemLayouts.map((bundle, i) => {
+                    const res = bundle.chosen
+                    const counts = { dfmu: 0, sfmu: 0, sffu: 0, dfmud: 0 }
+                    for (const u of res.units) {
+                      if (u.type === 'DFMU') counts.dfmu++
+                      else if (u.type === 'SFMU') counts.sfmu++
+                      else if (u.type === 'SFFU') counts.sffu++
+                      else if (u.type === 'DFMU-D') counts.dfmud++
+                    }
+                    return (
+                      <div key={i} className="font-mono" style={{ fontSize: 11, color: '#334155', padding: '5px 7px', borderRadius: 6, background: '#ffffff', border: '1px solid #e2e8f0' }}>
+                        <strong>{bundle.sys.systemName}</strong>: {res.bayWidths.length} Bay ({res.systemSpan}W) · HT {res.heightMm} · {res.compartments} Comp · DFMU-D {parseNum(bundle.sys.dfmuDepth, 610)} · {res.trackCount} Trk · Qty [{counts.dfmu} DFMU, {counts.sfmu} SFMU, {counts.sffu} SFFU{counts.dfmud > 0 ? `, ${counts.dfmud} DFMU-D` : ''}]
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+            <div className="dialog-actions" style={{ padding: '8px 16px 14px', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn ghost" disabled={creatingQtn} onClick={() => setShowCreateQtnModal(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn primary" disabled={creatingQtn} onClick={handleConfirmCreateQtn}>
+                {creatingQtn ? 'Creating Quotation…' : `✓ Create Quotation (${allSystemLayouts.length} ${allSystemLayouts.length === 1 ? 'System' : 'Systems'})`}
+              </button>
             </div>
           </div>
         </div>

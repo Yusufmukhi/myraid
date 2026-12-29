@@ -147,6 +147,8 @@ interface Props {
 
   onOpenProjectChanges?: () => void
 
+  onOpenCadStudio?: () => void
+
 }
 
 
@@ -619,6 +621,8 @@ export function CalculatorPage({
   projectUnreadChangeCount = 0,
 
   onOpenProjectChanges,
+
+  onOpenCadStudio,
 
 }: Props) {
 
@@ -5596,6 +5600,18 @@ export function CalculatorPage({
               >
                 {Icon.fileText} Official Quotation (PDF)
               </button>
+
+              {isAdminOrOwner && onOpenCadStudio && (
+                <button
+                  type="button"
+                  className="top-toolbar-btn"
+                  onClick={onOpenCadStudio}
+                  style={{ borderColor: '#2563eb', color: '#1d4ed8', fontWeight: 700 }}
+                  title={project.summary?.cad_layout ? 'Open linked AutoCAD (.DXF) layout for this quotation' : 'Open this quotation specs in AutoCAD (.DXF) Studio'}
+                >
+                  📐 {project.summary?.cad_layout ? 'Open CAD Drawing' : 'Open in CAD'}
+                </button>
+              )}
 
               <button
                 className={`top-save-btn ${justSavedCalc ? 'btn-save-confirmed' : effectiveDirty ? 'btn-save-ready' : ''}`}

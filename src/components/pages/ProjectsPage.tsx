@@ -40,6 +40,7 @@ interface Props {
   currentProjectId: string | null
   initialProjects?: Project[]
   onOpenProject: (projectId: string) => void
+  onOpenCadStudio?: (projectId: string) => void
   onNewProject: () => void
   onProjectsChanged?: () => void
   initialScope?: 'all' | 'mine' | 'shared'
@@ -50,7 +51,7 @@ type SortField = 'updated_at' | 'name' | 'total' | 'created_at'
 
 const DEFAULT_VISIBLE_LIMIT = 50
 
-export function ProjectsPage({ session, org, currentProjectId, initialProjects, onOpenProject, onNewProject, onProjectsChanged, initialScope, onSessionChange }: Props) {
+export function ProjectsPage({ session, org, currentProjectId, initialProjects, onOpenProject, onOpenCadStudio, onNewProject, onProjectsChanged, initialScope, onSessionChange }: Props) {
   const { toast, confirm } = useUI()
   const isAdminOrOwner = org.role === 'owner' || org.role === 'admin'
   const [projects, setProjects] = useState<Project[]>(() => initialProjects || [])
@@ -1335,6 +1336,16 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
             >
               {Icon.refresh} Revise
             </button>
+            {isAdminOrOwner && onOpenCadStudio && (
+              <button
+                type="button"
+                className="icon-btn sm"
+                title={p.summary?.cad_layout ? 'Open saved CAD drawing' : 'Open quotation in CAD Studio'}
+                onClick={() => onOpenCadStudio(p.id)}
+              >
+                📐
+              </button>
+            )}
             <button
               className="icon-btn sm"
               title="Share quotation with team members"
@@ -2300,6 +2311,16 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
                                 ? `🔒 Open by @${latest.active_lock.username}`
                                 : `Open Latest (${folder.latestRevChar})`}
                             </button>
+                            {isAdminOrOwner && onOpenCadStudio && (
+                              <button
+                                type="button"
+                                className="btn ghost sm"
+                                title={latest.summary?.cad_layout ? 'Open saved CAD drawing' : 'Open latest revision in CAD Studio'}
+                                onClick={() => onOpenCadStudio(latest.id)}
+                              >
+                                📐 CAD
+                              </button>
+                            )}
                             <button
                               className="btn ghost sm"
                               title={`Revise to Rev ${folder.nextRevChar}`}

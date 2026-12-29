@@ -136,6 +136,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     projectName: string
     lockedBy: string
   } | null>(null)
+  const [cadLaunchTarget, setCadLaunchTarget] = useState<{
+    projectId?: string
+    cadId?: string
+    seq: number
+  } | null>(null)
 
   const [justCreatedProjectId, setJustCreatedProjectId] = useState<string | null>(() => {
     try {
@@ -1150,6 +1155,156 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       toast((e as Error).message, 'err')
     } finally {
       setCreating(false)
+    }
+  }
+
+  const handleOpenInCadStudio = useCallback(
+    (projectId?: string, cadId?: string) => {
+      if (!isAdminOrOwner) return
+      setCadLaunchTarget({ projectId, cadId, seq: Date.now() })
+      handleTabSwitch('cad_studio')
+    },
+    [isAdminOrOwner, handleTabSwitch],
+  )
+
+  const handleCreateQuotationFromCad = async (payload: {
+    name: string
+    clientId?: string
+    clientName?: string
+    templateId?: string | null
+    systems: Array<{
+      name: string
+      bay: number
+      heightMm: number
+      overrides: Overrides
+    }>
+    cadLayout: any
+  }): Promise<Project | null> => {
+    const nm = (payload.name || '').trim()
+    if (!nm) {
+      toast('Please enter a quotation name', 'err')
+      return null
+    }
+    if (!payload.systems || payload.systems.length === 0) {
+      toast('No CAD system specifications found to create quotation.', 'err')
+      return null
+    }
+    try {
+      const freshSavedClients = getSavedClients(org.id)
+      const clientPool = freshSavedClients.length > 0 ? freshSavedClients : savedClients
+      const clNameClean = cleanCopiedText(payload.clientName || '')
+      const cl: SavedClient | undefined =
+        (payload.clientId ? clientPool.find((c) => c.id === payload.clientId) : undefined) ||
+        (clNameClean ? clientPool.find((c) => fuzzyTextMatch(c.name, clNameClean)) : undefined)
+
+      const clientMargin = cl?.profit_margin_pct !== undefined ? cl.profit_margin_pct : 25
+      const includeInstDefault = cl?.default_include_installation !== undefined ? Boolean(cl.default_include_installation) : true
+      const inheritedSharedWith = cl ? mergeClientSharedWith(cl.shared_with) : []
+
+      const builtSystems = payload.systems.map((sys, idx) => {
+        const mergedOv: Overrides = {
+          ...sys.overrides,
+          __profit_pct: clientMargin,
+          'Total cal!C26': clientMargin,
+          __include_installation: includeInstDefault ? 1 : 0,
+        }
+        return {
+          id: String(idx + 1),
+          name: sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`,
+          quantity: 1,
+          unit: 'SET',
+          bay: sys.bay,
+          height_mm: sys.heightMm,
+          overrides: mergedOv,
+          formulaOverrides: {},
+          includeInstallation: includeInstDefault,
+          extraAmount: 0,
+        }
+      })
+
+      const nowDate = new Date()
+      const primaryOv = { ...builtSystems[0].overrides }
+      const initialSummary: any = {
+        profit_pct: clientMargin,
+        include_full_proposal: cl?.include_full_proposal !== undefined ? Boolean(cl.include_full_proposal) : false,
+        quotation_mode: cl?.default_quotation_mode === 'unit_wise' ? 'unit_wise' : 'set_wise',
+        include_installation: includeInstDefault,
+        includeInstallation: includeInstDefault,
+        ...(cl ? { client_id: cl.id } : {}),
+        ...(inheritedSharedWith.length > 0 ? { shared_with: inheritedSharedWith } : {}),
+        client_info: cl
+          ? {
+              client_id: cl.id,
+              buyer_name: cl.name,
+              buyer_address: cl.address,
+              buyer_gst: cl.gst || '',
+              buyer_email: cl.email || '',
+              kind_att: cl.kind_att || '',
+              buyer_contact: cl.contact || '',
+              contacts: (cl.contacts || []).map((cp) => ({ ...cp, visible: false })),
+              extra_fields: cl.extra_fields || [],
+              qtn_no: buildOfficialQtnNo(nm, nowDate),
+              date: formatPdfDate(nowDate),
+            }
+          : {
+              ...(clNameClean ? { buyer_name: clNameClean } : {}),
+              qtn_no: buildOfficialQtnNo(nm, nowDate),
+              date: formatPdfDate(nowDate),
+            },
+        fy: getFiscalYear(nowDate),
+        systems: builtSystems,
+        cad_layout: payload.cadLayout,
+      }
+
+      const res = await api.projectCreate(
+        session.token,
+        org.id,
+        nm,
+        payload.templateId || null,
+        primaryOv,
+        {},
+        null,
+        initialSummary,
+      )
+      recordUserRecentProject(org.id, session.user_id || session.username, res.id)
+      setJustCreatedProjectId(res.id)
+      try {
+        sessionStorage.setItem('apollo_just_created_proj_id', res.id)
+      } catch {}
+      await api.projectAcquireLock(session.token, res.id).catch(() => null)
+      activeLockProjectIdRef.current = res.id
+      const fullProj = await api.projectGet(session.token, res.id)
+      hydratedProjectIdRef.current = fullProj.id
+      if (fullProj.template_snapshot?.definition) {
+        const defs = extractTemplateDefaults(fullProj.template_snapshot.definition)
+        const tplFormulas = extractTemplateFormulaOverrides(fullProj.template_snapshot.definition)
+        const c2cDefs = extractC2CTemplateDefaults(fullProj.template_snapshot.definition)
+        const c2cTplFormulas = extractC2CTemplateFormulaOverrides(fullProj.template_snapshot.definition)
+        baseWb.setTemplateDefaults(defs)
+        baseWb.setFormulaOverrides({ ...tplFormulas, ...(fullProj.formula_overrides || {}) })
+        baseWb.setOverrides(fullProj.inputs || {})
+        c2cWb.setTemplateDefaults(filterCutToCutTemplateDefaults(defs, c2cDefs))
+        c2cWb.setFormulaOverrides({ ...tplFormulas, ...c2cTplFormulas, ...(fullProj.formula_overrides || {}) })
+        c2cWb.setOverrides(filterCutToCutOverrides(fullProj.inputs || {}, c2cDefs))
+      }
+      setHasUnsavedChanges(false)
+      setCalculatorDirty(false)
+      try {
+        const cloned = JSON.parse(JSON.stringify(fullProj))
+        lastSavedProjectSnapshotRef.current = cloned
+        setSavedProjectBaseline(cloned)
+      } catch {
+        lastSavedProjectSnapshotRef.current = fullProj
+        setSavedProjectBaseline(fullProj)
+      }
+      await loadProjects(res.id)
+      setCurrentProject(fullProj)
+      setTab('calculator')
+      toast(`Created quotation "${res.name}" (${builtSystems.length} ${builtSystems.length === 1 ? 'System' : 'Systems'}) from CAD!`)
+      return fullProj
+    } catch (e) {
+      toast((e as Error).message, 'err')
+      return null
     }
   }
 
@@ -2406,6 +2561,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               currentProjectId={currentProject?.id ?? null}
               initialProjects={projects}
               onOpenProject={handleOpenProject}
+              onOpenCadStudio={isAdminOrOwner ? (pid) => handleOpenInCadStudio(pid) : undefined}
               onNewProject={openCreateModal}
               onProjectsChanged={() => loadProjects()}
               initialScope={tab === 'shared_projects' ? 'shared' : 'all'}
@@ -2513,6 +2669,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                   setShowNotificationsModal(true)
                   void loadNotifications(true)
                 }}
+                onOpenCadStudio={isAdminOrOwner ? () => handleOpenInCadStudio(currentProject.id) : undefined}
               />
               ) : (
                 <div style={{ padding: '40px 24px', display: 'flex', alignItems: 'center', gap: '10px', color: '#64748b' }}>
@@ -2606,6 +2763,10 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               projects={projects}
               currentProject={currentProject}
               savedClients={savedClients}
+              templates={availableTemplates}
+              launchTarget={cadLaunchTarget}
+              onOpenProject={handleOpenProject}
+              onCreateQuotationFromCad={handleCreateQuotationFromCad}
               sidebarHidden={sidebarCollapsedDesktop}
               onToggleSidebar={() => {
                 if (window.innerWidth <= 960) setNavOpen((v) => !v)

@@ -81,6 +81,7 @@ export interface CompactorCadParams {
   systemLabel?: string
   clientName: string
   dwgNo: string
+  drawingName?: string
 }
 
 export interface CompactorCadResult {
@@ -99,6 +100,7 @@ export interface CompactorCadResult {
   projectName: string
   date: string
   drawingNo: string
+  drawingName?: string
   roomWidthX: number
   roomLengthY: number
   roomHeightH: number
@@ -628,6 +630,7 @@ function solveCandidate(
     projectName: 'COMPACTOR STORAGE SYSTEM',
     date: dateStr,
     drawingNo: dwgNo,
+    drawingName: (params.drawingName || '').trim(),
     roomWidthX: effRoomX,
     roomLengthY: effRoomY,
     roomHeightH: safeRoomH,
@@ -1389,8 +1392,14 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   })
 
   dxf.rect(rxT1, 2250, rW, 950, 'TITLE_BLOCK', 7)
-  dxf.text(rxT1 + 180, 2820, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 160, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
-  dxf.text(rxT1 + 350, 2460, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  if (cfg.drawingName) {
+    dxf.text(rxT1 + 180, 2940, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 140, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+    dxf.text(rxT1 + 180, 2660, `DRAWING: ${cfg.drawingName}`, 120, 'TITLE_BLOCK', { color: 1, vAlign: 2 })
+    dxf.text(rxT1 + 350, 2400, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 102, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  } else {
+    dxf.text(rxT1 + 180, 2820, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 160, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+    dxf.text(rxT1 + 350, 2460, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  }
 
   dxf.rect(rxT1, 400, rW, 1700, 'TITLE_BLOCK', 7)
   dxf.text((rxT1 + rxT2) / 2, 1850, 'MYRIAD STORAGE SYSTEM LLP', 160, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
@@ -1753,4 +1762,47 @@ export function extractQtnSpecsForCad(
       name: String(s?.name || `System ${String.fromCharCode(65 + i)}`),
     })),
   }
+}
+
+/**
+ * Converts a solved CAD layout system into Calculator `Total cal!*` cell overrides
+ * (Bay rows, compartments, HT, total width, DFMU/SFMU/SFFU depths, tracks, and unit quantities).
+ */
+export function buildQtnSystemOverridesFromCad(
+  res: CompactorCadResult,
+  depths: { sffuDepth: number; dfmuDepth: number; sfmuDepth: number },
+  options?: { profitPct?: number; includeInstallation?: boolean },
+): Overrides {
+  const numBays = Math.max(1, res.bayWidths.length)
+  let dfmuQty = 0
+  let sfmuQty = 0
+  let sffuQty = 0
+  let dfmudQty = 0
+  for (const u of res.units) {
+    if (u.type === 'DFMU') dfmuQty += 1
+    else if (u.type === 'SFMU') sfmuQty += 1
+    else if (u.type === 'SFFU') sffuQty += 1
+    else if (u.type === 'DFMU-D') dfmudQty += 1
+  }
+  const ov: Overrides = {
+    'Total cal!A3': numBays * 2,
+    'Total cal!B3': Math.max(2, Math.round(res.compartments || 5)),
+    'Total cal!C3': Math.max(600, Math.round(res.heightMm || 2200)),
+    'Total cal!D3': Math.max(500, Math.round(res.systemSpan || numBays * 915)),
+    'Total cal!E3': Math.max(200, Math.round(depths.dfmuDepth || 610)),
+    'Total cal!E7': Math.max(150, Math.round(depths.sfmuDepth || 475)),
+    'Total cal!E11': Math.max(150, Math.round(depths.sffuDepth || 330)),
+    'Total cal!I3': Math.max(2, Math.min(8, Math.round(res.trackCount || 2))),
+    'Total cal!G4': dfmuQty,
+    'Total cal!G8': sfmuQty,
+    'Total cal!G12': sffuQty,
+    'Total cal!G16': 0,
+    'Total cal!G20': dfmudQty,
+    __include_installation: options?.includeInstallation === false ? 0 : 1,
+  }
+  if (options?.profitPct !== undefined && Number.isFinite(options.profitPct)) {
+    ov.__profit_pct = options.profitPct
+    ov['Total cal!C26'] = options.profitPct
+  }
+  return ov
 }

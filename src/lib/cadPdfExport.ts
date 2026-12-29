@@ -1,11 +1,17 @@
 import { jsPDF } from 'jspdf'
-import { ACI_LIGHT, buildCompactorDxfString, CompactorCadResult, parseDxfEntities } from './cadLayoutEngine'
+import { ACI_DARK, ACI_LIGHT, buildCompactorDxfString, CompactorCadResult, parseDxfEntities } from './cadLayoutEngine'
 
 export interface CadPdfSheetInput {
   systemLabel: string
   result?: CompactorCadResult | null
   dxfStr?: string
   hiddenLayers?: Set<string>
+  drawingName?: string
+}
+
+export interface CadPdfExportOptions {
+  darkMode?: boolean
+  drawingName?: string
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -61,10 +67,12 @@ function computeDxfBounds(dxfStr: string, hiddenLayers?: Set<string>) {
   }
 }
 
-export function buildCadPdfDocument(sheets: CadPdfSheetInput[]): jsPDF {
+export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdfExportOptions): jsPDF {
   const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true })
   const pageW = 420
   const pageH = 297
+  const isDark = Boolean(options?.darkMode)
+  const palette = isDark ? ACI_DARK : ACI_LIGHT
 
   sheets.forEach((sheet, idx) => {
     if (idx > 0) pdf.addPage('a3', 'landscape')
@@ -72,30 +80,37 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[]): jsPDF {
     const dxf = sheet.dxfStr ?? (sheet.result ? buildCompactorDxfString(sheet.result) : '')
     const { parsed, minX, minY, maxX, maxY } = computeDxfBounds(dxf, sheet.hiddenLayers)
 
-    // Clean white page frame
-    pdf.setFillColor(255, 255, 255)
+    // Page background matching Paper White or AutoCAD Dark
+    if (isDark) pdf.setFillColor(11, 16, 23)
+    else pdf.setFillColor(255, 255, 255)
     pdf.rect(0, 0, pageW, pageH, 'F')
 
     // Outer drafting frame & top system banner
-    pdf.setDrawColor(203, 213, 225)
+    if (isDark) pdf.setDrawColor(51, 65, 85)
+    else pdf.setDrawColor(203, 213, 225)
     pdf.setLineWidth(0.3)
     pdf.rect(6, 6, pageW - 12, pageH - 12, 'S')
 
-    pdf.setFillColor(248, 250, 252)
+    if (isDark) pdf.setFillColor(17, 24, 39)
+    else pdf.setFillColor(248, 250, 252)
     pdf.rect(6, 6, pageW - 12, 11, 'F')
     pdf.line(6, 17, pageW - 6, 17)
 
     pdf.setFont('helvetica', 'bold')
     pdf.setFontSize(9.5)
-    pdf.setTextColor(15, 23, 42)
+    if (isDark) pdf.setTextColor(248, 250, 252)
+    else pdf.setTextColor(15, 23, 42)
     const sysTag = sheet.systemLabel ? sheet.systemLabel.toUpperCase() : 'LAYOUT'
+    const dwgTitle = (sheet.drawingName || sheet.result?.drawingName || options?.drawingName || '').trim()
+    const dwgNameSeg = dwgTitle ? `${dwgTitle}  ·  ` : ''
     const cName = sheet.result?.clientName ? `  ·  Client: ${sheet.result.clientName}` : ''
     const dwg = sheet.result?.drawingNo ? `  ·  Ref: ${sheet.result.drawingNo}` : ''
-    pdf.text(`MYRIAD COMPACTOR CAD LAYOUT — ${sysTag}${cName}${dwg}`, 10, 12.8)
+    pdf.text(`${dwgNameSeg}MYRIAD COMPACTOR CAD LAYOUT — ${sysTag}${cName}${dwg}`, 10, 12.8)
 
     pdf.setFont('helvetica', 'normal')
     pdf.setFontSize(8.5)
-    pdf.setTextColor(71, 85, 105)
+    if (isDark) pdf.setTextColor(148, 163, 184)
+    else pdf.setTextColor(71, 85, 105)
     const stats = sheet.result
       ? `${sheet.result.bayWidths.length} Bays (${sheet.result.systemSpan} mm)  ·  ${sheet.result.bodies} Body  ·  ${sheet.result.approxFiles} Approx Files  ·  Page ${idx + 1} of ${sheets.length}`
       : `Page ${idx + 1} of ${sheets.length}`
@@ -119,7 +134,7 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[]): jsPDF {
 
     for (const e of parsed.entities) {
       if (sheet.hiddenLayers?.has(e.layer)) continue
-      const [r, g, b] = hexToRgb(ACI_LIGHT[e.color] || ACI_LIGHT[7])
+      const [r, g, b] = hexToRgb(palette[e.color] || palette[7])
       pdf.setDrawColor(r, g, b)
       pdf.setFillColor(r, g, b)
       pdf.setTextColor(r, g, b)
@@ -179,9 +194,9 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[]): jsPDF {
   return pdf
 }
 
-export function downloadCadPdf(sheets: CadPdfSheetInput[], fileNameBase: string): void {
+export function downloadCadPdf(sheets: CadPdfSheetInput[], fileNameBase: string, options?: CadPdfExportOptions): void {
   if (!sheets.length) return
-  const pdf = buildCadPdfDocument(sheets)
+  const pdf = buildCadPdfDocument(sheets, options)
   const safeName = (fileNameBase || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
   pdf.save(`${safeName}.pdf`)
 }
