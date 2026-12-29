@@ -12417,6 +12417,124 @@ async function runAllTests() {
     logResult(173, 'Non-Overlapping Multi-System Guard (otherSystemBoxes, Drag Trim & Pairwise Overlap Alert)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 174: Dual SFMU (Close Doors on Both Ends) for 2-Part Split & Pillar-DFFU Split + QTN Sync
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve174,
+      buildQtnSystemOverridesFromCad: qtnOv174,
+    } = await import('../src/lib/cadLayoutEngine')
+    const failures174: string[] = []
+
+    const sysSplitDualSfmu = solve174({
+      roomX: 10680,
+      roomY: 4825,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915, 915, 915],
+      autoUnits: true,
+      splitParts: 2,
+      orientationPref: 'vertical',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'dual_sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Dual SFMU Client',
+      dwgNo: 'MSSLP/26-27/174',
+    })[0]
+
+    if (!sysSplitDualSfmu) {
+      failures174.push('dual_sfmu 2-part split produced no layout')
+    } else {
+      const sfmUs = sysSplitDualSfmu.positionedUnits.filter((u) => u.type === 'SFMU')
+      const dffUs = sysSplitDualSfmu.positionedUnits.filter((u) => u.type === 'DFFU')
+      if (sfmUs.length !== 2 || dffUs.length !== 1 || sysSplitDualSfmu.aisleBoxes.length !== 2) {
+        failures174.push(`Expected 2 SFMU + 1 DFFU + 2 Aisles, got SFMU=${sfmUs.length}, DFFU=${dffUs.length}, Aisles=${sysSplitDualSfmu.aisleBoxes.length}`)
+      }
+      // Aisles must sit immediately inside both outer SFMUs so SFMUs roll shut against DFMU blocks
+      if (sfmUs.length === 2 && sysSplitDualSfmu.aisleBoxes.length === 2) {
+        const a0 = sysSplitDualSfmu.aisleBoxes[0]
+        const a1 = sysSplitDualSfmu.aisleBoxes[1]
+        if (Math.abs(sfmUs[0].x2 - a0.x1) > 5 || Math.abs(a1.x2 - sfmUs[1].x1) > 5) {
+          failures174.push(`Expected outer SFMUs bordering AISLE 1 & AISLE 2 for close doors, got s0=${sfmUs[0].x1}..${sfmUs[0].x2}, a0=${a0.x1}..${a0.x2}, a1=${a1.x1}..${a1.x2}, s1=${sfmUs[1].x1}..${sfmUs[1].x2}`)
+        }
+      }
+      const qtnOv = qtnOv174(sysSplitDualSfmu, { sffuDepth: 330, dfmuDepth: 610, sfmuDepth: 475 })
+      if (qtnOv['Total cal!G8'] !== 2 || qtnOv['Total cal!G12'] !== 0) {
+        failures174.push(`Expected QTN G8=2 (2 SFMU) and G12=0, got G8=${qtnOv['Total cal!G8']}, G12=${qtnOv['Total cal!G12']}`)
+      }
+    }
+
+    // 2. Also verify Pillar-aligned DFFU split with Dual SFMU close doors
+    const pillarDualSfmu = solve174({
+      roomX: 6706,
+      roomY: 14630,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'right', offset: 13700, width: 900, swing: 'inward', gap: 0 }],
+      pillars: [{ x: 4500, y: 4572, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [915],
+      autoUnits: true,
+      splitAtPillarAsDffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'dual_sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Pillar Dual SFMU',
+      dwgNo: 'MSSLP/26-27/174B',
+    })[0]
+    if (!pillarDualSfmu || pillarDualSfmu.units.filter((u) => u.type === 'SFMU').length !== 2 || pillarDualSfmu.clashes.length > 0) {
+      failures174.push(`Pillar DFFU dual_sfmu failed: sfmuCount=${pillarDualSfmu?.units.filter((u) => u.type === 'SFMU').length}, clashes=${pillarDualSfmu?.clashes.join('; ')}`)
+    }
+
+    const cadSrc174 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc174.includes('dual_sfmu') || !cadSrc174.includes('Dual SFMU (2 Close Doors)')) {
+      failures174.push('CadLayoutPage missing Dual SFMU (2 Close Doors) option')
+    }
+
+    if (failures174.length === 0) {
+      logResult(174, 'Dual SFMU (Close Doors on Both Ends) for 2-Part Split & Pillar-DFFU + QTN Sync', 'PASSED',
+        `Verified 2-Part Split & Pillar-DFFU with Dual SFMU places movable closing SFMUs on outer ends (SFMU 02 -> AISLE -> DFMUs -> DFFU -> DFMUs -> AISLE -> SFMU 01) and syncs G8=2 to QTN.`)
+    } else {
+      logResult(174, 'Dual SFMU (Close Doors on Both Ends) for 2-Part Split & Pillar-DFFU + QTN Sync', 'FAILED', failures174.join(' | '))
+    }
+  } catch (e) {
+    logResult(174, 'Dual SFMU (Close Doors on Both Ends) for 2-Part Split & Pillar-DFFU + QTN Sync', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -3334,7 +3334,8 @@ export function CadLayoutPage({
                   <span style={captionStyle}>Aisle End</span>
                   <select className="cad-select" value={activeSys.endUnitPref} onChange={(e) => updateActiveSys({ selectedRankIdx: 0, endUnitPref: e.target.value as EndUnitPref })}>
                     <option value="auto">Auto</option>
-                    <option value="sfmu">SFMU</option>
+                    <option value="sfmu">SFMU (Close Door)</option>
+                    <option value="dual_sfmu">Dual SFMU (2 Close Doors)</option>
                     <option value="dfmu_door">DFMU-D</option>
                     <option value="dual_sffu">Dual SFFU</option>
                     <option value="none">None</option>
