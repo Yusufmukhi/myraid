@@ -12403,7 +12403,7 @@ async function runAllTests() {
     }
 
     const cadSrc173 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
-    if (!cadSrc173.includes('checkSharedRoomSystemOverlaps') || !cadSrc173.includes('trimZoneClearOfObstacles') || !cadSrc173.includes('otherSystemBoxes')) {
+    if (!cadSrc173.includes('checkSharedRoomSystemOverlaps') || !cadSrc173.includes('placeCompactorInDraggedArea') || !cadSrc173.includes('otherSystemBoxes')) {
       failures173.push('CadLayoutPage missing non-overlapping guard helpers')
     }
 
@@ -12533,6 +12533,80 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(174, 'Dual SFMU (Close Doors on Both Ends) for 2-Part Split & Pillar-DFFU + QTN Sync', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 175: Drag-Area Realistic Placement Guard (Reject Impossible Door/Small Zones, Adjust Clear Around Door & Pillar)
+  // -------------------------------------------------------------------------
+  try {
+    const { placeCompactorInDraggedArea: dragPlace175 } = await import('../src/lib/cadLayoutEngine')
+    const failures175: string[] = []
+
+    const baseDragRoom = {
+      roomX: 14630,
+      roomY: 6706,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'bottom' as const, offset: 13500, width: 900, swing: 'inward' as const, gap: 0 }],
+      pillars: [{ x: 3050, y: 1200, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [915],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'auto' as const,
+      aisleSidePref: 'auto' as const,
+      handleSidePref: 'auto' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'auto' as const,
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Drag Realism',
+      dwgNo: 'MSSLP/26-27/175',
+    }
+
+    // 1. Dragging directly over Door D1 swing box [13300..14630, 0..1100]: impossible — MUST NOT create any system
+    const blockedDoorOnly = dragPlace175({ x: 13300, y: 0, w: 1330, h: 1100 }, baseDragRoom)
+    if (blockedDoorOnly.ok || !String(blockedDoorOnly.reason || '').toLowerCase().includes('door')) {
+      failures175.push(`Expected drag directly over Door D1 to reject with Door reason, got: ${JSON.stringify(blockedDoorOnly)}`)
+    }
+
+    // 2. Dragging too small area (700 x 800): impossible — MUST NOT create any system
+    const blockedTiny = dragPlace175({ x: 5000, y: 2000, w: 700, h: 800 }, baseDragRoom)
+    if (blockedTiny.ok) {
+      failures175.push(`Expected tiny 700x800 drag area to be rejected, got ok=true`)
+    }
+
+    // 3. Dragging over right half including Door & Pillar zone [3500..14630, 0..6706] -> trims/solves realistically with 0 clashes
+    const validRightDrag = dragPlace175({ x: 3500, y: 0, w: 11130, h: 6706 }, baseDragRoom)
+    if (!validRightDrag.ok || !validRightDrag.best || validRightDrag.best.clashes.length > 0 || validRightDrag.best.bodies < 4) {
+      failures175.push(`Expected realistic clash-free placement when dragging open right room area, got: ${JSON.stringify({ ok: validRightDrag.ok, reason: validRightDrag.reason, clashes: validRightDrag.best?.clashes })}`)
+    }
+
+    const cadSrc175 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc175.includes('placeCompactorInDraggedArea') || !cadSrc175.includes('!placed.ok')) {
+      failures175.push('CadLayoutPage not wired to placeCompactorInDraggedArea realistic guard')
+    }
+
+    if (failures175.length === 0) {
+      logResult(175, 'Drag-Area Realistic Placement Guard (Reject Impossible Door/Small Zones, Clear Doors & Pillars)', 'PASSED',
+        `Verified dragging on Door D1 swing or tiny box rejects cleanly without creating a broken system, while open right drag creates realistic clash-free layout (${validRightDrag.best?.bodies} bodies).`)
+    } else {
+      logResult(175, 'Drag-Area Realistic Placement Guard (Reject Impossible Door/Small Zones, Clear Doors & Pillars)', 'FAILED', failures175.join(' | '))
+    }
+  } catch (e) {
+    logResult(175, 'Drag-Area Realistic Placement Guard (Reject Impossible Door/Small Zones, Clear Doors & Pillars)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

@@ -23,14 +23,15 @@ import {
   findLargestRemainingRoomRect,
   solveBaysForCountAndWidth,
   getDoorClearDepth,
+  getDoorSwingZone,
   getDxfRoomOrigin,
   OrientationPref,
   parseDxfEntities,
   PillarSpec,
+  placeCompactorInDraggedArea,
   RoomZoneRect,
   SidePref,
   solveCompactorCadLayouts,
-  trimZoneClearOfObstacles,
 } from '../../lib/cadLayoutEngine'
 import { extractRoomLayoutWithGemini, loadCadGeminiKey, saveCadGeminiKey } from '../../lib/cadAiExtractor'
 import { downloadCadPdf } from '../../lib/cadPdfExport'
@@ -954,20 +955,31 @@ export function CadLayoutPage({
         const my1 = Math.max(0, Math.min(chosen.roomLengthY, Math.min(m.y1, m.y2)))
         const mx2 = Math.max(0, Math.min(chosen.roomWidthX, Math.max(m.x1, m.x2)))
         const my2 = Math.max(0, Math.min(chosen.roomLengthY, Math.max(m.y1, m.y2)))
+        const mwMm = Math.round(mx2 - mx1)
+        const mhMm = Math.round(my2 - my1)
+        const hitsDoor = (chosen.doors || []).some((d) => {
+          const z = getDoorSwingZone(d, chosen.roomWidthX, chosen.roomLengthY)
+          return mx1 < z.x2 - 5 && mx2 > z.x1 + 5 && my1 < z.y2 - 5 && my2 > z.y1 + 5
+        })
+        const hitsPillar = (chosen.pillars || []).some(
+          (p) => mx1 < p.x + p.w - 5 && mx2 > p.x + 5 && my1 < p.y + p.h - 5 && my2 > p.y + 5,
+        )
+        const tooSmall = mwMm < 950 || mhMm < 950
         const sx = tx(rx1 + mx1)
         const sy = ty(ry1 + my2)
         const sw = tx(rx1 + mx2) - sx
         const sh = ty(ry1 + my1) - sy
         ctx.save()
-        ctx.fillStyle = 'rgba(37, 99, 235, 0.20)'
+        ctx.fillStyle = tooSmall ? 'rgba(239, 68, 68, 0.20)' : (hitsDoor || hitsPillar ? 'rgba(245, 158, 11, 0.22)' : 'rgba(37, 99, 235, 0.20)')
         ctx.fillRect(sx, sy, sw, sh)
-        ctx.strokeStyle = '#38bdf8'
+        ctx.strokeStyle = tooSmall ? '#ef4444' : (hitsDoor || hitsPillar ? '#f59e0b' : '#38bdf8')
         ctx.lineWidth = 2.5
         ctx.setLineDash([5, 3])
         ctx.strokeRect(sx, sy, sw, sh)
         ctx.fillStyle = '#ffffff'
         ctx.font = 'bold 12px monospace'
-        ctx.fillText(`${Math.round(mx2 - mx1)} × ${Math.round(my2 - my1)} mm @ (${Math.round(mx1)}, ${Math.round(my1)})`, sx + 8, sy + 18)
+        const statusTag = tooSmall ? ' · Too Small' : (hitsDoor && hitsPillar ? ' · Door & Pillar!' : hitsDoor ? ' · Door Area!' : hitsPillar ? ' · Pillar!' : '')
+        ctx.fillText(`${mwMm} × ${mhMm} mm${statusTag}`, sx + 8, sy + 18)
         ctx.restore()
       }
     }
@@ -3987,42 +3999,71 @@ export function CadLayoutPage({
                   setDragSelectZoneMode(false)
                   if (zw >= 800 && zh >= 800) {
                     const rawZr: RoomZoneRect = { x: zx1, y: zy1, w: zw, h: zh }
-                    const otherOccupied: RoomZoneRect[] = sameRoomMode
+                    const otherPeerBoxes: PillarSpec[] = sameRoomMode
                       ? allSystemLayouts
                           .filter((_, oIdx) => oIdx !== safeSysIdx && !allSystemLayouts[oIdx]?.sys.zoneUnplaced)
-                          .map((b) => {
-                            if (b.sys.zoneRect && b.sys.zoneRect.w > 0 && b.sys.zoneRect.h > 0) return b.sys.zoneRect
+                          .map((b): PillarSpec | null => {
                             const us = b.chosen?.positionedUnits || []
-                            if (!us.length) return null
-                            const ux1 = Math.min(...us.map((u) => u.x1))
-                            const uy1 = Math.min(...us.map((u) => u.y1))
-                            return { x: ux1, y: uy1, w: Math.max(...us.map((u) => u.x2)) - ux1, h: Math.max(...us.map((u) => u.y2)) - uy1 }
+                            if (us.length > 0) {
+                              const ux1 = Math.min(...us.map((u) => u.x1))
+                              const uy1 = Math.min(...us.map((u) => u.y1))
+                              return {
+                                x: ux1,
+                                y: uy1,
+                                w: Math.max(...us.map((u) => u.x2)) - ux1,
+                                h: Math.max(...us.map((u) => u.y2)) - uy1,
+                                label: b.sys.systemName,
+                              }
+                            }
+                            if (b.sys.zoneRect && b.sys.zoneRect.w > 0 && b.sys.zoneRect.h > 0) {
+                              return { ...b.sys.zoneRect, label: b.sys.systemName }
+                            }
+                            return null
                           })
-                          .filter((z): z is RoomZoneRect => Boolean(z))
+                          .filter((z): z is PillarSpec => Boolean(z))
                       : []
-                    const trimmedZr =
-                      otherOccupied.length > 0
-                        ? trimZoneClearOfObstacles(rawZr, chosen.roomWidthX, chosen.roomLengthY, otherOccupied, 100)
-                        : rawZr
-                    if (!trimmedZr) {
+
+                    const rawParams = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
+                    const placed = placeCompactorInDraggedArea(
+                      rawZr,
+                      { ...rawParams, otherSystemBoxes: otherPeerBoxes },
+                      { lockDepths: true },
+                    )
+                    if (!placed.ok || !placed.best || !placed.zoneRect) {
                       drawCanvas()
-                      toast('That dragged box completely overlaps another system — drag inside an open area of the room!', 'err')
+                      toast(placed.reason || 'Cannot create a realistic compactor system in that area.', 'err')
                       return
                     }
-                    const wasTrimmed = trimmedZr.w !== rawZr.w || trimmedZr.h !== rawZr.h || trimmedZr.x !== rawZr.x || trimmedZr.y !== rawZr.y
-                    updateActiveSys((prev) => {
-                      const seeded: CadSystemState = { ...prev, zoneUnplaced: false, zoneRect: trimmedZr, autoBays: true, autoUnits: true, orientationPref: 'auto', handleSidePref: 'auto' }
-                      const { nextSys } = optimizeSystemToMaxFiles(seeded, { lockDepths: true }, clientName, dwgNo, drawingName)
-                      return nextSys
-                    })
+                    const best = placed.best
+                    const finalZr = placed.zoneRect
+                    const bestDfmuDepth = best.units.find((u) => u.type.startsWith('DFMU'))?.depth
+                    updateActiveSys((prev) => ({
+                      ...prev,
+                      zoneUnplaced: false,
+                      zoneRect: finalZr,
+                      autoBays: false,
+                      manualBayWidths: best.bayWidths.map(String),
+                      autoUnits: false,
+                      manualDfmuQty: String(best.dfmuCount),
+                      dfmuDepth: String(bestDfmuDepth || prev.dfmuDepth || '610'),
+                      orientationPref: best.orientation,
+                      aisleSidePref: best.aisleSide,
+                      aisleGapMode: prev.aisleGapMode || best.aisleGapMode,
+                      splitParts: String(best.splitParts || 1),
+                      splitAtPillarAsDffu: best.splitAtPillarAsDffu,
+                      usePostPillarSpace: best.usePostPillarSpace,
+                      handleSidePref: best.handleSide,
+                      endUnitPref: best.endTypeMode,
+                      selectedRankIdx: 0,
+                    }))
                     toast(
-                      wasTrimmed
-                        ? `Trimmed clear of other system: placed ${activeSys.systemName} in ${trimmedZr.w} × ${trimmedZr.h} mm (${trimmedZr.x}, ${trimmedZr.y}).`
-                        : `Placed ${activeSys.systemName} in ${trimmedZr.w} × ${trimmedZr.h} mm zone (X=${trimmedZr.x}, Y=${trimmedZr.y}).`,
+                      placed.adjusted
+                        ? `Adjusted clear of Door/Pillar/System: placed ${activeSys.systemName} (${best.bodies} Body, ${best.bayWidths.join('+')} mm) in ${finalZr.w}×${finalZr.h} mm.`
+                        : `Placed realistic ${activeSys.systemName} (${best.bodies} Body, ${best.bayWidths.join('+')} mm) in ${finalZr.w}×${finalZr.h} mm.`,
                     )
                   } else {
                     drawCanvas()
-                    toast('Dragged area too small — drag at least 800 × 800 mm inside room.', 'err')
+                    toast('Dragged area too small — drag a realistic area inside the room.', 'err')
                   }
                   return
                 }

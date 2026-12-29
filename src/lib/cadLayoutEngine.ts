@@ -2215,6 +2215,146 @@ export function autoOptimizeBestMaxFiles(
   return allCandidates
 }
 
+export interface DragPlacementResult {
+  ok: boolean
+  zoneRect?: RoomZoneRect
+  best?: CompactorCadResult
+  adjusted?: boolean
+  reason?: string
+}
+
+/**
+ * Evaluates a user-dragged RoomZoneRect against ALL doors (swing + gap), structural pillars,
+ * peer placed systems, and realistic manufacturing rules (<=6 bays, >=550 mm aisle, >=2 units).
+ * Trims around obstacles if a realistic clash-free compactor fits; otherwise returns ok=false
+ * so NO unrealistic/broken system is ever created.
+ */
+export function placeCompactorInDraggedArea(
+  rawZone: RoomZoneRect,
+  baseParams: CompactorCadParams,
+  locks: MaxCapacityOptimizationLocks = { lockDepths: true },
+): DragPlacementResult {
+  const roomX = baseParams.roomX
+  const roomY = baseParams.roomY
+  if (roomX <= 0 || roomY <= 0) {
+    return { ok: false, reason: 'Enter Room Width & Length before dragging an area.' }
+  }
+  const clampedRaw: RoomZoneRect = {
+    x: Math.max(0, Math.min(roomX - 100, Math.round(rawZone.x))),
+    y: Math.max(0, Math.min(roomY - 100, Math.round(rawZone.y))),
+    w: Math.max(0, Math.min(roomX - Math.max(0, Math.round(rawZone.x)), Math.round(rawZone.w))),
+    h: Math.max(0, Math.min(roomY - Math.max(0, Math.round(rawZone.y)), Math.round(rawZone.h))),
+  }
+  if (clampedRaw.w < 950 || clampedRaw.h < 950) {
+    return {
+      ok: false,
+      reason: `Selected area (${clampedRaw.w} × ${clampedRaw.h} mm) is too small — cannot realistically fit bays, tracks, units & walking aisle.`,
+    }
+  }
+
+  const otherZones: RoomZoneRect[] = (baseParams.otherSystemBoxes || [])
+    .filter((p) => p.w > 0 && p.h > 0)
+    .map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h }))
+
+  const doorZones: RoomZoneRect[] = (baseParams.doors || [])
+    .map((d) => {
+      const clearD = getDoorClearDepth(d)
+      if (clearD > 0) {
+        const z = getDoorSwingZone(d, roomX, roomY)
+        return { x: z.x1, y: z.y1, w: Math.max(0, z.x2 - z.x1), h: Math.max(0, z.y2 - z.y1) }
+      }
+      // Outward doors with gap=0 still need entry clearance (~400mm) so compactors don't wall shut the doorway
+      const off = Math.max(0, d.offset)
+      const dw = Math.max(500, d.width)
+      const entryD = 400
+      if (d.wall === 'left') return { x: 0, y: off, w: entryD, h: Math.min(roomY - off, dw) }
+      if (d.wall === 'right') return { x: Math.max(0, roomX - entryD), y: off, w: entryD, h: Math.min(roomY - off, dw) }
+      if (d.wall === 'top') return { x: off, y: Math.max(0, roomY - entryD), w: Math.min(roomX - off, dw), h: entryD }
+      return { x: off, y: 0, w: Math.min(roomX - off, dw), h: entryD }
+    })
+    .filter((z) => z.w > 0 && z.h > 0)
+
+  const pillarZones: RoomZoneRect[] = (baseParams.pillars || [])
+    .filter((p) => p.w > 0 && p.h > 0)
+    .map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h }))
+
+  const candList: RoomZoneRect[] = []
+  const seenCand = new Set<string>()
+  const pushCand = (z: RoomZoneRect | null) => {
+    if (!z || z.w < 950 || z.h < 950) return
+    const k = `${z.x}|${z.y}|${z.w}|${z.h}`
+    if (!seenCand.has(k)) {
+      seenCand.add(k)
+      candList.push(z)
+    }
+  }
+
+  pushCand(otherZones.length > 0 ? trimZoneClearOfObstacles(clampedRaw, roomX, roomY, otherZones, 100) : clampedRaw)
+  if (doorZones.length > 0) {
+    pushCand(trimZoneClearOfObstacles(clampedRaw, roomX, roomY, [...otherZones, ...doorZones], 50))
+  }
+  if (pillarZones.length > 0) {
+    pushCand(trimZoneClearOfObstacles(clampedRaw, roomX, roomY, [...otherZones, ...doorZones, ...pillarZones], 50))
+  }
+
+  const isRealisticValid = (r: CompactorCadResult) =>
+    r.clashes.length === 0 &&
+    r.validations.every((v) => v.status !== 'error') &&
+    r.bayWidths.length >= 1 &&
+    r.bayWidths.every((bw) => bw >= 450 && bw <= 1500) &&
+    r.units.length >= 2 &&
+    (r.dfmuCount >= 1 || r.units.some((u) => u.type === 'SFMU' || u.type === 'DFMU-D')) &&
+    r.bodies >= 2 &&
+    r.aisleBox.width >= 550
+
+  for (const cand of candList) {
+    const explored = autoOptimizeBestMaxFiles(
+      {
+        ...baseParams,
+        zoneUnplaced: false,
+        zoneRect: cand,
+        autoBays: true,
+        autoUnits: true,
+        orientationPref: 'auto',
+        aisleSidePref: 'auto',
+        handleSidePref: 'auto',
+        endUnitPref: baseParams.endUnitPref === 'none' ? 'auto' : baseParams.endUnitPref,
+        usePostPillarSpace: undefined,
+        splitAtPillarAsDffu: undefined,
+      },
+      locks,
+    )
+    const bestValid = explored.find(isRealisticValid)
+    if (bestValid) {
+      const adj =
+        cand.x !== clampedRaw.x ||
+        cand.y !== clampedRaw.y ||
+        cand.w !== clampedRaw.w ||
+        cand.h !== clampedRaw.h
+      return { ok: true, zoneRect: cand, best: bestValid, adjusted: adj }
+    }
+  }
+
+  const overlapsBox = (a: RoomZoneRect, b: RoomZoneRect) =>
+    a.x < b.x + b.w - 5 && a.x + a.w > b.x + 5 && a.y < b.y + b.h - 5 && a.y + a.h > b.y + 5
+
+  const hitDoors = doorZones.some((d) => overlapsBox(clampedRaw, d))
+  const hitPillars = pillarZones.some((p) => overlapsBox(clampedRaw, p))
+  const hitOther = otherZones.some((o) => overlapsBox(clampedRaw, o))
+  const reasons: string[] = []
+  if (hitDoors) reasons.push('Door swing/clearance')
+  if (hitPillars) reasons.push('Pillar')
+  if (hitOther) reasons.push('another System')
+
+  return {
+    ok: false,
+    reason:
+      reasons.length > 0
+        ? `Cannot create system in selected area — blocked by ${reasons.join(' & ')}, leaving insufficient realistic space for bays, units & walking aisle.`
+        : `Cannot create realistic compactor inside ${clampedRaw.w} × ${clampedRaw.h} mm — needs more space for bays, units & walking aisle (≥550 mm).`,
+  }
+}
+
 class DxfBuilder {
   private lines: string[] = []
   private minX = Infinity
