@@ -10933,6 +10933,7 @@ async function runAllTests() {
     if (
       cadPageSrc157.includes('showSavedDrawer') ||
       cadPageSrc157.includes('📂 Saved (') ||
+      cadPageSrc157.includes('dialog-backdrop') ||
       !cadPageSrc157.includes('Drawing Name') ||
       !cadPageSrc157.includes('QTN Name / No') ||
       !cadPageSrc157.includes('Client Name') ||

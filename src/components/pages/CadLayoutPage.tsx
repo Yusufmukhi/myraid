@@ -2440,15 +2440,15 @@ export function CadLayoutPage({
 
       {/* Multi-System Download Format Picker Modal (Single vs Multiple vs Current) */}
       {downloadChoiceModal && (
-        <div className="dialog-backdrop" onClick={() => setDownloadChoiceModal(null)}>
-          <div className="dialog" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
-            <div className="dialog-header">
-              <strong>
+        <div className="overlay" onMouseDown={() => setDownloadChoiceModal(null)}>
+          <div className="dialog" role="dialog" aria-label="Download Format" style={{ maxWidth: 460, width: '94vw' }} onMouseDown={(e) => e.stopPropagation()}>
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 15 }}>
                 {downloadChoiceModal === 'pdf'
                   ? `⬇ Download CAD PDF (${systems.length} Systems)`
                   : `⬇ Download AutoCAD .DXF (${systems.length} Systems)`}
               </strong>
-              <button type="button" className="btn ghost xs" onClick={() => setDownloadChoiceModal(null)}>
+              <button type="button" className="btn ghost sm" onClick={() => setDownloadChoiceModal(null)}>
                 ✕
               </button>
             </div>
@@ -2527,11 +2527,11 @@ export function CadLayoutPage({
 
       {/* Load Quotation / Import DXF Modal */}
       {showLoadQtnModal && (
-        <div className="dialog-backdrop" onClick={() => setShowLoadQtnModal(false)}>
-          <div className="dialog" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
-            <div className="dialog-header">
-              <strong>⬇ Load Quotation / CAD File</strong>
-              <button type="button" className="btn ghost xs" onClick={() => setShowLoadQtnModal(false)}>
+        <div className="overlay" onMouseDown={() => setShowLoadQtnModal(false)}>
+          <div className="dialog" role="dialog" aria-label="Load Quotation or CAD File" style={{ maxWidth: 460, width: '94vw' }} onMouseDown={(e) => e.stopPropagation()}>
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 15 }}>⬇ Load Quotation / CAD File</strong>
+              <button type="button" className="btn ghost sm" onClick={() => setShowLoadQtnModal(false)}>
                 ✕
               </button>
             </div>
