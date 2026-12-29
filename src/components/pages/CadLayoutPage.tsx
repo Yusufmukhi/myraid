@@ -173,6 +173,7 @@ function buildParamsForSystem(
     roomY: parseNonNeg(sys.roomY, 0),
     roomH: rawRoomH > 0 ? rawRoomH : (directSysH > 0 ? 0 : 2240),
     zoneRect: sys.zoneRect,
+    zoneUnplaced: Boolean(sys.zoneUnplaced),
     systemHeightMm: directSysH > 0 ? directSysH : undefined,
     topClearMm: parseNonNeg(sys.topClearMm, 40),
     baseTrackMm: parseNonNeg(sys.baseTrackMm, 160),
@@ -287,9 +288,22 @@ export function CadLayoutPage({
   const [showFaceDepthEditor, setShowFaceDepthEditor] = useState<boolean>(false)
   const [sameRoomMode, setSameRoomMode] = useState<boolean>(() => Boolean(initialRestoredSession?.sameRoomMode))
   const [dragSelectZoneMode, setDragSelectZoneMode] = useState<boolean>(false)
+  const [showZoneNumbers, setShowZoneNumbers] = useState<boolean>(false)
   const aiFileInputRef = useRef<HTMLInputElement | null>(null)
   const zoneMarqueeRef = useRef<{ active: boolean; x1: number; y1: number; x2: number; y2: number } | null>(null)
   const clickCheckRef = useRef<{ x: number; y: number } | null>(null)
+
+  useEffect(() => {
+    if (!dragSelectZoneMode) return
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        zoneMarqueeRef.current = null
+        setDragSelectZoneMode(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [dragSelectZoneMode])
 
   useEffect(() => {
     const k = loadCadGeminiKey(resolvedOrgId)
@@ -609,7 +623,7 @@ export function CadLayoutPage({
   const hasRoom = parseNonNeg(activeSys.roomX, 0) > 0 && parseNonNeg(activeSys.roomY, 0) > 0
 
   const topProductivityOptions = useMemo(() => {
-    if (!hasRoom) return [] as Array<{ tag: string; result: CompactorCadResult }>
+    if (!hasRoom || activeSys.zoneUnplaced) return [] as Array<{ tag: string; result: CompactorCadResult }>
     const base = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
     const explored = autoOptimizeBestMaxFiles(
       {
@@ -826,10 +840,11 @@ export function CadLayoutPage({
     }
 
     // Highlight active/all system zones in Shared Room mode + draw live Drag-Select marquee
-    if (chosen && chosen.hasRoom && (sameRoomMode || zoneMarqueeRef.current?.active)) {
+    if (chosen && chosen.hasRoom) {
       const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY)
-      if (sameRoomMode && isMultiSystem) {
+      if ((sameRoomMode || activeSys.zoneRect) && allSystemLayouts.some((b) => !b.sys.zoneUnplaced)) {
         allSystemLayouts.forEach((b, sIdx) => {
+          if (b.sys.zoneUnplaced) return
           const z = b.sys.zoneRect
           const res = b.chosen
           let bx1 = 0
@@ -841,7 +856,7 @@ export function CadLayoutPage({
             by1 = z.y
             bx2 = z.x + z.w
             by2 = z.y + z.h
-          } else if (res && res.positionedUnits.length > 0) {
+          } else if (res && res.positionedUnits.length > 0 && sameRoomMode && isMultiSystem) {
             bx1 = Math.min(...res.positionedUnits.map((u) => u.x1))
             by1 = Math.min(...res.positionedUnits.map((u) => u.y1))
             bx2 = Math.max(...res.positionedUnits.map((u) => u.x2))
@@ -854,15 +869,38 @@ export function CadLayoutPage({
           const sh = Math.max(4, ty(ry1 + by1) - sy)
           ctx.save()
           ctx.setLineDash(sIdx === safeSysIdx ? [6, 4] : [3, 4])
-          ctx.lineWidth = sIdx === safeSysIdx ? 2 : 1
-          ctx.strokeStyle = sIdx === safeSysIdx ? '#38bdf8' : 'rgba(148,163,184,0.6)'
+          ctx.lineWidth = sIdx === safeSysIdx ? 2 : 1.25
+          ctx.strokeStyle = sIdx === safeSysIdx ? '#38bdf8' : 'rgba(52, 211, 153, 0.7)'
           ctx.strokeRect(sx, sy, sw, sh)
           if (sIdx === safeSysIdx) {
             ctx.fillStyle = 'rgba(56, 189, 248, 0.06)'
             ctx.fillRect(sx, sy, sw, sh)
           }
+          const badge = `${b.sys.systemName}: ${Math.round(bx2 - bx1)}×${Math.round(by2 - by1)}`
+          ctx.font = 'bold 10px sans-serif'
+          const bw = ctx.measureText(badge).width + 10
+          ctx.fillStyle = sIdx === safeSysIdx ? '#0284c7' : '#334155'
+          ctx.fillRect(sx, Math.max(4, sy - 16), bw, 15)
+          ctx.fillStyle = '#ffffff'
+          ctx.textAlign = 'left'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(badge, sx + 5, Math.max(4, sy - 16) + 8)
           ctx.restore()
         })
+      }
+
+      if (dragSelectZoneMode && !zoneMarqueeRef.current?.active) {
+        ctx.save()
+        ctx.fillStyle = 'rgba(2, 132, 199, 0.9)'
+        const msg = `Click & drag a box inside the room for ${activeSys.systemName} (Esc to cancel)`
+        ctx.font = 'bold 12px sans-serif'
+        const mw = ctx.measureText(msg).width + 20
+        ctx.fillRect(Math.max(10, (cw - mw) / 2), 10, mw, 26)
+        ctx.fillStyle = '#ffffff'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(msg, cw / 2, 23)
+        ctx.restore()
       }
 
       if (zoneMarqueeRef.current?.active) {
@@ -876,19 +914,19 @@ export function CadLayoutPage({
         const sw = tx(rx1 + mx2) - sx
         const sh = ty(ry1 + my1) - sy
         ctx.save()
-        ctx.fillStyle = 'rgba(37, 99, 235, 0.18)'
+        ctx.fillStyle = 'rgba(37, 99, 235, 0.20)'
         ctx.fillRect(sx, sy, sw, sh)
         ctx.strokeStyle = '#38bdf8'
-        ctx.lineWidth = 2
+        ctx.lineWidth = 2.5
         ctx.setLineDash([5, 3])
         ctx.strokeRect(sx, sy, sw, sh)
         ctx.fillStyle = '#ffffff'
         ctx.font = 'bold 12px monospace'
-        ctx.fillText(`${Math.round(mx2 - mx1)} × ${Math.round(my2 - my1)} mm`, sx + 8, sy + 18)
+        ctx.fillText(`${Math.round(mx2 - mx1)} × ${Math.round(my2 - my1)} mm @ (${Math.round(mx1)}, ${Math.round(my1)})`, sx + 8, sy + 18)
         ctx.restore()
       }
     }
-  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx])
+  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, dragSelectZoneMode])
 
   const applyCameraPreset = useCallback(
     (mode: CamMode) => {
@@ -1510,8 +1548,30 @@ export function CadLayoutPage({
     setActiveSysIdx(nextIdx)
   }
 
+  const handleClearAllSystems = () => {
+    if (isFinalLocked) return
+    const master = systems[0] || activeSys
+    setSystems([
+      {
+        ...master,
+        systemName: 'System A',
+        zoneRect: undefined,
+        zoneUnplaced: true,
+        selectedRankIdx: 0,
+      },
+    ])
+    setActiveSysIdx(0)
+    setSameRoomMode(false)
+    setDragSelectZoneMode(false)
+    toast('Cleared systems from room (Room, Doors & Pillars kept) — click "⬚ Select Area" to place System A.')
+  }
+
   const handleRemoveSystem = (idxToRemove: number) => {
-    if (isFinalLocked || systems.length <= 1) return
+    if (isFinalLocked) return
+    if (systems.length <= 1) {
+      handleClearAllSystems()
+      return
+    }
     setSystems((prev) => prev.filter((_, i) => i !== idxToRemove))
     setActiveSysIdx((prevIdx) => {
       if (prevIdx > idxToRemove) return prevIdx - 1
@@ -1528,6 +1588,7 @@ export function CadLayoutPage({
     const rx = parseNonNeg(master.roomX, 0)
     const ry = parseNonNeg(master.roomY, 0)
     const occupiedZones: RoomZoneRect[] = allSystemLayouts
+      .filter((b) => !b.sys.zoneUnplaced)
       .map((b) => {
         if (b.sys.zoneRect && b.sys.zoneRect.w > 0 && b.sys.zoneRect.h > 0) return b.sys.zoneRect
         const units = b.chosen?.positionedUnits || []
@@ -1555,7 +1616,8 @@ export function CadLayoutPage({
       baseTrackMm: master.baseTrackMm,
       doors: master.doors,
       pillars: master.pillars,
-      zoneRect: remZone || (rx > 0 && ry > 0 ? { x: 0, y: 0, w: Math.round(rx * 0.5), h: ry } : undefined),
+      zoneRect: remZone || undefined,
+      zoneUnplaced: !remZone && rx > 0 && ry > 0,
     }
     const { nextSys } = remZone
       ? optimizeSystemToMaxFiles(baseNewSys, { lockDepths: true }, clientName, dwgNo, drawingName)
@@ -1564,9 +1626,10 @@ export function CadLayoutPage({
     setSystems((prev) => [...prev, nextSys])
     setActiveSysIdx(nextIdx)
     if (remZone) {
-      toast(`Added System ${letter} into open area (${remZone.w} × ${remZone.h} mm at X=${remZone.x}, Y=${remZone.y}).`)
+      toast(`Added System ${letter} into empty area (${remZone.w} × ${remZone.h} mm). Drag or toggle above anytime!`)
     } else {
-      toast(`Added System ${letter} to Same-Room plan — click "Drag Area on Room" or enter X/Y/W/L to place it.`)
+      setDragSelectZoneMode(true)
+      toast(`Now drag a box directly inside the room for System ${letter}!`)
     }
   }
 
@@ -2086,10 +2149,10 @@ export function CadLayoutPage({
                     {bCount}B{span > 0 ? ` · ${span}` : ''} · {bodies} Body
                   </span>
                 </button>
-                {systems.length > 1 && !isFinalLocked && (
+                {!isFinalLocked && (
                   <button
                     type="button"
-                    title={`Remove ${bundle.sys.systemName}`}
+                    title={systems.length <= 1 ? 'Clear systems (keep Room, Doors & Pillars)' : `Remove ${bundle.sys.systemName}`}
                     onClick={() => handleRemoveSystem(idx)}
                     style={{
                       border: 'none',
@@ -2109,20 +2172,31 @@ export function CadLayoutPage({
           })}
           {!isFinalLocked && (
             <>
-              <button type="button" className="btn ghost xs" style={{ height: 28 }} onClick={handleAddBlankSystem} title="Add a separate system tab (own sheet)">
-                + Add System
-              </button>
               {hasRoom && (
                 <button
                   type="button"
                   className="btn ghost xs"
                   style={{ height: 28, borderColor: '#2563eb', color: '#1d4ed8', fontWeight: 700 }}
                   onClick={handleAddSystemInSameRoom}
-                  title="Add another independent compactor system inside this SAME room (auto-finds remaining open area or let you drag/enter zone)"
+                  title="Add another independent compactor system inside this SAME room"
                 >
-                  + Add Area in Room
+                  + Add System in Room
                 </button>
               )}
+              {hasRoom && (
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  style={{ height: 28, borderColor: '#f87171', color: '#b91c1c' }}
+                  onClick={handleClearAllSystems}
+                  title="Delete all systems while keeping Room, Doors & Pillars"
+                >
+                  🗑 Clear Systems
+                </button>
+              )}
+              <button type="button" className="btn ghost xs" style={{ height: 28 }} onClick={handleAddBlankSystem} title="Add a separate system tab (own room/sheet)">
+                + Separate Sheet
+              </button>
             </>
           )}
           {isMultiSystem && hasRoom && (
@@ -2131,7 +2205,7 @@ export function CadLayoutPage({
               className={sameRoomMode ? 'btn primary xs' : 'btn ghost xs'}
               style={{ height: 28, fontWeight: 700 }}
               onClick={() => setSameRoomMode((v) => !v)}
-              title="Toggle between viewing all Systems inside the SAME room floor plan vs separate per-system rooms"
+              title="Toggle viewing all Systems together inside ONE shared room"
             >
               ⊞ Same Room: {sameRoomMode ? 'ON' : 'OFF'}
             </button>
@@ -2377,7 +2451,7 @@ export function CadLayoutPage({
                 </label>
               </div>
 
-              {hasRoom && (sameRoomMode || Boolean(activeSys.zoneRect)) && (() => {
+              {hasRoom && (sameRoomMode || Boolean(activeSys.zoneRect) || Boolean(activeSys.zoneUnplaced)) && (() => {
                 const roomW = parseNonNeg(activeSys.roomX, 0)
                 const roomL = parseNonNeg(activeSys.roomY, 0)
                 const curZ = activeSys.zoneRect
@@ -2385,12 +2459,12 @@ export function CadLayoutPage({
                   const v = Math.max(0, Math.round(Number(rawStr) || 0))
                   updateActiveSys((prev) => {
                     const base: RoomZoneRect = prev.zoneRect || { x: 0, y: 0, w: roomW, h: roomL }
-                    return { ...prev, zoneRect: { ...base, [field]: v }, selectedRankIdx: 0 }
+                    return { ...prev, zoneUnplaced: false, zoneRect: { ...base, [field]: v }, selectedRankIdx: 0 }
                   })
                 }
                 const applyPresetZone = (z: RoomZoneRect) => {
                   updateActiveSys((prev) => {
-                    const seeded: CadSystemState = { ...prev, zoneRect: z, autoBays: true, autoUnits: true, orientationPref: 'auto', handleSidePref: 'auto' }
+                    const seeded: CadSystemState = { ...prev, zoneUnplaced: false, zoneRect: z, autoBays: true, autoUnits: true, orientationPref: 'auto', handleSidePref: 'auto' }
                     const { nextSys } = optimizeSystemToMaxFiles(seeded, { lockDepths: true }, clientName, dwgNo, drawingName)
                     return nextSys
                   })
@@ -2406,7 +2480,7 @@ export function CadLayoutPage({
                   : undefined
                 const pilPresets = computePillarZonePresets(roomW, roomL, pilObj)
                 const otherZones = allSystemLayouts
-                  .filter((_, idx) => idx !== safeSysIdx)
+                  .filter((_, idx) => idx !== safeSysIdx && !allSystemLayouts[idx]?.sys.zoneUnplaced)
                   .map((b) => {
                     if (b.sys.zoneRect && b.sys.zoneRect.w > 0 && b.sys.zoneRect.h > 0) return b.sys.zoneRect
                     const us = b.chosen?.positionedUnits || []
@@ -2418,73 +2492,86 @@ export function CadLayoutPage({
                   .filter((z): z is RoomZoneRect => Boolean(z))
 
                 return (
-                  <div style={{ padding: 8, borderRadius: 8, background: '#f0f9ff', border: '1px solid #bae6fd', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ padding: '6px 8px', borderRadius: 8, background: '#f0f9ff', border: '1px solid #bae6fd', display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: 11, color: '#0369a1' }}>{activeSys.systemName} AREA IN ROOM (MM)</strong>
+                      <span className="font-mono" style={{ fontSize: 11, fontWeight: 700, color: '#0369a1' }}>
+                        {activeSys.zoneUnplaced ? `${activeSys.systemName}: Empty (Select Area)` : curZ ? `${activeSys.systemName}: ${curZ.w}×${curZ.h}` : `${activeSys.systemName}: Full Room`}
+                      </span>
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                         <button
                           type="button"
                           className={dragSelectZoneMode ? 'btn primary xs' : 'btn ghost xs'}
                           style={{ fontSize: 10.5, padding: '2px 7px', borderColor: '#0284c7', color: dragSelectZoneMode ? '#fff' : '#0369a1', fontWeight: 700 }}
                           onClick={() => setDragSelectZoneMode((v) => !v)}
-                          title="Drag a box directly on the Room plan to set this system's exact working area"
                         >
-                          {dragSelectZoneMode ? '✕ Cancel Drag' : '⬚ Drag Area on Room'}
+                          {dragSelectZoneMode ? '✕ Cancel' : '⬚ Drag Area'}
                         </button>
                         <button
                           type="button"
                           className="btn ghost xs"
-                          style={{ fontSize: 10, padding: '2px 6px' }}
-                          onClick={() => {
-                            const p = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
-                            const rem = findLargestRemainingRoomRect(roomW, roomL, otherZones, p.pillars || [], p.doors || [])
-                            if (rem) applyPresetZone(rem)
-                            else toast('No larger free rectangle found outside existing zones.', 'err')
-                          }}
+                          style={{ fontSize: 10.5, padding: '2px 6px' }}
+                          onClick={() => setShowZoneNumbers((v) => !v)}
                         >
-                          Remaining Space
+                          {showZoneNumbers ? '▾ Hide' : '✎ Values'}
                         </button>
-                        {curZ && (
+                      </div>
+                    </div>
+
+                    {showZoneNumbers && (
+                      <>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                           <button
                             type="button"
                             className="btn ghost xs"
-                            style={{ fontSize: 10, padding: '2px 6px', color: '#475569' }}
-                            onClick={() => updateActiveSys({ zoneRect: undefined, selectedRankIdx: 0 })}
+                            style={{ fontSize: 10, padding: '1px 6px' }}
+                            onClick={() => {
+                              const p = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
+                              const rem = findLargestRemainingRoomRect(roomW, roomL, otherZones, p.pillars || [], p.doors || [])
+                              if (rem) applyPresetZone(rem)
+                              else toast('No larger free rectangle found outside existing zones.', 'err')
+                            }}
                           >
-                            Full Room
+                            Remaining Space
                           </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {pilPresets && (
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-                        <span style={{ fontSize: 10, fontWeight: 700, color: '#0c4a6e' }}>Quick @ Pillar:</span>
-                        <button type="button" className="btn ghost xs" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => applyPresetZone(pilPresets.left)}>Left of P1</button>
-                        <button type="button" className="btn ghost xs" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => applyPresetZone(pilPresets.right)}>Right of P1</button>
-                        <button type="button" className="btn ghost xs" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => applyPresetZone(pilPresets.below)}>Below P1</button>
-                        <button type="button" className="btn ghost xs" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => applyPresetZone(pilPresets.above)}>Above P1</button>
-                      </div>
+                          {(curZ || activeSys.zoneUnplaced) && (
+                            <button
+                              type="button"
+                              className="btn ghost xs"
+                              style={{ fontSize: 10, padding: '1px 6px', color: '#475569' }}
+                              onClick={() => updateActiveSys({ zoneUnplaced: false, zoneRect: undefined, selectedRankIdx: 0 })}
+                            >
+                              Full Room
+                            </button>
+                          )}
+                          {pilPresets && (
+                            <>
+                              <button type="button" className="btn ghost xs" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => applyPresetZone(pilPresets.left)}>Left P1</button>
+                              <button type="button" className="btn ghost xs" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => applyPresetZone(pilPresets.right)}>Right P1</button>
+                              <button type="button" className="btn ghost xs" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => applyPresetZone(pilPresets.below)}>Below P1</button>
+                              <button type="button" className="btn ghost xs" style={{ fontSize: 10, padding: '1px 6px' }} onClick={() => applyPresetZone(pilPresets.above)}>Above P1</button>
+                            </>
+                          )}
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>X</span>
+                            <input className="cad-input font-mono" type="number" placeholder="0" value={curZ ? String(curZ.x) : ''} onChange={(e) => setZoneValue('x', e.target.value)} />
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>Y</span>
+                            <input className="cad-input font-mono" type="number" placeholder="0" value={curZ ? String(curZ.y) : ''} onChange={(e) => setZoneValue('y', e.target.value)} />
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>W</span>
+                            <input className="cad-input font-mono" type="number" placeholder={String(roomW)} value={curZ ? String(curZ.w) : ''} onChange={(e) => setZoneValue('w', e.target.value)} />
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>L</span>
+                            <input className="cad-input font-mono" type="number" placeholder={String(roomL)} value={curZ ? String(curZ.h) : ''} onChange={(e) => setZoneValue('h', e.target.value)} />
+                          </label>
+                        </div>
+                      </>
                     )}
-
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
-                      <label style={fieldLabelStyle}>
-                        <span style={captionStyle}>Zone X</span>
-                        <input className="cad-input font-mono" type="number" placeholder="0" value={curZ ? String(curZ.x) : ''} onChange={(e) => setZoneValue('x', e.target.value)} />
-                      </label>
-                      <label style={fieldLabelStyle}>
-                        <span style={captionStyle}>Zone Y</span>
-                        <input className="cad-input font-mono" type="number" placeholder="0" value={curZ ? String(curZ.y) : ''} onChange={(e) => setZoneValue('y', e.target.value)} />
-                      </label>
-                      <label style={fieldLabelStyle}>
-                        <span style={captionStyle}>Width W</span>
-                        <input className="cad-input font-mono" type="number" placeholder={String(roomW)} value={curZ ? String(curZ.w) : ''} onChange={(e) => setZoneValue('w', e.target.value)} />
-                      </label>
-                      <label style={fieldLabelStyle}>
-                        <span style={captionStyle}>Length L</span>
-                        <input className="cad-input font-mono" type="number" placeholder={String(roomL)} value={curZ ? String(curZ.h) : ''} onChange={(e) => setZoneValue('h', e.target.value)} />
-                      </label>
-                    </div>
                   </div>
                 )
               })()}
@@ -3615,6 +3702,35 @@ export function CadLayoutPage({
                   >
                     ⇅ Flip Up/Down
                   </button>
+                  {hasRoom && (
+                    <>
+                      <button
+                        type="button"
+                        className={dragSelectZoneMode ? 'btn primary xs' : 'btn ghost xs'}
+                        style={{
+                          borderColor: '#0284c7',
+                          color: dragSelectZoneMode ? '#ffffff' : '#0369a1',
+                          fontWeight: 700,
+                        }}
+                        onClick={() => {
+                          setDragSelectZoneMode((v) => !v)
+                          applyCameraPreset('plan')
+                        }}
+                        title={`Drag a box directly inside the room for ${activeSys.systemName}`}
+                      >
+                        {dragSelectZoneMode ? `✕ Cancel Select (${activeSys.systemName})` : `⬚ Select Area (${activeSys.systemName})`}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ borderColor: '#f87171', color: '#b91c1c' }}
+                        onClick={handleClearAllSystems}
+                        title="Delete all systems while keeping Room, Doors & Pillars visible"
+                      >
+                        🗑 Empty Room
+                      </button>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -3826,7 +3942,7 @@ export function CadLayoutPage({
                   if (zw >= 800 && zh >= 800) {
                     const zr: RoomZoneRect = { x: zx1, y: zy1, w: zw, h: zh }
                     updateActiveSys((prev) => {
-                      const seeded: CadSystemState = { ...prev, zoneRect: zr, autoBays: true, autoUnits: true, orientationPref: 'auto', handleSidePref: 'auto' }
+                      const seeded: CadSystemState = { ...prev, zoneUnplaced: false, zoneRect: zr, autoBays: true, autoUnits: true, orientationPref: 'auto', handleSidePref: 'auto' }
                       const { nextSys } = optimizeSystemToMaxFiles(seeded, { lockDepths: true }, clientName, dwgNo, drawingName)
                       return nextSys
                     })

@@ -31,6 +31,7 @@ export interface CadSystemState {
   roomY: string
   roomH: string
   zoneRect?: RoomZoneRect
+  zoneUnplaced?: boolean
   systemHeightMm: string
   topClearMm: string
   baseTrackMm: string

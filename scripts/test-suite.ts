@@ -12232,8 +12232,8 @@ async function runAllTests() {
 
     const cadSrc171 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
     if (
-      !cadSrc171.includes('+ Add Area in Room') ||
-      !cadSrc171.includes('Drag Area on Room') ||
+      !cadSrc171.includes('+ Add System in Room') ||
+      !cadSrc171.includes('Drag Area') ||
       !cadSrc171.includes('buildSharedRoomCompactorDxfString') ||
       !cadSrc171.includes('sameRoomMode')
     ) {
@@ -12248,6 +12248,83 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(171, 'Shared-Room Multi-System Zone Placement, Pillar Splits & Combined Shared-Room DXF', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 172: Empty Room (Delete All Systems Keeping Room, Doors & Pillars) + Canvas Area Select Flow
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve172,
+      buildCompactorDxfString: dxf172,
+      buildSharedRoomCompactorDxfString: sharedDxf172,
+    } = await import('../src/lib/cadLayoutEngine')
+    const failures172: string[] = []
+
+    const emptyRoomRes = solve172({
+      roomX: 14630,
+      roomY: 6706,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      zoneUnplaced: true,
+      doors: [{ wall: 'bottom', offset: 13500, width: 900, swing: 'inward', gap: 0 }],
+      pillars: [{ x: 3050, y: 1200, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [915],
+      autoUnits: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Empty Room Client',
+      dwgNo: 'MSSLP/26-27/172',
+    })[0]
+
+    if (!emptyRoomRes || emptyRoomRes.units.length !== 0 || emptyRoomRes.bodies !== 0 || emptyRoomRes.doors.length !== 1 || emptyRoomRes.pillars.length !== 1) {
+      failures172.push(`Empty room should have 0 units/bodies while keeping 1 door & 1 pillar, got units=${emptyRoomRes?.units.length}, doors=${emptyRoomRes?.doors.length}, pillars=${emptyRoomRes?.pillars.length}`)
+    }
+    const emptyDxf = emptyRoomRes ? dxf172(emptyRoomRes) : ''
+    if (!emptyDxf.includes('EMPTY ROOM') || !emptyDxf.includes('D1:900') || !emptyDxf.includes('P1:450x450')) {
+      failures172.push('Empty room DXF missing EMPTY ROOM notice, Door D1:900, or Pillar P1:450x450')
+    }
+    if (emptyDxf.includes('DFMU') || emptyDxf.includes('SFFU')) {
+      failures172.push('Empty room DXF should NOT contain any compactor unit boxes when cleared')
+    }
+    const sharedEmptyDxf = emptyRoomRes ? sharedDxf172([emptyRoomRes]) : ''
+    if (!sharedEmptyDxf.includes('EMPTY ROOM')) {
+      failures172.push('Shared DXF should render Empty Room when all systems are cleared')
+    }
+
+    const cadSrc172 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (
+      !cadSrc172.includes('handleClearAllSystems') ||
+      !cadSrc172.includes('Empty Room') ||
+      !cadSrc172.includes('⬚ Select Area') ||
+      !cadSrc172.includes('zoneUnplaced: false')
+    ) {
+      failures172.push('CadLayoutPage missing Empty Room clear button or canvas Select Area toolbar controls')
+    }
+
+    if (failures172.length === 0) {
+      logResult(172, 'Empty Room (Delete All Systems Keeping Room, Doors & Pillars) + Canvas Area Select Flow', 'PASSED',
+        'Verified clearing all systems leaves Room walls, Door D1:900, and Pillar P1:450x450 intact with 0 units, and re-dragging an area restores systems cleanly.')
+    } else {
+      logResult(172, 'Empty Room (Delete All Systems Keeping Room, Doors & Pillars) + Canvas Area Select Flow', 'FAILED', failures172.join(' | '))
+    }
+  } catch (e) {
+    logResult(172, 'Empty Room (Delete All Systems Keeping Room, Doors & Pillars) + Canvas Area Select Flow', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

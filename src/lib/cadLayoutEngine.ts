@@ -172,6 +172,7 @@ export interface CompactorCadParams {
   roomY: number
   roomH: number
   zoneRect?: RoomZoneRect
+  zoneUnplaced?: boolean
   doors: DoorSpec[]
   pillars?: PillarSpec[]
   allowedBays: number[]
@@ -242,6 +243,7 @@ export interface CompactorCadResult {
   roomLengthY: number
   roomHeightH: number
   zoneRect?: RoomZoneRect
+  zoneUnplaced?: boolean
   hasRoom: boolean
   hasRoomHeight: boolean
   bayWidths: number[]
@@ -1210,6 +1212,78 @@ function solveCandidate(
   const maxRealisticBays = Math.max(1, Math.min(16, Math.round(Number(params.maxBaysPref ?? 6))))
   const splitParts = hasRoom ? Math.max(1, Math.min(8, Math.round(Number(params.splitParts) || 1))) : 1
   const activePillars = (params.pillars || []).filter((p) => p.w > 0 && p.h > 0)
+  if (params.zoneUnplaced && hasRoom) {
+    const heightMmEmpty = directSysH > 0 ? Math.max(600, Math.round(directSysH)) : Math.max(1200, safeRoomH - topClearMm)
+    const trackHEmpty = Math.round(baseTrackMm * (25 / 60))
+    const baseHEmpty = Math.max(0, baseTrackMm - trackHEmpty)
+    const bodyHEmpty = Math.max(400, heightMmEmpty - (trackHEmpty + baseHEmpty))
+    const nowEmpty = new Date()
+    const dateEmpty = `${String(nowEmpty.getDate()).padStart(2, '0')}-${String(nowEmpty.getMonth() + 1).padStart(2, '0')}-${nowEmpty.getFullYear()}`
+    return {
+      optionTitle: 'Empty Room (Ready for Area Select)',
+      systemLabel: params.systemLabel || '',
+      topClearMm,
+      baseTrackMm,
+      handleDepthMm,
+      handleAfterMm: 0,
+      orientation: orientation,
+      endTypeMode,
+      aisleSide,
+      aisleGapMode: 'end',
+      splitParts: 1,
+      splitAtPillarAsDffu: false,
+      usePostPillarSpace: false,
+      handleSide,
+      handleClearMm: 0,
+      clientName,
+      projectName: 'COMPACTOR STORAGE SYSTEM',
+      date: dateEmpty,
+      drawingNo: dwgNo,
+      drawingName: (params.drawingName || '').trim(),
+      roomWidthX: roomX,
+      roomLengthY: roomY,
+      roomHeightH: safeRoomH,
+      zoneUnplaced: true,
+      hasRoom: true,
+      hasRoomHeight,
+      bayWidths: [],
+      systemSpan: 0,
+      bayStartOffset: 0,
+      maxAvailableBaySpanMm: Math.max(0, roomX - 200),
+      compartments: 5,
+      heightMm: heightMmEmpty,
+      bodyHeightMm: bodyHEmpty,
+      baseHeightMm: baseHEmpty,
+      trackHeightMm: trackHEmpty,
+      compartmentPitchMm: bodyHEmpty / 5,
+      aisleWidthMm: 0,
+      walkingMinMm: walkingMm,
+      dfmuCount: 0,
+      units: [],
+      positionedUnits: [],
+      aisleBox: { x1: 0, y1: 0, x2: 0, y2: 0, width: 0 },
+      aisleBoxes: [],
+      totalFaces: 0,
+      bodies: 0,
+      totalShelves: 0,
+      approxFiles: 0,
+      doors: doors || [],
+      pillars: activePillars,
+      clashes: [],
+      validations: [
+        {
+          key: 'room_width',
+          label: 'Room Ready',
+          status: 'ok',
+          message: `Empty room ${roomX} × ${roomY} mm with ${doors.length} door(s) & ${activePillars.length} pillar(s) — select an area to place system.`,
+        },
+      ],
+      recommendedHandleSide: null,
+      trackCount,
+      trackSideOffset,
+      trackOffsets: [],
+    }
+  }
   const bayWallRaw = orientation === 'vertical' ? roomY : roomX
   const depthRunRaw = orientation === 'vertical' ? roomX : roomY
   const divPil = hasRoom && activePillars.length > 0
@@ -2181,8 +2255,9 @@ export function buildCompactorDxfString(
   cfg: CompactorCadResult,
   sharedCtx?: { extraSystems?: CompactorCadResult[]; activeIdx?: number },
 ): string {
-  const allPlanSystems =
-    sharedCtx?.extraSystems && sharedCtx.extraSystems.length > 1 ? sharedCtx.extraSystems : [cfg]
+  const rawSystems =
+    sharedCtx?.extraSystems && sharedCtx.extraSystems.length > 0 ? sharedCtx.extraSystems : [cfg]
+  const allPlanSystems = rawSystems.filter((s) => !s.zoneUnplaced && s.positionedUnits.length > 0)
   const isSharedMulti = allPlanSystems.length > 1
   const dxf = new DxfBuilder()
   const layers = [
@@ -2757,7 +2832,14 @@ export function buildCompactorDxfString(
     }
   }
 
-  if (isSharedMulti) {
+  if (allPlanSystems.length === 0 && cfg.hasRoom) {
+    dxf.dimH(rx1, rx2, ry1, ry1 - 450, String(cfg.roomWidthX), 'DIMENSIONS', 125, 1)
+    dxf.dimV(rx1, rx1 - 450, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 125, 1)
+    dxf.text(rx1 + cfg.roomWidthX * 0.5, ry1 + cfg.roomLengthY * 0.5 + 140, `EMPTY ROOM (${cfg.roomWidthX} x ${cfg.roomLengthY} MM)`, 160, 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
+    dxf.text(rx1 + cfg.roomWidthX * 0.5, ry1 + cfg.roomLengthY * 0.5 - 160, 'SELECT AREA ON ROOM TO PLACE SYSTEM', 130, 'TEXT', { color: 3, hAlign: 1, vAlign: 2 })
+    planCenterX = rx1 + cfg.roomWidthX / 2
+    planTitleY = ry1 - 780
+  } else if (isSharedMulti) {
     if (cfg.hasRoom) {
       dxf.dimH(rx1, rx2, ry2, ry2 + 640, String(cfg.roomWidthX), 'DIMENSIONS', 125, 1)
       dxf.dimV(rx1, rx1 - 760, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 125, 1)
@@ -2768,6 +2850,19 @@ export function buildCompactorDxfString(
 
   dxf.text(planCenterX, planTitleY, 'PLAN', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(planCenterX - 340, planTitleY - 135, planCenterX + 340, planTitleY - 135, 'DIMENSIONS', 1)
+
+  if (allPlanSystems.length === 0) {
+    dxf.rect(rxT1, 2280, rW, 920, 'TITLE_BLOCK', 7)
+    dxf.text((rxT1 + rxT2) / 2, 2860, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 155, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2500, cfg.drawingName ? `DRAWING: ${cfg.drawingName}` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.rect(rxT1, 1140, rW, 1020, 'TITLE_BLOCK', 7)
+    dxf.text((rxT1 + rxT2) / 2, 1650, 'MYRIAD STORAGE SYSTEM LLP', 148, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
+    dxf.rect(rxT1, 740, rW, 330, 'TITLE_BLOCK', 7)
+    dxf.text((rxT1 + rxT2) / 2, 905, `DATE: ${cfg.date}`, 120, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.rect(rxT1, 340, rW, 330, 'TITLE_BLOCK', 7)
+    dxf.text((rxT1 + rxT2) / 2, 505, `DRAWING NO: ${cfg.drawingNo}`, 115, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    return dxf.build(layers)
+  }
 
   // Front Elevation (matching PLAN_LAYOUT_1726.dwg & 1940/1935 — no TOP clearance drawn on sheet)
   const eyTrackTop = eyFloor + cfg.trackHeightMm
@@ -3128,9 +3223,11 @@ export function buildSharedRoomCompactorDxfString(
 ): string {
   const valid = (results || []).filter(Boolean)
   if (valid.length === 0) return ''
-  if (valid.length === 1) return buildCompactorDxfString(valid[0])
-  const idx = Math.min(valid.length - 1, Math.max(0, opts?.activeIdx ?? 0))
-  return buildCompactorDxfString(valid[idx], { extraSystems: valid, activeIdx: idx })
+  const placed = valid.filter((r) => !r.zoneUnplaced && r.positionedUnits.length > 0)
+  if (placed.length === 0) return buildCompactorDxfString(valid[0])
+  const rawIdx = Math.min(valid.length - 1, Math.max(0, opts?.activeIdx ?? 0))
+  const activeCfg = (!valid[rawIdx]?.zoneUnplaced && valid[rawIdx]?.positionedUnits.length ? valid[rawIdx] : placed[0])
+  return buildCompactorDxfString(activeCfg, { extraSystems: valid, activeIdx: rawIdx })
 }
 
 /**
