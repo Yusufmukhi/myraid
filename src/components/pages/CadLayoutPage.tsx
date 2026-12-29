@@ -267,13 +267,17 @@ export function CadLayoutPage({
   const [showAllOrgActivity, setShowAllOrgActivity] = useState(false)
 
   const [geminiKeyInput, setGeminiKeyInput] = useState<string>(() => loadCadGeminiKey(resolvedOrgId))
+  const [editingGeminiKey, setEditingGeminiKey] = useState<boolean>(() => !loadCadGeminiKey(resolvedOrgId))
   const [showGeminiKey, setShowGeminiKey] = useState(false)
   const [aiExtracting, setAiExtracting] = useState(false)
   const [aiSummaryNote, setAiSummaryNote] = useState<string | null>(null)
+  const [inspectorTab, setInspectorTab] = useState<'room' | 'layout' | 'layers'>('room')
   const aiFileInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
-    setGeminiKeyInput(loadCadGeminiKey(resolvedOrgId))
+    const k = loadCadGeminiKey(resolvedOrgId)
+    setGeminiKeyInput(k)
+    setEditingGeminiKey(!k)
   }, [resolvedOrgId])
 
   useEffect(() => {
@@ -1866,93 +1870,150 @@ export function CadLayoutPage({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(345px, 400px) minmax(0, 1fr)',
+          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(365px, 415px) minmax(0, 1fr)',
           gap: 12,
           alignItems: 'start',
         }}
       >
         {!controlsHidden && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 'calc(100vh - 195px)', overflowY: 'auto', paddingRight: 4 }}>
-            <fieldset disabled={isFinalLocked} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 10, opacity: isFinalLocked ? 0.85 : 1 }}>
-            {/* 0. Gemini AI Floor Plan -> Room + Doors + Pillars + Max Files Auto-Solver */}
+          <div className="cad-left-panel" style={{ display: 'flex', flexDirection: 'column', gap: 9, maxHeight: 'calc(100vh - 175px)', overflowY: 'auto', paddingRight: 4 }}>
+            <fieldset disabled={isFinalLocked} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 9, opacity: isFinalLocked ? 0.85 : 1 }}>
+            {/* 0. Pinned Gemini AI Floor Plan -> Room + Doors + Pillars + Max Files Auto-Solver */}
             <div
-              className="card"
+              className="cad-card"
               style={{
-                padding: 11,
+                padding: 10,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 7,
                 background: 'linear-gradient(135deg, #f0f9ff 0%, #eef2ff 100%)',
-                border: '1px solid #bfdbfe',
+                borderColor: '#bfdbfe',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                <strong style={{ fontSize: 12, color: '#1e3a8a' }}>✨ AI PLAN TO MAX-FILES LAYOUT</strong>
-                <button
-                  type="button"
-                  className="btn primary xs"
-                  style={{ fontSize: 10.5 }}
-                  disabled={!hasRoom}
-                  title={hasRoom ? 'Auto-compute best clash-free max Box Files layout for current room, doors & pillars' : 'Enter Room Width X & Length Y (or upload AI floor plan) first'}
-                  onClick={() => applyBestMaxCapacityLayout(undefined, {})}
-                >
-                  ★ Auto Max Files
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <strong style={{ fontSize: 11.5, color: '#1e3a8a', letterSpacing: '0.02em' }}>✨ AI PLANNER</strong>
+                  {!editingGeminiKey && geminiKeyInput.trim() && (
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      style={{ fontSize: 10, padding: '1px 6px', height: 20, color: '#166534', borderColor: '#86efac', background: '#f0fdf4' }}
+                      onClick={() => setEditingGeminiKey(true)}
+                      title="Edit saved Gemini API key"
+                    >
+                      🔑 Key Ready
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                  <input
+                    ref={aiFileInputRef}
+                    type="file"
+                    accept="image/*,application/pdf,.pdf"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) void handleAiFloorPlanUpload(f)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn primary xs"
+                    disabled={aiExtracting}
+                    onClick={() => aiFileInputRef.current?.click()}
+                    style={{ whiteSpace: 'nowrap', fontSize: 11 }}
+                  >
+                    {aiExtracting ? 'Reading…' : '📷 Upload Plan'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ fontSize: 11, fontWeight: 700, borderColor: '#93c5fd', color: '#1d4ed8', background: '#fff' }}
+                    disabled={!hasRoom}
+                    title={hasRoom ? 'Auto-compute best clash-free max Box Files layout for current room, doors & pillars' : 'Enter Room Width X & Length Y (or upload AI floor plan) first'}
+                    onClick={() => applyBestMaxCapacityLayout(undefined, {})}
+                  >
+                    ★ Auto Max Files
+                  </button>
+                </div>
               </div>
-              <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-                <input
-                  className="cad-input font-mono"
-                  type={showGeminiKey ? 'text' : 'password'}
-                  placeholder="Paste Gemini API Key (AQ.... or AIza...)"
-                  value={geminiKeyInput}
-                  style={{ flex: 1, fontSize: 11, background: '#fff' }}
-                  onChange={(e) => {
-                    setGeminiKeyInput(e.target.value)
-                    saveCadGeminiKey(resolvedOrgId, e.target.value)
-                  }}
-                />
-                <button
-                  type="button"
-                  className="btn ghost xs"
-                  title={showGeminiKey ? 'Hide key' : 'Show key'}
-                  onClick={() => setShowGeminiKey((v) => !v)}
-                >
-                  {showGeminiKey ? 'Hide' : 'Show'}
-                </button>
-                <input
-                  ref={aiFileInputRef}
-                  type="file"
-                  accept="image/*,application/pdf,.pdf"
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    if (f) void handleAiFloorPlanUpload(f)
-                  }}
-                />
-                <button
-                  type="button"
-                  className="btn primary xs"
-                  disabled={aiExtracting}
-                  onClick={() => aiFileInputRef.current?.click()}
-                  style={{ whiteSpace: 'nowrap' }}
-                >
-                  {aiExtracting ? 'Reading...' : '📷 Upload Plan'}
-                </button>
-              </div>
+              {(editingGeminiKey || !geminiKeyInput.trim()) && (
+                <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                  <input
+                    className="cad-input font-mono"
+                    type={showGeminiKey ? 'text' : 'password'}
+                    placeholder="Paste Gemini API Key (AQ.... or AIza...)"
+                    value={geminiKeyInput}
+                    style={{ flex: 1, fontSize: 11, background: '#fff', height: 27 }}
+                    onChange={(e) => {
+                      setGeminiKeyInput(e.target.value)
+                      saveCadGeminiKey(resolvedOrgId, e.target.value)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ height: 27 }}
+                    onClick={() => setShowGeminiKey((v) => !v)}
+                  >
+                    {showGeminiKey ? 'Hide' : 'Show'}
+                  </button>
+                  {geminiKeyInput.trim() && (
+                    <button
+                      type="button"
+                      className="btn primary xs"
+                      style={{ height: 27 }}
+                      onClick={() => setEditingGeminiKey(false)}
+                    >
+                      Done
+                    </button>
+                  )}
+                </div>
+              )}
               {aiSummaryNote && (
                 <div style={{ fontSize: 10.5, color: '#1e40af', background: '#dbeafe', padding: '4px 7px', borderRadius: 6, lineHeight: 1.35 }}>
                   <strong>AI Detected:</strong> {aiSummaryNote}
                 </div>
               )}
-              <div style={{ fontSize: 10.5, color: '#475569', lineHeight: 1.35 }}>
-                Upload an image or PDF floor plan → AI detects <strong>Room, Doors &amp; Pillars</strong> and solves <strong>Max Box Files</strong>. Then tweak only what you want below!
-              </div>
             </div>
 
+            {/* Segmented Studio Inspector Tabs */}
+            <div className="cad-seg-tabs" role="tablist" aria-label="CAD Studio sections">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === 'room'}
+                className={`cad-seg-tab${inspectorTab === 'room' ? ' active' : ''}`}
+                onClick={() => setInspectorTab('room')}
+              >
+                📐 Room{(activeSys.doors.length + (activeSys.pillars?.length || 0)) > 0 ? ` (${activeSys.doors.length}D/${activeSys.pillars?.length || 0}P)` : ''}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === 'layout'}
+                className={`cad-seg-tab${inspectorTab === 'layout' ? ' active' : ''}`}
+                onClick={() => setInspectorTab('layout')}
+              >
+                ⚙ Bays &amp; Units
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === 'layers'}
+                className={`cad-seg-tab${inspectorTab === 'layers' ? ' active' : ''}`}
+                onClick={() => setInspectorTab('layers')}
+              >
+                ★ Options &amp; Layers
+              </button>
+            </div>
+
+            {inspectorTab === 'room' && (
+            <>
             {/* 1. Room / System Height & Clearances */}
-            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6 }}>
-                <strong style={{ fontSize: 12, letterSpacing: '0.02em', color: '#0f172a' }}>1. HEIGHT, ROOM &amp; PROJECT (MM)</strong>
+            <div className="cad-card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              <div className="cad-card-hdr">
+                <strong>1. HEIGHT, ROOM &amp; PROJECT (MM)</strong>
                 <div style={{ display: 'flex', gap: 5 }}>
                   <button
                     type="button"
@@ -2326,13 +2387,17 @@ export function CadLayoutPage({
                       border: `1px solid ${chosen.clashes.length === 0 ? '#86efac' : '#fecaca'}`,
                     }}
                   >
-                    {chosen.clashes.length === 0 ? '✓ All Doors Clear — Zero Interference' : `⚠ ${chosen.clashes[0]}`}
+                    {chosen.clashes.length === 0 ? '✓ All Doors & Pillars Clear — Zero Interference' : `⚠ ${chosen.clashes[0]}`}
                   </div>
                 )}
               </div>
+            </>
+            )}
 
+            {inspectorTab === 'layout' && (
+            <>
             {/* 3. Total Width Scenarios + Bays & Per-Bay Width */}
-            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
+            <div className="cad-card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 6, gap: 6 }}>
                 <strong style={{ fontSize: 12, color: '#0f172a' }}>3. WIDTH SPLIT &amp; BAYS (1170 / 915 / 750)</strong>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2814,10 +2879,14 @@ export function CadLayoutPage({
                 </label>
               </div>
             </div>
+            </>
+            )}
 
+            {inspectorTab === 'layers' && (
+            <>
             {/* 5. Ranked Utilization Options */}
-            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <strong style={{ fontSize: 12, borderBottom: '1px solid #e2e8f0', paddingBottom: 4, color: '#0f172a' }}>LAYOUT VARIATIONS</strong>
+            <div className="cad-card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="cad-card-hdr"><strong>LAYOUT VARIATIONS (MAX FILES RANKED)</strong></div>
               {rankedLayouts.slice(0, 5).map((opt, idx) => (
                 <button
                   key={idx}
@@ -2844,36 +2913,61 @@ export function CadLayoutPage({
                 </button>
               ))}
             </div>
+            </>
+            )}
             </fieldset>
 
             {/* 6. CAD Layers */}
-            <div className="card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 4 }}>
-                <strong style={{ fontSize: 12, color: '#0f172a' }}>CAD LAYERS</strong>
+            {inspectorTab === 'layers' && (
+            <div className="cad-card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="cad-card-hdr">
+                <strong>CAD LAYERS</strong>
                 <button type="button" className="proj-title-btn" style={{ padding: 0, fontSize: 11 }} onClick={() => setHiddenLayers(new Set())}>
                   All On
                 </button>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-                {parsed.layers.map((layer) => (
-                  <label key={layer} className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, padding: '2px 5px', border: '1px solid #e2e8f0', borderRadius: 4, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={!hiddenLayers.has(layer)}
-                      onChange={(e) =>
-                        setHiddenLayers((prev) => {
-                          const next = new Set(prev)
-                          if (e.target.checked) next.delete(layer)
-                          else next.add(layer)
-                          return next
-                        })
-                      }
-                    />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{layer}</span>
-                  </label>
-                ))}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                {parsed.layers.map((layer) => {
+                  const layerColorMap: Record<string, string> = {
+                    WALLS: '#22c55e',
+                    DOORS: '#22c55e',
+                    COMPACTOR_UNITS: '#3b82f6',
+                    DIMENSIONS: '#ef4444',
+                    AISLE: '#d946ef',
+                    ELEVATION: '#3b82f6',
+                    ISOMETRIC: '#3b82f6',
+                    TRACKS: '#64748b',
+                    TITLE_BLOCK: '#0f172a',
+                    TABLE: '#0f172a',
+                  }
+                  const dotCol = layerColorMap[layer] || '#64748b'
+                  return (
+                    <label key={layer} className="font-mono" style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, padding: '4px 6px', border: '1px solid #e2e8f0', borderRadius: 6, cursor: 'pointer', background: hiddenLayers.has(layer) ? '#f8fafc' : '#fff', opacity: hiddenLayers.has(layer) ? 0.55 : 1 }}>
+                      <input
+                        type="checkbox"
+                        checked={!hiddenLayers.has(layer)}
+                        onChange={(e) =>
+                          setHiddenLayers((prev) => {
+                            const next = new Set(prev)
+                            if (e.target.checked) next.delete(layer)
+                            else next.add(layer)
+                            return next
+                          })
+                        }
+                      />
+                      <span style={{ width: 8, height: 8, borderRadius: 99, background: dotCol, flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{layer}</span>
+                    </label>
+                  )
+                })}
               </div>
             </div>
+            )}
+            {inspectorTab !== 'layers' && (
+              <div style={{ fontSize: 11, color: '#64748b', textAlign: 'center', padding: '2px 0' }}>
+                Switch tabs above for <strong>{inspectorTab === 'room' ? 'Bays, Units & Split Parts' : 'Room, Doors & Pillars'}</strong> or <strong>Options &amp; Layers</strong>.
+              </div>
+            )}
           </div>
         )}
 
@@ -3028,8 +3122,8 @@ export function CadLayoutPage({
 
           <div
             style={{
-              height: 'calc(100vh - 235px)',
-              minHeight: 540,
+              height: 'calc(100vh - 205px)',
+              minHeight: 560,
               width: '100%',
               borderRadius: 10,
               overflow: 'hidden',
