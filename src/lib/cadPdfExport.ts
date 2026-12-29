@@ -140,7 +140,9 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
       pdf.setTextColor(r, g, b)
 
       if (e.type === 'LINE' && e.x1 !== undefined && e.y1 !== undefined && e.x2 !== undefined && e.y2 !== undefined) {
+        if (e.ltype === 'DASHED') pdf.setLineDashPattern([1.2, 0.9], 0)
         pdf.line(tx(e.x1), ty(e.y1), tx(e.x2), ty(e.y2))
+        if (e.ltype === 'DASHED') pdf.setLineDashPattern([], 0)
       } else if (e.type === 'POLYLINE' && e.pts.length >= 2) {
         for (let k = 1; k < e.pts.length; k++) {
           pdf.line(tx(e.pts[k - 1][0]), ty(e.pts[k - 1][1]), tx(e.pts[k][0]), ty(e.pts[k][1]))

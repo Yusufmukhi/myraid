@@ -294,28 +294,48 @@ export function CadLayoutPage({
   const [showZoneNumbers, setShowZoneNumbers] = useState<boolean>(false)
   const [bayCountDraft, setBayCountDraft] = useState<string | null>(null)
   const [zoneFieldDraft, setZoneFieldDraft] = useState<{ field: keyof RoomZoneRect; val: string } | null>(null)
+  const [acadServerUrl, setAcadServerUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('myriad_cad_dwg_server_url') || ((import.meta as any).env?.VITE_ACAD_BRIDGE_URL as string) || ''
+    } catch {
+      return ''
+    }
+  })
+  const [acadActiveBase, setAcadActiveBase] = useState<string | null>(null)
   const [acadBridgeOnline, setAcadBridgeOnline] = useState<boolean>(false)
   const [acadConverting, setAcadConverting] = useState<'dwg' | 'pdf' | null>(null)
   const aiFileInputRef = useRef<HTMLInputElement | null>(null)
   const zoneMarqueeRef = useRef<{ active: boolean; x1: number; y1: number; x2: number; y2: number } | null>(null)
   const clickCheckRef = useRef<{ x: number; y: number } | null>(null)
 
-  const checkAcadBridge = useCallback(async () => {
-    try {
-      const res = await fetch('http://127.0.0.1:4242/health', { signal: AbortSignal.timeout(1200) })
-      if (!res.ok) {
-        setAcadBridgeOnline(false)
-        return false
+  const checkAcadBridge = useCallback(async (overrideUrl?: string): Promise<string | null> => {
+    const custom = (overrideUrl ?? acadServerUrl).trim().replace(/\/+$/, '')
+    const candidates = [
+      ...(custom ? [custom] : []),
+      'http://127.0.0.1:4242',
+      'http://localhost:4242',
+    ]
+    for (const base of candidates) {
+      try {
+        const res = await fetch(`${base}/health`, {
+          mode: 'cors',
+          signal: AbortSignal.timeout(4500),
+        })
+        if (!res.ok) continue
+        const data = await res.json().catch(() => null)
+        if (data?.autocad || data?.ok) {
+          setAcadActiveBase(base)
+          setAcadBridgeOnline(true)
+          return base
+        }
+      } catch {
+        // Try next endpoint candidate
       }
-      const data = await res.json().catch(() => null)
-      const ok = Boolean(data?.autocad)
-      setAcadBridgeOnline(ok)
-      return ok
-    } catch {
-      setAcadBridgeOnline(false)
-      return false
     }
-  }, [])
+    setAcadActiveBase(null)
+    setAcadBridgeOnline(false)
+    return null
+  }, [acadServerUrl])
 
   useEffect(() => {
     void checkAcadBridge()
@@ -918,10 +938,12 @@ export function CadLayoutPage({
       ctx.strokeStyle = col
       ctx.fillStyle = col
       if (e.type === 'LINE' && e.x1 !== undefined && e.y1 !== undefined && e.x2 !== undefined && e.y2 !== undefined) {
+        if (e.ltype === 'DASHED') ctx.setLineDash([4, 3])
         ctx.beginPath()
         ctx.moveTo(tx(e.x1), ty(e.y1))
         ctx.lineTo(tx(e.x2), ty(e.y2))
         ctx.stroke()
+        if (e.ltype === 'DASHED') ctx.setLineDash([])
       } else if (e.type === 'POLYLINE' && e.pts.length >= 2) {
         ctx.beginPath()
         ctx.moveTo(tx(e.pts[0][0]), ty(e.pts[0][1]))
@@ -1941,17 +1963,23 @@ export function CadLayoutPage({
       toast('No CAD layout generated yet.', 'err')
       return
     }
-    const alive = await checkAcadBridge()
-    if (!alive) {
-      toast('Start AutoCAD 2024 Bridge first: double-click scripts\\Start-AutoCAD-Bridge.cmd (or download .DXF and drop onto Convert-DXF-to-DWG.cmd).', 'err')
+    const baseEndpoint = await checkAcadBridge()
+    if (!baseEndpoint) {
+      toast(
+        window.location.protocol === 'https:'
+          ? 'Browser could not reach DWG Converter. Allow "Local network" access for this site in Chrome, or set your HTTPS DWG Server URL in Options & Layers.'
+          : 'DWG Bridge not running: run scripts\\Start-AutoCAD-Bridge.cmd or configure Cloud DWG Server URL in Options & Layers.',
+        'err',
+      )
       return
     }
     setAcadConverting(format)
     try {
       const rawBase =
         (drawingName.trim() || dwgNo || clientName || 'Compactor_Layout').replace(/[^a-zA-Z0-9_-]/g, '_') || 'Compactor_Layout'
-      const res = await fetch('http://127.0.0.1:4242/convert', {
+      const res = await fetch(`${baseEndpoint}/convert`, {
         method: 'POST',
+        mode: 'cors',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dxf: dxfPayload, filename: rawBase, format }),
       })
@@ -3861,7 +3889,7 @@ export function CadLayoutPage({
                     AISLE: '#d946ef',
                     ELEVATION: '#3b82f6',
                     ISOMETRIC: '#3b82f6',
-                    TRACKS: '#64748b',
+                    TRACKS: '#06b6d4',
                     TITLE_BLOCK: '#0f172a',
                     TABLE: '#0f172a',
                   }
@@ -3885,6 +3913,34 @@ export function CadLayoutPage({
                     </label>
                   )
                 })}
+              </div>
+              <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                  <strong style={{ color: '#0f172a' }}>.DWG CONVERTER SERVER</strong>
+                  <span className="font-mono" style={{ color: acadBridgeOnline ? '#059669' : '#64748b', fontWeight: 700 }}>
+                    {acadBridgeOnline ? `● Connected (${acadActiveBase})` : '○ Offline'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 5 }}>
+                  <input
+                    className="cad-input font-mono"
+                    type="url"
+                    placeholder="Optional HTTPS Cloud DWG URL (e.g. Synology / Docker)"
+                    value={acadServerUrl}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setAcadServerUrl(val)
+                      try { localStorage.setItem('myriad_cad_dwg_server_url', val) } catch {}
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    onClick={() => void checkAcadBridge().then((u) => toast(u ? `Connected to ${u}` : 'Could not reach DWG server.', u ? 'ok' : 'err'))}
+                  >
+                    Test
+                  </button>
+                </div>
               </div>
             </div>
             )}

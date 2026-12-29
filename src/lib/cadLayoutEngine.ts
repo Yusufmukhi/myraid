@@ -366,6 +366,7 @@ export interface DxfEntity {
   type: 'LINE' | 'CIRCLE' | 'ARC' | 'SOLID' | 'TEXT' | 'POLYLINE'
   layer: string
   color: number
+  ltype?: string
   pts: Array<[number, number]>
   closed?: boolean
   x1?: number
@@ -395,6 +396,7 @@ export const ACI_DARK: Record<number, string> = {
   6: '#e879f9',
   7: '#f8fafc',
   8: '#94a3b8',
+  30: '#f97316',
 }
 
 export const ACI_LIGHT: Record<number, string> = {
@@ -406,6 +408,7 @@ export const ACI_LIGHT: Record<number, string> = {
   6: '#a21caf',
   7: '#0f172a',
   8: '#64748b',
+  30: '#ea580c',
 }
 
 export function filesPerShelfForBay(bayW: number): number {
@@ -2418,11 +2421,12 @@ class DxfBuilder {
     this.lines.push(String(c), typeof v === 'number' ? Number(v.toFixed(4)).toString() : String(v))
   }
 
-  line(x1: number, y1: number, x2: number, y2: number, layer: string, color?: number) {
+  line(x1: number, y1: number, x2: number, y2: number, layer: string, color?: number, ltype?: string) {
     this.track(x1, y1)
     this.track(x2, y2)
     this.push(0, 'LINE')
     this.push(8, layer)
+    if (ltype) this.push(6, ltype)
     if (color !== undefined) this.push(62, color)
     this.push(10, x1)
     this.push(20, y1)
@@ -2600,6 +2604,26 @@ class DxfBuilder {
     p(0, 'ENDSEC')
     p(0, 'SECTION')
     p(2, 'TABLES')
+    p(0, 'TABLE')
+    p(2, 'LTYPE')
+    p(70, 2)
+    p(0, 'LTYPE')
+    p(2, 'CONTINUOUS')
+    p(70, 64)
+    p(3, 'Solid line')
+    p(72, 65)
+    p(73, 0)
+    p(40, 0)
+    p(0, 'LTYPE')
+    p(2, 'DASHED')
+    p(70, 64)
+    p(3, '__ __ __ __')
+    p(72, 65)
+    p(73, 2)
+    p(40, 180)
+    p(49, 120)
+    p(49, -60)
+    p(0, 'ENDTAB')
     p(0, 'TABLE')
     p(2, 'LAYER')
     p(70, layers.length)
@@ -2868,32 +2892,30 @@ export function buildCompactorDxfString(
     dxf.circle(...pt(183, 133), Math.round(20 * s), 'TRACKS', 7)
   }
 
-  // Top-down operator figure standing at handle (exact PLAN MAN geometry from PLAN_LAYOUT_1726.dwg)
+  // Top-down operator figure standing at handle (exact PLAN MAN geometry from PLAN_LAYOUT_1935 / 1726)
   const drawOperatorPlan = (ox: number, oy: number, nx: number, ny: number) => {
     const tx = -ny
     const ty = nx
     const p = (alongN: number, alongT: number): [number, number] => [ox + nx * alongN + tx * alongT, oy + ny * alongN + ty * alongT]
-    // Head ellipse/circle + rear cap arc
+    // Head ellipse/circle + rear cap arc (yellow/tan)
     dxf.circle(ox - nx * 8, oy - ny * 8, 86, 'DOORS', 2)
-    dxf.arc(ox - nx * 24, oy - ny * 24, 78, 0, 360, 'COMPACTOR_UNITS', 5)
-    // Back shoulders curve & collar
+    dxf.arc(ox - nx * 24, oy - ny * 24, 78, 0, 360, 'DOORS', 2)
+    // Back shoulders & coat hem (blue shirt)
     const sPts: Array<[number, number]> = []
     for (let a = -82; a <= 82; a += 14) {
       const rad = (a * Math.PI) / 180
       sPts.push(p(-Math.cos(rad) * 125 - 10, Math.sin(rad) * 195))
     }
     dxf.polyline(sPts, 'COMPACTOR_UNITS', false, 5)
-    // Coat rear hem closing slightly behind shoulders
     dxf.polyline([p(-28, -195), p(-95, -145), p(-95, 145), p(-28, 195)], 'COMPACTOR_UNITS', false, 5)
-    // Left & right forearms reaching forward to grip 3-arm handle
-    dxf.polyline([p(5, 185), p(95, 150), p(175, 65)], 'COMPACTOR_UNITS', false, 5)
-    dxf.polyline([p(5, 130), p(85, 105), p(165, 42)], 'COMPACTOR_UNITS', false, 5)
-    dxf.polyline([p(5, -185), p(95, -150), p(175, -65)], 'COMPACTOR_UNITS', false, 5)
-    dxf.polyline([p(5, -130), p(85, -105), p(165, -42)], 'COMPACTOR_UNITS', false, 5)
-    // Hands & nose pointer
+    // Left & right forearms reaching forward to grip Mechanism handle knobs (yellow sleeves/hands)
+    dxf.polyline([p(5, 185), p(95, 150), p(175, 65)], 'DOORS', false, 2)
+    dxf.polyline([p(5, 130), p(85, 105), p(165, 42)], 'DOORS', false, 2)
+    dxf.polyline([p(5, -185), p(95, -150), p(175, -65)], 'DOORS', false, 2)
+    dxf.polyline([p(5, -130), p(85, -105), p(165, -42)], 'DOORS', false, 2)
     dxf.circle(...p(178, 56), 17, 'TEXT', 7)
     dxf.circle(...p(178, -56), 17, 'TEXT', 7)
-    dxf.circle(...p(85, 0), 10, 'TEXT', 7)
+    dxf.circle(...p(85, 0), 10, 'TEXT', 2)
   }
 
   // Side-profile standing operator in Front Elevation reaching to turn the handle (exact silhouette from PLAN_LAYOUT_1940 / 1935)
@@ -3002,12 +3024,12 @@ export function buildCompactorDxfString(
       for (const toff of sCfg.trackOffsets) {
         if (sCfg.blockZones && sCfg.blockZones.length > 0) {
           for (const bz of sCfg.blockZones) {
-            dxf.line(bx0 + toff, ry1 + bz.depthStart, bx0 + toff, ry1 + bz.depthEnd, 'TRACKS', 7)
-            dxf.line(bx0 + toff + 28, ry1 + bz.depthStart, bx0 + toff + 28, ry1 + bz.depthEnd, 'TRACKS', 7)
+            dxf.line(bx0 + toff, ry1 + bz.depthStart, bx0 + toff, ry1 + bz.depthEnd, 'TRACKS', 4)
+            dxf.line(bx0 + toff + 28, ry1 + bz.depthStart, bx0 + toff + 28, ry1 + bz.depthEnd, 'TRACKS', 4)
           }
         } else {
-          dxf.line(bx0 + toff, ry1, bx0 + toff, ry2, 'TRACKS', 7)
-          dxf.line(bx0 + toff + 28, ry1, bx0 + toff + 28, ry2, 'TRACKS', 7)
+          dxf.line(bx0 + toff, ry1, bx0 + toff, ry2, 'TRACKS', 4)
+          dxf.line(bx0 + toff + 28, ry1, bx0 + toff + 28, ry2, 'TRACKS', 4)
         }
       }
 
@@ -3019,12 +3041,25 @@ export function buildCompactorDxfString(
         const uH = pu.y2 - pu.y1
         dxf.rect(bx0, uY1, sSpan, uH, 'COMPACTOR_UNITS', 5)
         for (let b = 1; b < sNumBays; b++) dxf.line(bx0 + sBayCum[b], uY1, bx0 + sBayCum[b], uY2, 'COMPACTOR_UNITS', 5)
+        if (pu.type === 'SFFU') {
+          for (let b = 0; b < sNumBays; b++) {
+            dxf.line(bx0 + sBayCum[b], uY1, bx0 + sBayCum[b + 1], uY2, 'COMPACTOR_UNITS', 5, 'DASHED')
+            dxf.line(bx0 + sBayCum[b], uY2, bx0 + sBayCum[b + 1], uY1, 'COMPACTOR_UNITS', 5, 'DASHED')
+          }
+        }
         if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
           const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uH / 2)
-          dxf.line(bx0, uY1 + halfD, bx1, uY1 + halfD, 'COMPACTOR_UNITS', 5)
-          if (pu.type !== 'DFFU') drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0)
-          dxf.dimV(bx1, bx1 + 210, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 72, 5)
-          dxf.dimV(bx1, bx1 + 210, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 72, 5)
+          dxf.line(bx0, uY1 + halfD, bx1, uY1 + halfD, 'COMPACTOR_UNITS', 5, 'DASHED')
+          if (pu.type === 'DFFU') {
+            for (let b = 0; b < sNumBays; b++) {
+              dxf.line(bx0 + sBayCum[b], uY1, bx0 + sBayCum[b + 1], uY2, 'COMPACTOR_UNITS', 5, 'DASHED')
+              dxf.line(bx0 + sBayCum[b], uY2, bx0 + sBayCum[b + 1], uY1, 'COMPACTOR_UNITS', 5, 'DASHED')
+            }
+          } else {
+            drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0)
+          }
+          dxf.dimV(bx1, bx1 + 145, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 42, 5)
+          dxf.dimV(bx1, bx1 + 145, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 42, 5)
         } else if (pu.type === 'SFMU') {
           drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0)
         }
@@ -3103,12 +3138,12 @@ export function buildCompactorDxfString(
       for (const toff of sCfg.trackOffsets) {
         if (sCfg.blockZones && sCfg.blockZones.length > 0) {
           for (const bz of sCfg.blockZones) {
-            dxf.line(rx1 + bz.depthStart, by0 + toff, rx1 + bz.depthEnd, by0 + toff, 'TRACKS', 7)
-            dxf.line(rx1 + bz.depthStart, by0 + toff + 28, rx1 + bz.depthEnd, by0 + toff + 28, 'TRACKS', 7)
+            dxf.line(rx1 + bz.depthStart, by0 + toff, rx1 + bz.depthEnd, by0 + toff, 'TRACKS', 4)
+            dxf.line(rx1 + bz.depthStart, by0 + toff + 28, rx1 + bz.depthEnd, by0 + toff + 28, 'TRACKS', 4)
           }
         } else {
-          dxf.line(rx1, by0 + toff, rx2, by0 + toff, 'TRACKS', 7)
-          dxf.line(rx1, by0 + toff + 28, rx2, by0 + toff + 28, 'TRACKS', 7)
+          dxf.line(rx1, by0 + toff, rx2, by0 + toff, 'TRACKS', 4)
+          dxf.line(rx1, by0 + toff + 28, rx2, by0 + toff + 28, 'TRACKS', 4)
         }
       }
 
@@ -3120,14 +3155,27 @@ export function buildCompactorDxfString(
         const uW = pu.x2 - pu.x1
         dxf.rect(uX1, by0, uW, sSpan, 'COMPACTOR_UNITS', 5)
         for (let b = 1; b < sNumBays; b++) dxf.line(uX1, by0 + sBayCum[b], uX2, by0 + sBayCum[b], 'COMPACTOR_UNITS', 5)
+        if (pu.type === 'SFFU') {
+          for (let b = 0; b < sNumBays; b++) {
+            dxf.line(uX1, by0 + sBayCum[b], uX2, by0 + sBayCum[b + 1], 'COMPACTOR_UNITS', 5, 'DASHED')
+            dxf.line(uX1, by0 + sBayCum[b + 1], uX2, by0 + sBayCum[b], 'COMPACTOR_UNITS', 5, 'DASHED')
+          }
+        }
         if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
           const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uW / 2)
-          dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5)
-          if (pu.type !== 'DFFU') drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
+          dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5, 'DASHED')
+          if (pu.type === 'DFFU') {
+            for (let b = 0; b < sNumBays; b++) {
+              dxf.line(uX1, by0 + sBayCum[b], uX2, by0 + sBayCum[b + 1], 'COMPACTOR_UNITS', 5, 'DASHED')
+              dxf.line(uX1, by0 + sBayCum[b + 1], uX2, by0 + sBayCum[b], 'COMPACTOR_UNITS', 5, 'DASHED')
+            }
+          } else {
+            drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
+          }
           const halfDimOriginY = isSharedMulti ? by1 : (sCfg.hasRoom ? ry1 - wallT : by0)
-          const halfDimLineY = isSharedMulti ? by1 - 140 : (sCfg.hasRoom ? ry1 - wallT - 210 : by0 - 200)
-          dxf.dimH(uX1, uX1 + halfD, halfDimOriginY, halfDimLineY, String(halfD), 'DIMENSIONS', 54, 5)
-          dxf.dimH(uX1 + halfD, uX2, halfDimOriginY, halfDimLineY, String(Math.round(uW - halfD)), 'DIMENSIONS', 54, 5)
+          const halfDimLineY = isSharedMulti ? by1 - 125 : (sCfg.hasRoom ? ry1 - wallT - 155 : by0 - 145)
+          dxf.dimH(uX1, uX1 + halfD, halfDimOriginY, halfDimLineY, String(halfD), 'DIMENSIONS', 40, 5)
+          dxf.dimH(uX1 + halfD, uX2, halfDimOriginY, halfDimLineY, String(Math.round(uW - halfD)), 'DIMENSIONS', 40, 5)
         } else if (pu.type === 'SFMU') {
           drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY)
         }
@@ -3518,13 +3566,18 @@ export function buildCompactorDxfString(
     'BASE FRAME / TROLLEY MINIMUM 2.5 MM THK HR',
     'TRACK / GUIDE RAIL : MINIMUM 28 MM ROUND BAR',
     `HANDLE: ${cfg.handleDepthMm} MM 3-ARM (+${cfg.handleAfterMm} MM CLEAR) - WHEEL: CAST IRON`,
+    '',
     'FINAL FINISH :-',
     'IN-HOUSE 7 TANK POWDER COATED - PHOSPHATING ANTIRUST PROCESS',
+    '',
     `LOAD LEVELS :- ${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES`,
+    '',
     'LOAD PER LEVELS :- 60 KG APPROX UDL PER SHELVES (%%p 3 %)',
-  ].forEach((t, i) =>
-    dxf.text(rxT1 + 140, 9760 - i * 340, t, 64, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 }),
-  )
+    'ALL DIMENSION CONTAIN TOLERANCE %%p 3 %',
+  ].forEach((t, i) => {
+    if (!t) return
+    dxf.text(rxT1 + 140, 9800 - i * 255, t, 62, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 })
+  })
 
   dxf.rect(rxT1, 3350, rW, 2250, 'TABLE', 7)
   dxf.text(rxT1 + 140, 5350, 'FLOORING FOR IMPORTANT NOTE', 82, 'TEXT', { color: 1, vAlign: 2 })
@@ -3556,22 +3609,37 @@ export function buildCompactorDxfString(
     dxf.text((rxT1 + rxT2) / 2, 2500, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   }
 
-  // MYRIAD Company Brand Box + Address + Separated DATE & DRAWING NO Boxes (matching PLAN_LAYOUT_1940 & 1935)
+  // MYRIAD Company Brand Box + Filled Orange-Red Medallion Logo + Vasai Address
   dxf.rect(rxT1, 1140, rW, 1020, 'TITLE_BLOCK', 7)
   dxf.text((rxT1 + rxT2) / 2, 1980, 'MYRIAD STORAGE SYSTEM LLP', 148, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
   const logoCx = rxT1 + 760
   const logoCy = 1520
+  const logoSegs = 16
+  for (let ls = 0; ls < logoSegs; ls++) {
+    const a1 = (ls * 2 * Math.PI) / logoSegs
+    const a2 = ((ls + 1) * 2 * Math.PI) / logoSegs
+    dxf.solidTriangle(
+      logoCx,
+      logoCy,
+      logoCx + Math.cos(a1) * 190,
+      logoCy + Math.sin(a1) * 190,
+      logoCx + Math.cos(a2) * 190,
+      logoCy + Math.sin(a2) * 190,
+      'TITLE_BLOCK',
+      30,
+    )
+  }
   dxf.circle(logoCx, logoCy, 190, 'TITLE_BLOCK', 1)
   dxf.polyline(
     [
-      [logoCx - 115, logoCy - 85],
+      [logoCx - 108, logoCy - 80],
       [logoCx, logoCy + 115],
-      [logoCx + 115, logoCy - 85],
-      [logoCx - 115, logoCy - 85],
+      [logoCx + 108, logoCy - 80],
+      [logoCx - 108, logoCy - 80],
     ],
     'TITLE_BLOCK',
     true,
-    5,
+    7,
   )
   dxf.text(rxT1 + 1120, 1700, 'Gala No. 5, Vakan Compound,', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
   dxf.text(rxT1 + 1120, 1560, 'Near Dynamic Co., Vakan Pada Road,', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
@@ -3746,6 +3814,7 @@ export function parseDxfEntities(txt: string): ParsedDxf {
           const ev = raw[i + 1].trim()
           i += 2
           if (ec === 8) ent.layer = ev
+          else if (ec === 6) ent.ltype = ev
           else if (ec === 62) ent.color = Number(ev)
           else if (ec === 10) ent.x1 = Number(ev)
           else if (ec === 20) ent.y1 = Number(ev)

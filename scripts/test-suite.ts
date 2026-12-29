@@ -12763,11 +12763,23 @@ async function runAllTests() {
     })[0]
 
     const dxfOut177 = res177 ? dxf177(res177) : ''
-    if (!dxfOut177.includes('SIZE (HT X W X D)%%p3%') || dxfOut177.includes('Â±') || dxfOut177.includes('·')) {
-      failures177.push('DXF text should use AutoCAD %%p code with zero UTF-8 mojibake/bullets')
+    if (
+      !dxfOut177.includes('SIZE (HT X W X D)%%p3%') ||
+      dxfOut177.includes('Â±') ||
+      dxfOut177.includes('·') ||
+      !dxfOut177.includes('DASHED') ||
+      !dxfOut177.includes('ALL DIMENSION CONTAIN TOLERANCE %%p 3 %')
+    ) {
+      failures177.push('DXF should include AutoCAD DASHED LTYPE, %%p codes, and exact PLAN_LAYOUT_1940 specs with zero UTF-8 mojibake')
     }
-    if (!fs.existsSync('scripts/acad-bridge.mjs') || !fs.existsSync('scripts/Start-AutoCAD-Bridge.cmd') || !fs.existsSync('scripts/Convert-DXF-to-DWG.cmd')) {
-      failures177.push('Missing AutoCAD 2024 Bridge / launcher .cmd scripts')
+    if (
+      !fs.existsSync('scripts/acad-bridge.mjs') ||
+      !fs.existsSync('scripts/Start-AutoCAD-Bridge.cmd') ||
+      !fs.existsSync('scripts/Convert-DXF-to-DWG.cmd') ||
+      !fs.existsSync('docker/dwg-converter/Dockerfile') ||
+      !fs.existsSync('docker/dwg-converter/server.mjs')
+    ) {
+      failures177.push('Missing AutoCAD 2024 Bridge / launcher .cmd / Option-3 Docker converter files')
     }
     const bridgeSrc177 = fs.readFileSync('scripts/acad-bridge.mjs', 'utf8')
     const cadPageSrc177 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
