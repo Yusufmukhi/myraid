@@ -292,6 +292,8 @@ export function CadLayoutPage({
   const [sameRoomMode, setSameRoomMode] = useState<boolean>(() => Boolean(initialRestoredSession?.sameRoomMode))
   const [dragSelectZoneMode, setDragSelectZoneMode] = useState<boolean>(false)
   const [showZoneNumbers, setShowZoneNumbers] = useState<boolean>(false)
+  const [bayCountDraft, setBayCountDraft] = useState<string | null>(null)
+  const [zoneFieldDraft, setZoneFieldDraft] = useState<{ field: keyof RoomZoneRect; val: string } | null>(null)
   const aiFileInputRef = useRef<HTMLInputElement | null>(null)
   const zoneMarqueeRef = useRef<{ active: boolean; x1: number; y1: number; x2: number; y2: number } | null>(null)
   const clickCheckRef = useRef<{ x: number; y: number } | null>(null)
@@ -738,7 +740,7 @@ export function CadLayoutPage({
     if (rw <= 0 || rh <= 0) return null
     const activeBays = activeSys.manualBayWidths
     const neededSpan = activeBays.reduce((s, v) => s + parseNonNeg(v, 0), 0)
-    const backFloor = Math.max(100, parseNonNeg(activeSys.backGapMm, 100))
+    const backFloor = parseNonNeg(activeSys.backGapMm, 100)
     const hdlD = Math.max(0, parseNonNeg(activeSys.handleDepthMm, 200))
     const hdlAfter = Math.max(0, parseNonNeg(activeSys.handleGapMm, 600))
     const requiredAxisLen = neededSpan + backFloor + hdlD + hdlAfter
@@ -2575,7 +2577,13 @@ export function CadLayoutPage({
                 const roomL = parseNonNeg(activeSys.roomY, 0)
                 const curZ = activeSys.zoneRect
                 const setZoneValue = (field: keyof RoomZoneRect, rawStr: string) => {
-                  const v = Math.max(0, Math.round(Number(rawStr) || 0))
+                  const trimmed = rawStr.trim()
+                  if (trimmed === '') {
+                    setZoneFieldDraft({ field, val: '' })
+                    return
+                  }
+                  setZoneFieldDraft(null)
+                  const v = Math.max(0, Math.round(Number(trimmed) || 0))
                   updateActiveSys((prev) => {
                     const base: RoomZoneRect = prev.zoneRect || { x: 0, y: 0, w: roomW, h: roomL }
                     return { ...prev, zoneUnplaced: false, zoneRect: { ...base, [field]: v }, selectedRankIdx: 0 }
@@ -2674,19 +2682,19 @@ export function CadLayoutPage({
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
                           <label style={fieldLabelStyle}>
                             <span style={captionStyle}>X</span>
-                            <input className="cad-input font-mono" type="number" placeholder="0" value={curZ ? String(curZ.x) : ''} onChange={(e) => setZoneValue('x', e.target.value)} />
+                            <input className="cad-input font-mono" type="number" placeholder="0" value={zoneFieldDraft?.field === 'x' ? zoneFieldDraft.val : curZ ? String(curZ.x) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('x', e.target.value)} />
                           </label>
                           <label style={fieldLabelStyle}>
                             <span style={captionStyle}>Y</span>
-                            <input className="cad-input font-mono" type="number" placeholder="0" value={curZ ? String(curZ.y) : ''} onChange={(e) => setZoneValue('y', e.target.value)} />
+                            <input className="cad-input font-mono" type="number" placeholder="0" value={zoneFieldDraft?.field === 'y' ? zoneFieldDraft.val : curZ ? String(curZ.y) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('y', e.target.value)} />
                           </label>
                           <label style={fieldLabelStyle}>
                             <span style={captionStyle}>W</span>
-                            <input className="cad-input font-mono" type="number" placeholder={String(roomW)} value={curZ ? String(curZ.w) : ''} onChange={(e) => setZoneValue('w', e.target.value)} />
+                            <input className="cad-input font-mono" type="number" placeholder={String(roomW)} value={zoneFieldDraft?.field === 'w' ? zoneFieldDraft.val : curZ ? String(curZ.w) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('w', e.target.value)} />
                           </label>
                           <label style={fieldLabelStyle}>
                             <span style={captionStyle}>L</span>
-                            <input className="cad-input font-mono" type="number" placeholder={String(roomL)} value={curZ ? String(curZ.h) : ''} onChange={(e) => setZoneValue('h', e.target.value)} />
+                            <input className="cad-input font-mono" type="number" placeholder={String(roomL)} value={zoneFieldDraft?.field === 'h' ? zoneFieldDraft.val : curZ ? String(curZ.h) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('h', e.target.value)} />
                           </label>
                         </div>
                       </>
@@ -3152,11 +3160,16 @@ export function CadLayoutPage({
                         color: bayFitStatus.error ? '#b91c1c' : undefined,
                         fontWeight: 700,
                       }}
-                      value={activeSys.autoBays && hasRoom && chosen ? chosen.bayWidths.length : activeSys.manualBayWidths.length}
+                      value={bayCountDraft !== null ? bayCountDraft : (activeSys.autoBays && hasRoom && chosen ? chosen.bayWidths.length : activeSys.manualBayWidths.length)}
                       onFocus={(e) => e.currentTarget.select()}
+                      onBlur={() => setBayCountDraft(null)}
                       onChange={(e) => {
                         const raw = e.target.value.trim()
-                        if (raw === '') return
+                        if (raw === '') {
+                          setBayCountDraft('')
+                          return
+                        }
+                        setBayCountDraft(null)
                         const cnt = Math.max(1, Math.min(15, Math.round(Number(raw) || 1)))
                         const allowed = activeSys.allowedBays.length > 0 ? activeSys.allowedBays : [1170, 915, 750]
                         const minAllowed = Math.min(...allowed)

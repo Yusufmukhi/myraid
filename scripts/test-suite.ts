@@ -12656,6 +12656,7 @@ async function runAllTests() {
 
     // 1. In 3084 mm pocket with From Handle = 0 (200 handle + 2340 bays = 2540 + 100 back = 2640 -> 444 mm remaining),
     // [1170, 1170] MUST solve with 0 clashes and NO handle_side error.
+    // Also test Back Space = 0 (backGapMm: 0) with exact 2540 mm room/zone (2340 bays + 200 handle + 0 back = 2540 mm exact fit!)
     const r3084 = solve176({
       ...base176,
       pillars: [{ id: 'p1', label: 'P1', x: 2134, y: 3084, w: 450, h: 450 }],
@@ -12663,6 +12664,15 @@ async function runAllTests() {
     })[0]
     if (!r3084 || r3084.bayWidths.join('+') !== '1170+1170' || r3084.clashes.length > 0 || r3084.validations.some((v) => v.status === 'error')) {
       failures176.push(`Expected 1170+1170 in 3084mm pocket with handleAfter=0 to have 0 errors/clashes, got bays=${r3084?.bayWidths.join('+')} clashes=${JSON.stringify(r3084?.clashes)} errs=${JSON.stringify(r3084?.validations.filter((v) => v.status === 'error'))}`)
+    }
+    const rZeroBack = solve176({
+      ...base176,
+      backGapMm: 0,
+      pillars: [{ id: 'p1', label: 'P1', x: 2134, y: 2634, w: 450, h: 450 }],
+      zoneRect: { x: 0, y: 0, w: 6706, h: 2540 },
+    })[0]
+    if (!rZeroBack || rZeroBack.bayStartOffset !== 0 || rZeroBack.bayWidths.join('+') !== '1170+1170' || rZeroBack.clashes.length > 0 || rZeroBack.validations.some((v) => v.status === 'error')) {
+      failures176.push(`Expected Back Space=0 & From Handle=0 to fit 1170+1170 inside 2540mm cleanly with bayStartOffset=0, got off=${rZeroBack?.bayStartOffset} bays=${rZeroBack?.bayWidths.join('+')} clashes=${JSON.stringify(rZeroBack?.clashes)} errs=${JSON.stringify(rZeroBack?.validations.filter((v) => v.status === 'error'))}`)
     }
 
     // 2. Tight zone (h=2554 with P1 right outside at 2634) with handleAfter=0 -> handle must stay inside clear outside gap without clashing into P1!

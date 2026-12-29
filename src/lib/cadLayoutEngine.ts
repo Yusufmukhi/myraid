@@ -723,13 +723,15 @@ function computePlacementAlongBayAxis(
     else doorEndReserve = Math.max(doorEndReserve, wallSpan - pilBay1)
   }
 
-  const handleFloorMin = handleDepthMm <= 0 ? 100 : 200
-  const baseStartGap = handleSide === 'start' ? Math.max(handleFloorMin, totalHandleSpaceMm) : Math.max(100, backGapMm)
-  const baseEndGap = handleSide === 'end' ? Math.max(handleFloorMin, totalHandleSpaceMm) : Math.max(100, backGapMm)
-  const startHandleClear = handleSide === 'start' ? Math.max(100, handleDepthMm) : 100
-  const endHandleClear = handleSide === 'end' ? Math.max(100, handleDepthMm) : 100
-  const bayStartOffset = Math.max(baseStartGap, doorStartReserve > 0 ? doorStartReserve + startHandleClear : 100)
-  const bayEndClear = Math.max(baseEndGap, doorEndReserve > 0 ? doorEndReserve + endHandleClear : 100)
+  const userBackFloor = Math.max(0, Number.isFinite(backGapMm) ? backGapMm : 100)
+  const backMin = Math.max(0, userBackFloor)
+  const handleFloorMin = handleDepthMm <= 0 ? Math.min(100, backMin) : 200
+  const baseStartGap = handleSide === 'start' ? Math.max(handleFloorMin, totalHandleSpaceMm) : backMin
+  const baseEndGap = handleSide === 'end' ? Math.max(handleFloorMin, totalHandleSpaceMm) : backMin
+  const startHandleClear = handleSide === 'start' ? Math.max(100, handleDepthMm) : Math.min(100, backMin)
+  const endHandleClear = handleSide === 'end' ? Math.max(100, handleDepthMm) : Math.min(100, backMin)
+  const bayStartOffset = Math.max(baseStartGap, doorStartReserve > 0 ? doorStartReserve + startHandleClear : backMin)
+  const bayEndClear = Math.max(baseEndGap, doorEndReserve > 0 ? doorEndReserve + endHandleClear : backMin)
   const bayEndLimit = wallSpan - bayEndClear
   return { bayStartOffset, bayEndLimit }
 }
@@ -1242,7 +1244,14 @@ function solveCandidate(
         if (handleSide === 'end' && obs.y1 >= zy2 - 20) outsideHandleGap = Math.min(outsideHandleGap, Math.max(0, obs.y1 - zy2))
       }
     }
-    const localHandleGap = outsideHandleGap >= 20 ? Math.max(100, effHandleNeedZ - outsideHandleGap) : effHandleNeedZ
+    const userBackZ = Math.max(0, Number.isFinite(params.backGapMm) ? params.backGapMm : 100)
+    const minZoneHdlTrack = userBackZ < 100 ? userBackZ : 100
+    const localHandleGap =
+      outsideHandleGap >= effHandleNeedZ
+        ? minZoneHdlTrack
+        : outsideHandleGap >= 20
+          ? Math.max(minZoneHdlTrack, effHandleNeedZ - outsideHandleGap)
+          : effHandleNeedZ
     const localHandleDepth = outsideHandleGap >= effHandleDepthZ + 100 ? 0 : Math.max(0, effHandleDepthZ - outsideHandleGap)
 
     const localRes = solveCandidate(
@@ -1616,7 +1625,7 @@ function solveCandidate(
   const effHandleGap = params.handleAfterMm !== undefined
     ? Math.max(handleDepthMm, handleDepthMm + Math.max(0, Number(params.handleAfterMm)))
     : Math.max(handleDepthMm, handleGapMm || 800)
-  const effBackGap = Math.max(100, backGapMm || 100)
+  const effBackGap = Math.max(0, Number.isFinite(backGapMm) ? backGapMm : 100)
   const activeDoors = doors
   const doorBayStartExtra =
     !hasRoom && activeDoors.length > 0
@@ -1800,15 +1809,17 @@ function solveCandidate(
     hasRoom || activeDoors.length > 0 || activePillars.length > 0 || peerSysObstacles.length > 0
       ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors, allLayoutObstacles, trackObstructionRects)
       : []
+  const minTrackStart = handleSide === 'start' ? (handleDepthMm <= 0 ? Math.min(100, effBackGap) : 100) : Math.min(100, effBackGap)
+  const minTrackEnd = handleSide === 'end' ? (handleDepthMm <= 0 ? Math.min(100, effBackGap) : 100) : Math.min(100, effBackGap)
   if (hasRoom) {
     const neededAisles = Math.max(1, aisleBoxes.length)
     const totalAisleSum = aisleBoxes.reduce((a, b) => a + b.width, 0)
     const fitsRoomDepth = blockZones.length > 1 ? z1Start + units.filter((u) => !u.label.startsWith('Z2-')).reduce((a, u) => a + u.depth, 0) + walkingMm <= z1End + 2 : unitsDepthSum + (splitParts >= 2 ? 2 * (splitParts - 1) * walkingMm : walkingMm) <= z1DepthLen + 2
-    const fitsRoomBay = bayStart >= 98 && bayEnd + 100 <= bayWallLen + 2
+    const fitsRoomBay = bayStart >= minTrackStart - 2 && bayEnd + minTrackEnd <= bayWallLen + 2
     if (!fitsRoomDepth && totalAisleSum < neededAisles * walkingMm - 5) {
       clashes.push(`Units + Walking Aisle exceeds available ${z1DepthLen} mm zone`)
     }
-    if (!fitsRoomBay) clashes.push(`Bays + 200 mm track (${bayStart}..${bayEnd + 100} mm) exceeds ${bayWallLen} mm wall`)
+    if (!fitsRoomBay) clashes.push(`Bays + track (${bayStart - minTrackStart}..${bayEnd + minTrackEnd} mm) exceeds ${bayWallLen} mm wall`)
   }
 
   const handleClearMm = handleSide === 'start' ? bayStart : Math.round(bayWallLen - bayEnd)
@@ -1849,7 +1860,7 @@ function solveCandidate(
   }
   const allClashes = [...clashes, ...outOfWallDoorMsg]
 
-  const fitsRoomWidth = !hasRoom || (bayStart >= 98 && bayEnd + 100 <= bayWallLen + 2)
+  const fitsRoomWidth = !hasRoom || (bayStart >= minTrackStart - 2 && bayEnd + minTrackEnd <= bayWallLen + 2)
   const fitsRoomLength = !hasRoom || unitsDepthSum + walkingMm <= depthRunMm + 2
   const fitsCeiling = !(hasRoom && params.roomH && params.roomH > 0 && heightMm + topClearMm > params.roomH + 1)
   const bayOutOfRange = bayWidths.find((bw) => bw < 450 || bw > 1500)
@@ -2983,7 +2994,14 @@ export function buildCompactorDxfString(
     const sBayCum = [0]
     for (const bw of sBayWidths) sBayCum.push(sBayCum[sBayCum.length - 1] + bw)
     const sSpan = sBayCum[sBayCum.length - 1]
-    const sTrackTotal = sSpan + 200
+    const sOverStart = sCfg.hasRoom
+      ? (sCfg.handleSide === 'start' ? 100 : Math.min(100, sCfg.bayStartOffset))
+      : 100
+    const sRoomBaySpan = sCfg.orientation === 'horizontal' ? sCfg.roomWidthX : sCfg.roomLengthY
+    const sOverEnd = sCfg.hasRoom
+      ? (sCfg.handleSide === 'end' ? Math.min(100, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))) : Math.min(100, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))))
+      : 100
+    const sTrackTotal = sSpan + sOverStart + sOverEnd
     const sysTag = sCfg.systemLabel?.trim()
       ? sCfg.systemLabel.trim().slice(0, 12).toUpperCase()
       : String.fromCharCode(65 + sIdx)
@@ -2992,8 +3010,8 @@ export function buildCompactorDxfString(
     if (sCfg.orientation === 'horizontal') {
       const bx0 = rx1 + sCfg.bayStartOffset
       const bx1 = bx0 + sSpan
-      const trStart = bx0 - 100
-      const trEnd = bx1 + 100
+      const trStart = bx0 - sOverStart
+      const trEnd = bx1 + sOverEnd
       for (const toff of sCfg.trackOffsets) {
         if (sCfg.blockZones && sCfg.blockZones.length > 0) {
           for (const bz of sCfg.blockZones) {
@@ -3093,8 +3111,8 @@ export function buildCompactorDxfString(
     } else {
       const by0 = ry1 + sCfg.bayStartOffset
       const by1 = by0 + sSpan
-      const trStart = by0 - 100
-      const trEnd = by1 + 100
+      const trStart = by0 - sOverStart
+      const trEnd = by1 + sOverEnd
       for (const toff of sCfg.trackOffsets) {
         if (sCfg.blockZones && sCfg.blockZones.length > 0) {
           for (const bz of sCfg.blockZones) {
