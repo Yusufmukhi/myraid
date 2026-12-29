@@ -15,6 +15,7 @@ import {
   EndUnitPref,
   extractQtnSpecsForCad,
   findBestBayScenarios,
+  solveBaysForCountAndWidth,
   getDoorClearDepth,
   OrientationPref,
   parseDxfEntities,
@@ -324,6 +325,60 @@ export function CadLayoutPage({
   const chosen = activeBundle?.chosen
 
   const hasRoom = parseNonNeg(activeSys.roomX, 0) > 0 && parseNonNeg(activeSys.roomY, 0) > 0
+
+  const bayLimitMm = useMemo(() => {
+    const targetW = parseNonNeg(activeSys.totalWidthInput, 0)
+    const roomMaxW = hasRoom && chosen?.maxAvailableBaySpanMm ? chosen.maxAvailableBaySpanMm : 0
+    if (targetW > 0 && roomMaxW > 0) return Math.min(targetW, roomMaxW)
+    if (targetW > 0) return targetW
+    return roomMaxW
+  }, [activeSys.totalWidthInput, hasRoom, chosen?.maxAvailableBaySpanMm])
+
+  const bayFitStatus = useMemo(() => {
+    if (activeSys.autoBays) return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[] }
+    const activeBays = activeSys.manualBayWidths
+    const activeCount = activeBays.length
+    const actualSpan = activeBays.reduce((sum, v) => sum + parseNonNeg(v, 0), 0)
+    const allowed = activeSys.allowedBays.length > 0 ? activeSys.allowedBays : [1170, 915, 750]
+    const targetW = parseNonNeg(activeSys.totalWidthInput, 0)
+    const roomMaxW = hasRoom && chosen?.maxAvailableBaySpanMm ? chosen.maxAvailableBaySpanMm : 0
+
+    if (bayLimitMm <= 0) {
+      return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[] }
+    }
+
+    const fitCheck = solveBaysForCountAndWidth(activeCount, bayLimitMm, allowed)
+    if (!fitCheck.ok) {
+      const limitLabel =
+        targetW > 0 && roomMaxW > 0 && roomMaxW < targetW
+          ? `room available bay width ${roomMaxW} mm`
+          : targetW > 0
+            ? `width ${targetW} mm`
+            : `room bay width ${roomMaxW} mm`
+      const minBay = Math.min(...allowed)
+      return {
+        error: `${activeCount} bays require at least ${activeCount * minBay} mm (${activeCount} × ${minBay} mm), which exceeds ${limitLabel} (max ${fitCheck.maxFittingBays} ${fitCheck.maxFittingBays === 1 ? 'bay fits' : 'bays fit'}).`,
+        canAutoRefit: false,
+        refitWidths: [] as number[],
+      }
+    }
+
+    if (actualSpan > bayLimitMm) {
+      const limitLabel =
+        targetW > 0 && roomMaxW > 0 && roomMaxW < targetW
+          ? `room available bay width (${roomMaxW} mm)`
+          : targetW > 0
+            ? `width (${targetW} mm)`
+            : `room bay width (${roomMaxW} mm)`
+      return {
+        error: `Current ${activeCount} bays total ${actualSpan} mm — exceeds ${limitLabel} by ${actualSpan - bayLimitMm} mm.`,
+        canAutoRefit: true,
+        refitWidths: fitCheck.bayWidths,
+      }
+    }
+
+    return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[] }
+  }, [activeSys.autoBays, activeSys.manualBayWidths, activeSys.allowedBays, activeSys.totalWidthInput, hasRoom, chosen?.maxAvailableBaySpanMm, bayLimitMm])
 
   const widthScenarios = useMemo(() => {
     const w = parseNonNeg(activeSys.totalWidthInput, 0)
@@ -1847,12 +1902,47 @@ export function CadLayoutPage({
                     type="number"
                     min={1}
                     max={15}
-                    style={{ width: 58, textAlign: 'center' }}
+                    style={{
+                      width: 58,
+                      textAlign: 'center',
+                      borderColor: bayFitStatus.error ? '#dc2626' : undefined,
+                      color: bayFitStatus.error ? '#b91c1c' : undefined,
+                      fontWeight: 700,
+                    }}
                     value={activeSys.autoBays && hasRoom && chosen ? chosen.bayWidths.length : activeSys.manualBayWidths.length}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => {
                       const raw = e.target.value.trim()
                       if (raw === '') return
                       const cnt = Math.max(1, Math.min(15, Math.round(Number(raw) || 1)))
+                      const allowed = activeSys.allowedBays.length > 0 ? activeSys.allowedBays : [1170, 915, 750]
+                      const minAllowed = Math.min(...allowed)
+                      const targetW = parseNonNeg(activeSys.totalWidthInput, 0)
+                      const roomMaxW = hasRoom && chosen?.maxAvailableBaySpanMm ? chosen.maxAvailableBaySpanMm : 0
+                      const limitW =
+                        targetW > 0 && roomMaxW > 0 ? Math.min(targetW, roomMaxW) : targetW > 0 ? targetW : roomMaxW
+
+                      if (limitW > 0) {
+                        const fit = solveBaysForCountAndWidth(cnt, limitW, allowed)
+                        if (fit.ok && fit.bayWidths.length === cnt) {
+                          updateActiveSys({
+                            autoBays: false,
+                            manualBayWidths: fit.bayWidths.map(String),
+                            selectedRankIdx: 0,
+                          })
+                          return
+                        }
+                        if (fit.error) {
+                          toast(fit.error, 'err')
+                        }
+                        updateActiveSys({
+                          autoBays: false,
+                          manualBayWidths: Array.from({ length: cnt }, () => String(minAllowed)),
+                          selectedRankIdx: 0,
+                        })
+                        return
+                      }
+
                       updateActiveSys((prev) => {
                         const base = prev.autoBays && hasRoom && chosen ? chosen.bayWidths.map(String) : prev.manualBayWidths
                         const nextBays = Array.from({ length: cnt }, (_, i) => base[i] ?? '915')
@@ -1871,7 +1961,11 @@ export function CadLayoutPage({
                       type="number"
                       placeholder="915"
                       value={bw}
-                      style={{ fontWeight: 700, textAlign: 'center' }}
+                      style={{
+                        fontWeight: 700,
+                        textAlign: 'center',
+                        borderColor: bayFitStatus.error ? '#fca5a5' : undefined,
+                      }}
                       onChange={(e) => {
                         const nextVal = e.target.value
                         updateActiveSys((prev) => {
@@ -1884,6 +1978,40 @@ export function CadLayoutPage({
                   </label>
                 ))}
               </div>
+              {bayFitStatus.error && (
+                <div
+                  style={{
+                    padding: '7px 9px',
+                    borderRadius: 6,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    background: '#fef2f2',
+                    color: '#b91c1c',
+                    border: '1px solid #fecaca',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <span>⚠ {bayFitStatus.error}</span>
+                  {bayFitStatus.canAutoRefit && bayFitStatus.refitWidths.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn primary xs"
+                      style={{ alignSelf: 'flex-start', background: '#dc2626', borderColor: '#dc2626' }}
+                      onClick={() =>
+                        updateActiveSys({
+                          autoBays: false,
+                          manualBayWidths: bayFitStatus.refitWidths.map(String),
+                          selectedRankIdx: 0,
+                        })
+                      }
+                    >
+                      Auto-Fit {bayFitStatus.refitWidths.length} Bays ({bayFitStatus.refitWidths.join('+')})
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* 4. Faces, Handles (200+600), Depths & Tracks */}

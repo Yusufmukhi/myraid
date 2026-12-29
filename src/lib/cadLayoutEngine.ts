@@ -109,6 +109,7 @@ export interface CompactorCadResult {
   bayWidths: number[]
   systemSpan: number
   bayStartOffset: number
+  maxAvailableBaySpanMm?: number
   compartments: number
   heightMm: number
   bodyHeightMm: number
@@ -291,6 +292,89 @@ export interface BayScenarioOption {
  * Finds the best possible bay-width breakdown scenarios from standard widths (1170, 915, 750 mm)
  * for any given Total System Width, optionally preferring a target bay count.
  */
+export interface BayCountFitResult {
+  ok: boolean
+  bayWidths: number[]
+  span: number
+  minPossibleSpan: number
+  maxFittingBays: number
+  error?: string
+}
+
+/**
+ * Splits a target width into an exact `bayCount` using allowed standard bay sizes (1170 / 915 / 750).
+ * Returns `ok: false` with a clear error message if `bayCount` cannot fit within `targetWidthMm`.
+ */
+export function solveBaysForCountAndWidth(
+  bayCount: number,
+  targetWidthMm: number,
+  allowedBays: number[] = [1170, 915, 750],
+): BayCountFitResult {
+  const count = Math.max(1, Math.min(16, Math.round(bayCount || 1)))
+  const validSizes = [...(allowedBays.length > 0 ? allowedBays : [1170, 915, 750])]
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => b - a)
+  const sizes = validSizes.length > 0 ? validSizes : [1170, 915, 750]
+  const minBay = Math.min(...sizes)
+  const minPossibleSpan = count * minBay
+  const limit = Math.max(0, Math.round(targetWidthMm || 0))
+  const maxFittingBays = limit > 0 ? Math.floor(limit / minBay) : count
+
+  if (limit <= 0) {
+    const defSize = sizes.includes(915) ? 915 : minBay
+    const fallback = Array.from({ length: count }, () => defSize)
+    return {
+      ok: true,
+      bayWidths: fallback,
+      span: count * defSize,
+      minPossibleSpan,
+      maxFittingBays: count,
+    }
+  }
+
+  if (minPossibleSpan > limit) {
+    return {
+      ok: false,
+      bayWidths: [],
+      span: 0,
+      minPossibleSpan,
+      maxFittingBays,
+      error: `${count} bays require at least ${minPossibleSpan} mm (${count} × ${minBay} mm), which exceeds width ${limit} mm (max ${maxFittingBays} ${maxFittingBays === 1 ? 'bay fits' : 'bays fit'}).`,
+    }
+  }
+
+  const matches = enumerateBayCombinations(limit, sizes).filter((c) => c.bayWidths.length === count && c.span <= limit)
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      bayWidths: [],
+      span: 0,
+      minPossibleSpan,
+      maxFittingBays,
+      error: `Cannot fit ${count} bays within ${limit} mm using allowed bay sizes (${sizes.join('/')}).`,
+    }
+  }
+
+  matches.sort((a, b) => {
+    const aExact = a.span === limit ? 1 : 0
+    const bExact = b.span === limit ? 1 : 0
+    if (aExact !== bExact) return bExact - aExact
+    if (a.span !== b.span) return b.span - a.span
+    if (a.filesPerShelfRow !== b.filesPerShelfRow) return b.filesPerShelfRow - a.filesPerShelfRow
+    if (a.distinctCount !== b.distinctCount) return a.distinctCount - b.distinctCount
+    return (b.isPure915 ? 1 : 0) - (a.isPure915 ? 1 : 0)
+  })
+
+  const best = matches[0]
+  return {
+    ok: true,
+    bayWidths: best.bayWidths,
+    span: best.span,
+    minPossibleSpan,
+    maxFittingBays,
+  }
+}
+
 export function findBestBayScenarios(
   totalWidthMm: number,
   allowedBays: number[] = [1170, 915, 750],
@@ -639,6 +723,7 @@ function solveCandidate(
     bayWidths,
     systemSpan,
     bayStartOffset: bayStart,
+    maxAvailableBaySpanMm: hasRoom ? Math.max(0, Math.round(env.bayEndLimit - env.bayStartOffset)) : 0,
     compartments,
     heightMm,
     bodyHeightMm: bodyH,

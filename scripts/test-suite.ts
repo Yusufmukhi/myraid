@@ -11042,6 +11042,57 @@ async function runAllTests() {
     logResult(159, 'Projects & Estimates Default View Shows All Non-Completed QTNs', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 160: CAD Bay Count Fit-in-Width Solver & Overflow Error Validation
+  // -------------------------------------------------------------------------
+  try {
+    const { solveBaysForCountAndWidth } = await import('../src/lib/cadLayoutEngine')
+    const failures160: string[] = []
+
+    const fit5Exact = solveBaysForCountAndWidth(5, 4575, [1170, 915, 750])
+    if (!fit5Exact.ok || fit5Exact.span !== 4575 || fit5Exact.bayWidths.join('+') !== '915+915+915+915+915') {
+      failures160.push(`Expected 5x915=4575, got ${JSON.stringify(fit5Exact)}`)
+    }
+
+    const fit5Under = solveBaysForCountAndWidth(5, 4200, [1170, 915, 750])
+    if (!fit5Under.ok || fit5Under.bayWidths.length !== 5 || fit5Under.span > 4200 || fit5Under.span !== 4170) {
+      failures160.push(`Expected 5 bays fitting <=4200 (4170), got ${JSON.stringify(fit5Under)}`)
+    }
+
+    const fail5SmallW = solveBaysForCountAndWidth(5, 2745, [1170, 915, 750])
+    if (
+      fail5SmallW.ok ||
+      fail5SmallW.maxFittingBays !== 3 ||
+      !String(fail5SmallW.error || '').includes('3750') ||
+      !String(fail5SmallW.error || '').includes('2745')
+    ) {
+      failures160.push(`Expected error when 5 bays cannot fit 2745 mm, got ${JSON.stringify(fail5SmallW)}`)
+    }
+
+    const fail5No750 = solveBaysForCountAndWidth(5, 4000, [1170, 915])
+    if (fail5No750.ok || fail5No750.minPossibleSpan !== 4575 || fail5No750.maxFittingBays !== 4) {
+      failures160.push(`Expected error when 750 disallowed for 5 bays in 4000 mm, got ${JSON.stringify(fail5No750)}`)
+    }
+
+    const cadSrc160 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (
+      !cadSrc160.includes('solveBaysForCountAndWidth') ||
+      !cadSrc160.includes('bayFitStatus.error') ||
+      !cadSrc160.includes('Auto-Fit')
+    ) {
+      failures160.push('CadLayoutPage missing solveBaysForCountAndWidth bay validation & error banner')
+    }
+
+    if (failures160.length === 0) {
+      logResult(160, 'CAD Bay Count Fit-in-Width Solver & Overflow Error Validation', 'PASSED',
+        'Verified entering bay count (e.g. 5) automatically splits allowed bays to fit within target/room width or shows explicit min-width/max-bay overflow error.')
+    } else {
+      logResult(160, 'CAD Bay Count Fit-in-Width Solver & Overflow Error Validation', 'FAILED', failures160.join(' | '))
+    }
+  } catch (e) {
+    logResult(160, 'CAD Bay Count Fit-in-Width Solver & Overflow Error Validation', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
