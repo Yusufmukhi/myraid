@@ -11743,20 +11743,29 @@ async function runAllTests() {
       failures166.push(`3-Part split expected 2 DFFUs & 4 dual-side aisles, got dffus=${dffuCount3}, aisles=${split3Res?.aisleBoxes?.length}`)
     }
 
-    // 3. Post-Pillar Extra Zone (Zone B) using empty space after P1 cleanly
+    // 3. Post-Pillar Extra Zone (Zone B) using empty space after/before pillar cleanly (plus start-side pillar)
     const postPilRes = solve166({
       ...base48x22,
       usePostPillarSpace: true,
     })[0]
     const z2Units = postPilRes?.positionedUnits.filter((u) => u.label.startsWith('Z2-')) || []
+    const startPilZoneB = solve166({
+      ...base48x22,
+      pillars: [{ x: 4572, y: 950, w: 450, h: 450, label: 'P1' }],
+      usePostPillarSpace: true,
+    })[0]
+    const startZ2 = startPilZoneB?.positionedUnits.filter((u) => u.label.startsWith('Z2-')) || []
     if (
       !postPilRes ||
       z2Units.length < 3 ||
       postPilRes.clashes.length > 0 ||
       Math.min(...z2Units.map((u) => u.x1)) <= 10550 ||
-      postPilRes.approxFiles <= (resInternal?.approxFiles || 0)
+      postPilRes.approxFiles <= (resInternal?.approxFiles || 0) ||
+      !startPilZoneB ||
+      startZ2.length < 2 ||
+      Math.max(...startZ2.map((u) => u.x2)) >= 4572
     ) {
-      failures166.push(`Post-Pillar Zone B failed: z2Count=${z2Units.length}, clashes=${JSON.stringify(postPilRes?.clashes)}, files=${postPilRes?.approxFiles}`)
+      failures166.push(`Post-Pillar Zone B failed: z2Count=${z2Units.length}, startZ2=${startZ2.length}, clashes=${JSON.stringify(postPilRes?.clashes)}, files=${postPilRes?.approxFiles}`)
     }
 
     if (failures166.length === 0) {

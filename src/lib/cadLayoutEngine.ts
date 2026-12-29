@@ -942,23 +942,38 @@ function solveCandidate(
     },
   ]
 
-  // Optional Zone B using empty space after blocking pillar (when usePostPillarSpace is ON)
-  if (usePostPillar && blockingEndPillar) {
-    const pilMaxD = orientation === 'vertical' ? blockingEndPillar.x + blockingEndPillar.w : blockingEndPillar.y + blockingEndPillar.h
-    const z2Start = pilMaxD + 40
-    // Trim Zone 2 end against any wall door overlapping Zone 2 bay footprint
-    let z2DoorReserve = 0
+  // Optional Zone B using empty space before a blockingStartPillar or after a blockingEndPillar
+  if (usePostPillar && (blockingEndPillar || blockingStartPillar)) {
+    const useStartPocket = Boolean(
+      blockingStartPillar && (!blockingEndPillar || blockingStartPillar.x + blockingStartPillar.y >= 1500),
+    )
+    const refPil = useStartPocket ? blockingStartPillar! : blockingEndPillar!
+    let pocketStart = useStartPocket
+      ? 0
+      : (orientation === 'vertical' ? refPil.x + refPil.w : refPil.y + refPil.h) + 40
+    let pocketEnd = useStartPocket
+      ? (orientation === 'vertical' ? refPil.x : refPil.y) - 40
+      : depthRunRaw
+
+    let z2DoorReserveStart = 0
+    let z2DoorReserveEnd = 0
     for (const d of activeDoors) {
       const clr = getDoorClearDepth(d)
       if (clr <= 0) continue
       const z = getDoorSwingZone(d, effRoomX, effRoomY)
-      if (orientation === 'vertical' && d.wall === 'right' && z.y1 < bayEnd - 5 && z.y2 > bayStart + 5) {
-        z2DoorReserve = Math.max(z2DoorReserve, clr)
-      } else if (orientation === 'horizontal' && d.wall === 'top' && z.x1 < bayEnd - 5 && z.x2 > bayStart + 5) {
-        z2DoorReserve = Math.max(z2DoorReserve, clr)
+      if (orientation === 'vertical') {
+        if (d.wall === 'right' && z.y1 < bayEnd - 5 && z.y2 > bayStart + 5) z2DoorReserveEnd = Math.max(z2DoorReserveEnd, clr)
+        if (d.wall === 'left' && z.y1 < bayEnd - 5 && z.y2 > bayStart + 5) z2DoorReserveStart = Math.max(z2DoorReserveStart, clr)
+      } else {
+        if (d.wall === 'top' && z.x1 < bayEnd - 5 && z.x2 > bayStart + 5) z2DoorReserveEnd = Math.max(z2DoorReserveEnd, clr)
+        if (d.wall === 'bottom' && z.x1 < bayEnd - 5 && z.x2 > bayStart + 5) z2DoorReserveStart = Math.max(z2DoorReserveStart, clr)
       }
     }
-    const z2End = depthRunRaw - z2DoorReserve
+    if (useStartPocket) pocketStart += z2DoorReserveStart
+    else pocketEnd -= z2DoorReserveEnd
+
+    const z2Start = pocketStart
+    const z2End = pocketEnd
     const z2Len = z2End - z2Start
     if (z2Len >= sffuDepth + dfmuDepth + walkingMm) {
       const z2Avail = Math.max(0, z2Len - walkingMm - sffuDepth - sfmuDepth)
@@ -2143,8 +2158,10 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
         const halfD = Math.round(uW / 2)
         dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5)
         drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
-        dxf.dimH(uX1, uX1 + halfD, by0, by0 - 210, String(halfD), 'DIMENSIONS', 72, 5)
-        dxf.dimH(uX1 + halfD, uX2, by0, by0 - 210, String(Math.round(uW - halfD)), 'DIMENSIONS', 72, 5)
+        const halfDimOriginY = cfg.hasRoom ? ry1 - wallT : by0
+        const halfDimLineY = cfg.hasRoom ? ry1 - wallT - 200 : by0 - 190
+        dxf.dimH(uX1, uX1 + halfD, halfDimOriginY, halfDimLineY, String(halfD), 'DIMENSIONS', 72, 5)
+        dxf.dimH(uX1 + halfD, uX2, halfDimOriginY, halfDimLineY, String(Math.round(uW - halfD)), 'DIMENSIONS', 72, 5)
       } else if (pu.type === 'SFMU') {
         drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY)
       }
@@ -2187,7 +2204,7 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     dxf.dimV(rx1, rx1 - 460, by0, by1, String(systemSpan), 'DIMENSIONS', 110, 1)
     dxf.dimV(rx1, rx1 - 680, trStart, trEnd, String(trackTotal), 'DIMENSIONS', 115, 1)
     planCenterX = rx1 + cfg.roomWidthX / 2
-    planTitleY = (cfg.hasRoom ? ry1 : by0) - 720
+    planTitleY = cfg.hasRoom ? Math.min(ry1 - wallT - 540, by0 - 720) : by0 - 720
   }
 
   dxf.text(planCenterX, planTitleY, 'PLAN', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })

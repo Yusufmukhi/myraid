@@ -159,11 +159,12 @@ First mentally orient each page upright so handwritten/printed dimensions read n
 - 1 inch = 25.4 mm, 1 cm = 10 mm, 1 m = 1000 mm.
 
 Coordinate system per plan (in the oriented upright PLAN view, inner clear walls):
+- Keep "width" (e.g. 22 ft width written across top/bottom) as roomX, and "length" (e.g. 48 ft length written along left/right) as roomY whenever the sketch shows width horizontally and length vertically! Do NOT flip width and length unless the sketch itself is horizontal landscape.
 - Origin (0, 0) is the BOTTOM-LEFT inner corner of the room.
 - X runs horizontally Left (0) -> Right (roomX). Y runs vertically Bottom (0) -> Top (roomY).
 - Walls: "left" (x=0), "right" (x=roomX), "bottom" (y=0), "top" (y=roomY). Offset is measured in mm from 0 along that wall.
-- Doors: any angled door leaf triangle, swing arc, or door gap on a perimeter wall -> swing "inward", "double_inward", or "outward" (default width 900 mm if unlabelled).
-- Pillars / Columns / Corridors / Obstructions: any drawn box/beam marked "pillar", "pil", "col", or structural obstruction inside the room -> { x, y, w, h, label }. Estimate realistic position (x, y, w, h in mm) using nearby dimension callouts (default ~450x450 mm if exact column size isn't written).
+- Doors: any angled door leaf triangle, swing arc, or door gap on a perimeter wall -> swing "inward", "double_inward", or "outward" (default width 900 mm if unlabelled). Note exact corner (e.g. top-right corner of top wall vs bottom-right).
+- Pillars / Columns / Obstructions: CRITICAL — verify WHICH wall the distance arrow is measured from! For example, if a door is at the TOP edge and a "15 ft" distance is measured upward from the BOTTOM edge to a box marked "pillar", then pillar y = 15 ft = 4572 mm (opposite end from the door, NOT 15 ft from the top door wall!). Default ~450x450 mm if exact column size isn't written.
 
 If there are multiple pages or separate rooms/options (e.g. Plan A on page 1, Plan B on page 2), include ALL of them inside "plans" AND mirror Plan A at the top level.
 Return STRICT JSON ONLY:
