@@ -80,46 +80,15 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
     const dxf = sheet.dxfStr ?? (sheet.result ? buildCompactorDxfString(sheet.result) : '')
     const { parsed, minX, minY, maxX, maxY } = computeDxfBounds(dxf, sheet.hiddenLayers)
 
-    // Page background matching Paper White or AutoCAD Dark
+    // Page background matching Paper White (exact PLAN_LAYOUT_1940 / 1935) or AutoCAD Dark
     if (isDark) pdf.setFillColor(11, 16, 23)
     else pdf.setFillColor(255, 255, 255)
     pdf.rect(0, 0, pageW, pageH, 'F')
 
-    // Outer drafting frame & top system banner
-    if (isDark) pdf.setDrawColor(51, 65, 85)
-    else pdf.setDrawColor(203, 213, 225)
-    pdf.setLineWidth(0.3)
-    pdf.rect(6, 6, pageW - 12, pageH - 12, 'S')
-
-    if (isDark) pdf.setFillColor(17, 24, 39)
-    else pdf.setFillColor(248, 250, 252)
-    pdf.rect(6, 6, pageW - 12, 11, 'F')
-    pdf.line(6, 17, pageW - 6, 17)
-
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(9.5)
-    if (isDark) pdf.setTextColor(248, 250, 252)
-    else pdf.setTextColor(15, 23, 42)
-    const sysTag = sheet.systemLabel ? sheet.systemLabel.toUpperCase() : 'LAYOUT'
-    const dwgTitle = (sheet.drawingName || sheet.result?.drawingName || options?.drawingName || '').trim()
-    const dwgNameSeg = dwgTitle ? `${dwgTitle}  ·  ` : ''
-    const cName = sheet.result?.clientName ? `  ·  Client: ${sheet.result.clientName}` : ''
-    const dwg = sheet.result?.drawingNo ? `  ·  Ref: ${sheet.result.drawingNo}` : ''
-    pdf.text(`${dwgNameSeg}MYRIAD COMPACTOR CAD LAYOUT — ${sysTag}${cName}${dwg}`, 10, 12.8)
-
-    pdf.setFont('helvetica', 'normal')
-    pdf.setFontSize(8.5)
-    if (isDark) pdf.setTextColor(148, 163, 184)
-    else pdf.setTextColor(71, 85, 105)
-    const stats = sheet.result
-      ? `${sheet.result.bayWidths.length} Bays (${sheet.result.systemSpan} mm)  ·  ${sheet.result.bodies} Body  ·  ${sheet.result.approxFiles} Approx Files  ·  Page ${idx + 1} of ${sheets.length}`
-      : `Page ${idx + 1} of ${sheets.length}`
-    pdf.text(stats, pageW - 10, 12.8, { align: 'right' })
-
-    const drawLeft = 9
-    const drawTop = 19
-    const drawW = pageW - 18
-    const drawH = pageH - 27
+    const drawLeft = 5
+    const drawTop = 5
+    const drawW = pageW - 10
+    const drawH = pageH - 10
     const spanX = Math.max(1, maxX - minX)
     const spanY = Math.max(1, maxY - minY)
     const scale = Math.min(drawW / spanX, drawH / spanY)
@@ -129,11 +98,17 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
     const tx = (x: number) => ox + x * scale
     const ty = (y: number) => oy - y * scale
 
-    pdf.setLineWidth(0.2)
     pdf.setFont('helvetica', 'normal')
 
     for (const e of parsed.entities) {
       if (sheet.hiddenLayers?.has(e.layer)) continue
+      const lw =
+        e.layer === 'WALLS' && e.type === 'LINE' && Math.abs((e.x2 ?? 0) - (e.x1 ?? 0)) < 250 && Math.abs((e.y2 ?? 0) - (e.y1 ?? 0)) < 250
+          ? 0.11
+          : e.layer === 'COMPACTOR_UNITS' || e.layer === 'ELEVATION' || e.layer === 'ISOMETRIC' || e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK'
+            ? 0.22
+            : 0.15
+      pdf.setLineWidth(lw)
       const [r, g, b] = hexToRgb(palette[e.color] || palette[7])
       pdf.setDrawColor(r, g, b)
       pdf.setFillColor(r, g, b)
@@ -180,9 +155,10 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
       ) {
         pdf.triangle(tx(e.x1), ty(e.y1), tx(e.x2), ty(e.y2), tx(e.x3), ty(e.y3), 'F')
       } else if (e.type === 'TEXT' && e.str && e.h !== undefined) {
-        const ptSize = Math.max(3.6, Math.min(16, e.h * scale * 2.83465))
+        const ptSize = Math.max(1.9, Math.min(16, e.h * scale * 2.83465))
         const rawX = e.hAlign ? (e.x2 ?? e.x1 ?? 0) : (e.x1 ?? 0)
         const rawY = e.hAlign ? (e.y2 ?? e.y1 ?? 0) : (e.y1 ?? 0)
+        pdf.setFont('helvetica', e.layer === 'TITLE_BLOCK' || e.str === 'PLAN' || e.str.startsWith('FRONT ELEVATION') || e.str === 'BOX FILE' ? 'bold' : 'normal')
         pdf.setFontSize(ptSize)
         const cleanStr = e.str.replace(/%%p/gi, '±').replace(/%%d/gi, '°').replace(/%%c/gi, 'Ø')
         pdf.text(cleanStr, tx(rawX), ty(rawY), {

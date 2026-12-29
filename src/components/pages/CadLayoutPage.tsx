@@ -2267,35 +2267,33 @@ export function CadLayoutPage({
           </button>
           <button
             type="button"
-            className="btn ghost sm"
-            style={{ height: 30, borderColor: '#dc2626', color: '#b91c1c', fontWeight: 700 }}
+            className="btn primary sm"
+            style={{ height: 30, background: '#dc2626', borderColor: '#dc2626', fontWeight: 700 }}
             onClick={handleClickDownloadPdf}
           >
             ⬇ Download PDF
           </button>
-          <button type="button" className="btn primary sm" style={{ height: 30 }} onClick={handleClickDownloadDxf}>
+          <button type="button" className="btn ghost sm" style={{ height: 30 }} onClick={handleClickDownloadDxf}>
             ⬇ Download .DXF
           </button>
-          <button
-            type="button"
-            className="btn ghost sm"
-            disabled={acadConverting !== null}
-            style={{
-              height: 30,
-              borderColor: acadBridgeOnline ? '#059669' : '#94a3b8',
-              color: acadBridgeOnline ? '#047857' : '#475569',
-              background: acadBridgeOnline ? '#ecfdf5' : undefined,
-              fontWeight: 700,
-            }}
-            onClick={() => void executeAutoCadBridgeExport('dwg')}
-            title={
-              acadBridgeOnline
-                ? 'AutoCAD 2024 Bridge Online — click to export native R2018 .DWG'
-                : 'Click after starting scripts\\Start-AutoCAD-Bridge.cmd to export native .DWG via AutoCAD 2024'
-            }
-          >
-            {acadConverting === 'dwg' ? 'Converting…' : acadBridgeOnline ? '● ⬇ .DWG' : '⬇ .DWG'}
-          </button>
+          {acadBridgeOnline && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={acadConverting !== null}
+              style={{
+                height: 30,
+                borderColor: '#059669',
+                color: '#047857',
+                background: '#ecfdf5',
+                fontWeight: 700,
+              }}
+              onClick={() => void executeAutoCadBridgeExport('dwg')}
+              title="AutoCAD Bridge Connected — click to download .DWG"
+            >
+              {acadConverting === 'dwg' ? 'Converting…' : '● ⬇ .DWG'}
+            </button>
+          )}
         </div>
       </div>
 

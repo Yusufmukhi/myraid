@@ -3418,15 +3418,15 @@ export function buildCompactorDxfString(
 
   // Callouts matching PLAN_LAYOUT_1726.dwg / 1940: Index, Mechanism Box, Handle, Shelf, Trolley, Track
   const isoIdxPt = iso(-8, (idxD1 + idxD2) / 2, (idxZ1 + idxZ2) / 2)
-  dxf.line(isoIdxPt[0], isoIdxPt[1], isoIdxPt[0] + 430, isoIdxPt[1] + 160, 'TEXT', 7)
-  dxf.text(isoIdxPt[0] + 460, isoIdxPt[1] + 160, 'Index', 88, 'TEXT', { vAlign: 2 })
+  dxf.line(isoIdxPt[0], isoIdxPt[1], isoIdxPt[0] + 640, isoIdxPt[1] + 220, 'TEXT', 7)
+  dxf.text(isoIdxPt[0] + 670, isoIdxPt[1] + 220, 'Index', 88, 'TEXT', { vAlign: 2 })
 
   const isoMechPt = iso(-covOut, covD2, zB + cfg.bodyHeightMm * 0.72)
-  dxf.line(isoMechPt[0], isoMechPt[1], isoMechPt[0] + 390, isoMechPt[1] + 130, 'TEXT', 7)
-  dxf.text(isoMechPt[0] + 420, isoMechPt[1] + 130, 'Mechanism Box', 88, 'TEXT', { vAlign: 2 })
+  dxf.line(isoMechPt[0], isoMechPt[1], isoMechPt[0] + 610, isoMechPt[1] + 150, 'TEXT', 7)
+  dxf.text(isoMechPt[0] + 640, isoMechPt[1] + 150, 'Mechanism Box', 88, 'TEXT', { vAlign: 2 })
 
-  dxf.line(isoHub[0], isoHub[1], isoHub[0] + 390, isoHub[1] - 80, 'TEXT', 7)
-  dxf.text(isoHub[0] + 420, isoHub[1] - 80, 'Handle', 88, 'TEXT', { vAlign: 2 })
+  dxf.line(isoHub[0], isoHub[1], isoHub[0] + 580, isoHub[1] - 70, 'TEXT', 7)
+  dxf.text(isoHub[0] + 610, isoHub[1] - 70, 'Handle', 88, 'TEXT', { vAlign: 2 })
 
   const isoShelfPt = iso(Math.min(180, bayCum[1] * 0.25), 0, zB + cfg.compartmentPitchMm)
   dxf.line(isoShelfPt[0], isoShelfPt[1], isoShelfPt[0] + 520, isoShelfPt[1] - 260, 'TEXT', 7)
