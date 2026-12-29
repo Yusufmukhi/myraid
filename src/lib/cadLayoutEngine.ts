@@ -293,7 +293,16 @@ export interface CompactorCadParams {
   clientName: string
   dwgNo: string
   drawingName?: string
+  sketchEntities?: CadSketchEntity[]
+  extraNotes?: string[]
 }
+
+export type CadSketchEntity =
+  | { id: string; kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: number; dashed?: boolean }
+  | { id: string; kind: 'rect'; x1: number; y1: number; x2: number; y2: number; color: number; dashed?: boolean }
+  | { id: string; kind: 'circle'; cx: number; cy: number; r: number; color: number; dashed?: boolean }
+  | { id: string; kind: 'text'; x: number; y: number; text: string; height: number; color: number }
+  | { id: string; kind: 'dim'; x1: number; y1: number; x2: number; y2: number; offsetMm?: number; color: number }
 
 export interface CadValidationItem {
   key: 'room_width' | 'room_length' | 'room_height' | 'doors' | 'pillars' | 'system_overlap' | 'handle_side' | 'aisle' | 'bays' | 'compartments' | 'tracks'
@@ -360,6 +369,8 @@ export interface CompactorCadResult {
   trackCount: number
   trackSideOffset: number
   trackOffsets: number[]
+  sketchEntities?: CadSketchEntity[]
+  extraNotes?: string[]
 }
 
 export interface DxfEntity {
@@ -1479,6 +1490,8 @@ function solveCandidate(
       trackCount,
       trackSideOffset,
       trackOffsets: [],
+      sketchEntities: params.sketchEntities,
+      extraNotes: params.extraNotes,
     }
   }
   const bayWallRaw = orientation === 'vertical' ? roomY : roomX
@@ -2086,6 +2099,8 @@ function solveCandidate(
     trackCount,
     trackSideOffset,
     trackOffsets,
+    sketchEntities: params.sketchEntities,
+    extraNotes: params.extraNotes,
   }
 }
 
@@ -2647,7 +2662,12 @@ class DxfBuilder {
 
 export function buildCompactorDxfString(
   cfg: CompactorCadResult,
-  sharedCtx?: { extraSystems?: CompactorCadResult[]; activeIdx?: number },
+  sharedCtx?: {
+    extraSystems?: CompactorCadResult[]
+    activeIdx?: number
+    sketchEntities?: CadSketchEntity[]
+    extraNotes?: string[]
+  },
 ): string {
   const rawSystems =
     sharedCtx?.extraSystems && sharedCtx.extraSystems.length > 0 ? sharedCtx.extraSystems : [cfg]
@@ -2668,6 +2688,7 @@ export function buildCompactorDxfString(
     { name: 'TABLE', color: 7 },
     { name: 'TEXT', color: 7 },
     { name: 'TITLE_BLOCK', color: 7 },
+    { name: 'SKETCH', color: 7 },
   ]
 
   const bayWidths = cfg.bayWidths
@@ -3584,15 +3605,19 @@ export function buildCompactorDxfString(
   dxf.text(rxT1 + 140, 4950, 'WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE ABOVE SYSTEM HEIGHT', 62, 'TEXT', { vAlign: 2 })
   dxf.text(rxT1 + 140, 4600, 'LOAD BEARING CAPACITY BY THE CUSTOMER, NOT OUR RESPONSIBILITY', 62, 'TEXT', { vAlign: 2 })
   dxf.text(rxT1 + 140, 4250, 'FOR GRID 1000X1000, DIFFERENCE IN FLOOR LEVEL < 4 MM (MAX < 10 MM)', 62, 'TEXT', { vAlign: 2 })
+  const mergedExtraNotes = (sharedCtx?.extraNotes ?? cfg.extraNotes ?? []).filter((n) => n && n.trim()).slice(0, 2)
+  mergedExtraNotes.forEach((nText, nIdx) => {
+    dxf.text(rxT1 + 140, 3960 - nIdx * 240, nText.trim().slice(0, 72), 62, 'TEXT', { color: 5, vAlign: 2 })
+  })
   dxf.text(
     rxT1 + 140,
-    3800,
+    mergedExtraNotes.length > 0 ? 3500 : 3800,
     cfg.hasRoom
       ? cfg.clashes.length === 0
         ? `ROOM: ${cfg.roomWidthX} X ${cfg.roomLengthY} X ${cfg.roomHeightH} MM - DOOR CLEAR`
         : cfg.clashes[0]
       : 'OPEN FLOOR (NO ROOM) - SYSTEM FOOTPRINT ONLY',
-    66,
+    64,
     'TEXT',
     { color: cfg.clashes.length === 0 ? 3 : 1, vAlign: 2 },
   )
@@ -3652,6 +3677,42 @@ export function buildCompactorDxfString(
   dxf.rect(rxT1, 340, rW, 330, 'TITLE_BLOCK', 7)
   dxf.text((rxT1 + rxT2) / 2, 505, `DRAWING NO: ${cfg.drawingNo}`, 115, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
 
+  // Custom Mini-AutoCAD Sketch Entities (sheet DXF millimeter coordinates)
+  const sketches = sharedCtx?.sketchEntities ?? cfg.sketchEntities ?? []
+  for (const sk of sketches) {
+    const col = sk.color || 7
+    if (sk.kind === 'line') {
+      dxf.line(sk.x1, sk.y1, sk.x2, sk.y2, 'SKETCH', col, sk.dashed ? 'DASHED' : undefined)
+    } else if (sk.kind === 'rect') {
+      const rxMin = Math.min(sk.x1, sk.x2)
+      const rxMax = Math.max(sk.x1, sk.x2)
+      const ryMin = Math.min(sk.y1, sk.y2)
+      const ryMax = Math.max(sk.y1, sk.y2)
+      const lt = sk.dashed ? 'DASHED' : undefined
+      dxf.line(rxMin, ryMin, rxMax, ryMin, 'SKETCH', col, lt)
+      dxf.line(rxMax, ryMin, rxMax, ryMax, 'SKETCH', col, lt)
+      dxf.line(rxMax, ryMax, rxMin, ryMax, 'SKETCH', col, lt)
+      dxf.line(rxMin, ryMax, rxMin, ryMin, 'SKETCH', col, lt)
+    } else if (sk.kind === 'circle') {
+      dxf.circle(sk.cx, sk.cy, Math.max(10, sk.r), 'SKETCH', col)
+    } else if (sk.kind === 'text') {
+      if (sk.text.trim()) {
+        dxf.text(sk.x, sk.y, sk.text.trim(), Math.max(40, sk.height || 105), 'TEXT', { color: col, vAlign: 2 })
+      }
+    } else if (sk.kind === 'dim') {
+      const dx = Math.abs(sk.x2 - sk.x1)
+      const dy = Math.abs(sk.y2 - sk.y1)
+      const off = sk.offsetMm ?? 260
+      if (dx >= dy) {
+        const yOrig = Math.round((sk.y1 + sk.y2) * 0.5)
+        dxf.dimH(sk.x1, sk.x2, yOrig, yOrig + off, String(Math.round(dx)), 'DIMENSIONS', 95, col)
+      } else {
+        const xOrig = Math.round((sk.x1 + sk.x2) * 0.5)
+        dxf.dimV(xOrig, xOrig + off, sk.y1, sk.y2, String(Math.round(dy)), 'DIMENSIONS', 95, col)
+      }
+    }
+  }
+
   return dxf.build(layers)
 }
 
@@ -3662,15 +3723,20 @@ export function buildCompactorDxfString(
  */
 export function buildSharedRoomCompactorDxfString(
   results: CompactorCadResult[],
-  opts?: { activeIdx?: number },
+  opts?: { activeIdx?: number; sketchEntities?: CadSketchEntity[]; extraNotes?: string[] },
 ): string {
   const valid = (results || []).filter(Boolean)
   if (valid.length === 0) return ''
   const placed = valid.filter((r) => !r.zoneUnplaced && r.positionedUnits.length > 0)
-  if (placed.length === 0) return buildCompactorDxfString(valid[0])
+  if (placed.length === 0) return buildCompactorDxfString(valid[0], { sketchEntities: opts?.sketchEntities, extraNotes: opts?.extraNotes })
   const rawIdx = Math.min(valid.length - 1, Math.max(0, opts?.activeIdx ?? 0))
   const activeCfg = (!valid[rawIdx]?.zoneUnplaced && valid[rawIdx]?.positionedUnits.length ? valid[rawIdx] : placed[0])
-  return buildCompactorDxfString(activeCfg, { extraSystems: valid, activeIdx: rawIdx })
+  return buildCompactorDxfString(activeCfg, {
+    extraSystems: valid,
+    activeIdx: rawIdx,
+    sketchEntities: opts?.sketchEntities ?? activeCfg.sketchEntities,
+    extraNotes: opts?.extraNotes ?? activeCfg.extraNotes,
+  })
 }
 
 /**

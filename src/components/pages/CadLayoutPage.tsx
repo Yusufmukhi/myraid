@@ -10,6 +10,7 @@ import {
   buildMultiSystemCompactorDxfString,
   buildSharedRoomCompactorDxfString,
   buildQtnSystemOverridesFromCad,
+  CadSketchEntity,
   checkSharedRoomSystemOverlaps,
   CompactorCadParams,
   CompactorCadResult,
@@ -33,6 +34,15 @@ import {
   SidePref,
   solveCompactorCadLayouts,
 } from '../../lib/cadLayoutEngine'
+import {
+  applyOrthoConstraint,
+  collectSnapPoints,
+  findNearestSnap,
+  hitTestSketchEntity,
+  moveSketchEntity,
+  pointAlongDirection,
+  SnapPoint,
+} from '../../lib/cadSketchHelpers'
 import { extractRoomLayoutWithGemini, loadCadGeminiKey, saveCadGeminiKey } from '../../lib/cadAiExtractor'
 import { downloadCadPdf } from '../../lib/cadPdfExport'
 import {
@@ -213,6 +223,8 @@ function buildParamsForSystem(
     clientName: clientName.trim(),
     dwgNo: dwgNo.trim(),
     drawingName: drawingName.trim(),
+    sketchEntities: sys.sketchEntities,
+    extraNotes: sys.extraNotes,
   }
 }
 
@@ -305,27 +317,41 @@ export function CadLayoutPage({
   const [acadActiveBase, setAcadActiveBase] = useState<string | null>(null)
   const [acadBridgeOnline, setAcadBridgeOnline] = useState<boolean>(false)
   const [acadConverting, setAcadConverting] = useState<'dwg' | 'pdf' | null>(null)
+  const [showDrawTools, setShowDrawTools] = useState<boolean>(false)
+  const [sketchTool, setSketchTool] = useState<'pan' | 'select' | 'line' | 'rect' | 'circle' | 'text' | 'dim' | 'move_dp'>('pan')
+  const [sketchColor, setSketchColor] = useState<number>(3)
+  const [sketchDashed, setSketchDashed] = useState<boolean>(false)
+  const [orthoMode, setOrthoMode] = useState<boolean>(true)
+  const [snapMode, setSnapMode] = useState<boolean>(true)
+  const [selectedSketchId, setSelectedSketchId] = useState<string | null>(null)
+  const [typedLenBuf, setTypedLenBuf] = useState<string>('')
+  const [pendingTextPrompt, setPendingTextPrompt] = useState<{ x: number; y: number; sx: number; sy: number; value: string } | null>(null)
+  const [extraNoteDraft, setExtraNoteDraft] = useState<string>('')
+  const [, setSketchHistoryTick] = useState<number>(0)
   const aiFileInputRef = useRef<HTMLInputElement | null>(null)
   const zoneMarqueeRef = useRef<{ active: boolean; x1: number; y1: number; x2: number; y2: number } | null>(null)
   const clickCheckRef = useRef<{ x: number; y: number } | null>(null)
   const userPannedZoomedRef = useRef<boolean>(false)
   const camInitializedRef = useRef<boolean>(false)
   const prevCamSysIdxRef = useRef<number>(-1)
+  const sketchDraftStartRef = useRef<{ x: number; y: number } | null>(null)
+  const hoverDxfRef = useRef<{ x: number; y: number; rawX: number; rawY: number; snap: SnapPoint | null } | null>(null)
+  const dragSketchRef = useRef<{ active: boolean; id: string; lastX: number; lastY: number; startSnapshot: CadSketchEntity[]; moved: boolean } | null>(null)
+  const dragDpRef = useRef<{
+    active: boolean
+    kind: 'door' | 'pillar'
+    index: number
+    startDxfX: number
+    startDxfY: number
+    origX: number
+    origY: number
+    origOffset: number
+  } | null>(null)
+  const sketchUndoRef = useRef<CadSketchEntity[][]>([])
+  const sketchRedoRef = useRef<CadSketchEntity[][]>([])
+  const drawCanvasRef = useRef<() => void>(() => {})
 
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      const tag = (ev.target as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (ev.key === 'f' || ev.key === 'F') {
-        ev.preventDefault()
-        setFullViewOnly((v) => !v)
-      } else if (ev.key === 'Escape' && fullViewOnly) {
-        setFullViewOnly(false)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [fullViewOnly])
+  // Unified keyboard handler (F, Mini-AutoCAD shortcuts, Ortho F8, Snap F3, Undo/Redo, Typed mm length, Escape) handled below after drawCanvas.
 
   const checkAcadBridge = useCallback(async (overrideUrl?: string): Promise<string | null> => {
     const custom = (overrideUrl ?? acadServerUrl).trim().replace(/\/+$/, '')
@@ -920,12 +946,79 @@ export function CadLayoutPage({
   const generatedDxfStr = useMemo(() => {
     if (sameRoomMode && isMultiSystem) {
       const results = allSystemLayouts.map((b) => b.chosen).filter((r): r is CompactorCadResult => Boolean(r))
-      if (results.length > 0) return buildSharedRoomCompactorDxfString(results, { activeIdx: safeSysIdx })
+      if (results.length > 0) {
+        return buildSharedRoomCompactorDxfString(results, {
+          activeIdx: safeSysIdx,
+          sketchEntities: activeSys.sketchEntities,
+          extraNotes: activeSys.extraNotes,
+        })
+      }
     }
     return chosen ? buildCompactorDxfString(chosen) : ''
-  }, [chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx])
+  }, [chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.sketchEntities, activeSys.extraNotes])
   const activeDxfStr = importedDxfStr ?? generatedDxfStr
   const parsed = useMemo(() => parseDxfEntities(activeDxfStr), [activeDxfStr])
+
+  const snapPoints = useMemo(() => {
+    const ro = chosen && chosen.hasRoom ? getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY) : { rx1: 900, ry1: 4200 }
+    return collectSnapPoints(chosen, ro, activeSys.sketchEntities)
+  }, [chosen, activeSys.sketchEntities])
+
+  const commitSketchEntities = useCallback(
+    (nextList: CadSketchEntity[]) => {
+      sketchUndoRef.current = [...sketchUndoRef.current.slice(-39), activeSys.sketchEntities || []]
+      sketchRedoRef.current = []
+      setSketchHistoryTick((t) => t + 1)
+      updateActiveSys({ sketchEntities: nextList })
+    },
+    [activeSys.sketchEntities, updateActiveSys],
+  )
+
+  const handleSketchUndo = useCallback(() => {
+    if (sketchUndoRef.current.length === 0) return
+    const prevList = sketchUndoRef.current[sketchUndoRef.current.length - 1]
+    sketchUndoRef.current = sketchUndoRef.current.slice(0, -1)
+    sketchRedoRef.current = [...sketchRedoRef.current.slice(-39), activeSys.sketchEntities || []]
+    setSelectedSketchId(null)
+    setSketchHistoryTick((t) => t + 1)
+    updateActiveSys({ sketchEntities: prevList })
+  }, [activeSys.sketchEntities, updateActiveSys])
+
+  const handleSketchRedo = useCallback(() => {
+    if (sketchRedoRef.current.length === 0) return
+    const nextList = sketchRedoRef.current[sketchRedoRef.current.length - 1]
+    sketchRedoRef.current = sketchRedoRef.current.slice(0, -1)
+    sketchUndoRef.current = [...sketchUndoRef.current.slice(-39), activeSys.sketchEntities || []]
+    setSelectedSketchId(null)
+    setSketchHistoryTick((t) => t + 1)
+    updateActiveSys({ sketchEntities: nextList })
+  }, [activeSys.sketchEntities, updateActiveSys])
+
+  const handleDeleteSelectedSketch = useCallback(() => {
+    if (!selectedSketchId || isFinalLocked) return
+    const cur = activeSys.sketchEntities || []
+    if (!cur.some((s) => s.id === selectedSketchId)) return
+    commitSketchEntities(cur.filter((s) => s.id !== selectedSketchId))
+    setSelectedSketchId(null)
+  }, [selectedSketchId, isFinalLocked, activeSys.sketchEntities, commitSketchEntities])
+
+  const commitPendingTextPrompt = useCallback(() => {
+    if (!pendingTextPrompt) return
+    const txt = pendingTextPrompt.value.trim()
+    const { x, y } = pendingTextPrompt
+    setPendingTextPrompt(null)
+    if (!txt || isFinalLocked) return
+    const ent: CadSketchEntity = {
+      id: `sk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: 'text',
+      color: sketchColor,
+      x,
+      y,
+      text: txt,
+      height: 150,
+    }
+    commitSketchEntities([...(activeSys.sketchEntities || []), ent])
+  }, [pendingTextPrompt, isFinalLocked, sketchColor, activeSys.sketchEntities, commitSketchEntities])
 
   const drawCanvas = useCallback(() => {
     const canvas = canvasRef.current
@@ -1112,8 +1205,162 @@ export function CadLayoutPage({
         ctx.fillText(`${mwMm} × ${mhMm} mm${statusTag}`, sx + 8, sy + 18)
         ctx.restore()
       }
+
+      // Direct Move Door / Pillar visual handles when move_dp tool is active
+      if (sketchTool === 'move_dp' && !isFinalLocked) {
+        ctx.save()
+        ctx.setLineDash([4, 3])
+        ctx.lineWidth = 1.6
+        ;(chosen.pillars || []).forEach((p, idx) => {
+          const px1 = tx(rx1 + p.x)
+          const py1 = ty(ry1 + p.y + p.h)
+          const pw = Math.max(12, tx(rx1 + p.x + p.w) - px1)
+          const ph = Math.max(12, ty(ry1 + p.y) - py1)
+          ctx.strokeStyle = '#f59e0b'
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.16)'
+          ctx.fillRect(px1, py1, pw, ph)
+          ctx.strokeRect(px1, py1, pw, ph)
+          ctx.fillStyle = '#fbbf24'
+          ctx.font = 'bold 10px sans-serif'
+          ctx.fillText(`✋ ${p.label || `P${idx + 1}`}`, px1 + 3, py1 - 4)
+        })
+        ;(chosen.doors || []).forEach((d, idx) => {
+          const z = getDoorSwingZone(d, chosen.roomWidthX, chosen.roomLengthY)
+          const dx1 = tx(rx1 + z.x1)
+          const dy1 = ty(ry1 + z.y2)
+          const dw = Math.max(14, tx(rx1 + z.x2) - dx1)
+          const dh = Math.max(14, ty(ry1 + z.y1) - dy1)
+          ctx.strokeStyle = '#22c55e'
+          ctx.fillStyle = 'rgba(34, 197, 94, 0.15)'
+          ctx.fillRect(dx1, dy1, dw, dh)
+          ctx.strokeRect(dx1, dy1, dw, dh)
+          ctx.fillStyle = '#4ade80'
+          ctx.font = 'bold 10px sans-serif'
+          ctx.fillText(`✋ D${idx + 1}`, dx1 + 3, dy1 - 4)
+        })
+        ctx.restore()
+      }
     }
-  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, dragSelectZoneMode, showZoneNumbers, pairwiseSystemOverlaps])
+
+    // Selected Sketch highlight + Live Mini-AutoCAD preview + OSNAP indicator
+    if (selectedSketchId) {
+      const sel = (activeSys.sketchEntities || []).find((s) => s.id === selectedSketchId)
+      if (sel) {
+        ctx.save()
+        ctx.strokeStyle = '#38bdf8'
+        ctx.lineWidth = 2
+        ctx.setLineDash([4, 3])
+        if (sel.kind === 'circle') {
+          ctx.beginPath()
+          ctx.arc(tx(sel.cx), ty(sel.cy), Math.max(4, sel.r * cam.scale + 4), 0, Math.PI * 2)
+          ctx.stroke()
+        } else if (sel.kind === 'text') {
+          const wEst = Math.max(40, sel.text.length * sel.height * 0.65)
+          const sx = tx(sel.x) - 4
+          const sy = ty(sel.y + sel.height * 0.7) - 4
+          ctx.strokeRect(sx, sy, wEst * cam.scale + 8, Math.max(16, sel.height * cam.scale + 8))
+        } else {
+          const x1 = Math.min(sel.x1, sel.x2)
+          const y1 = Math.min(sel.y1, sel.y2)
+          const x2 = Math.max(sel.x1, sel.x2)
+          const y2 = Math.max(sel.y1, sel.y2)
+          const sx = tx(x1) - 4
+          const sy = ty(y2) - 4
+          ctx.strokeRect(sx, sy, Math.max(10, tx(x2) - tx(x1) + 8), Math.max(10, ty(y1) - ty(y2) + 8))
+        }
+        ctx.restore()
+      }
+    }
+
+    const hov = hoverDxfRef.current
+    const draftP1 = sketchDraftStartRef.current
+    if (draftP1 && hov && !isFinalLocked) {
+      const useOrtho = orthoMode && (sketchTool === 'line' || sketchTool === 'dim')
+      const constrained = useOrtho ? applyOrthoConstraint(draftP1.x, draftP1.y, hov.x, hov.y) : { x: hov.x, y: hov.y }
+      const typedVal = Number(typedLenBuf)
+      const endPt =
+        Number.isFinite(typedVal) && typedVal > 0 && (sketchTool === 'line' || sketchTool === 'circle' || sketchTool === 'dim')
+          ? pointAlongDirection(draftP1.x, draftP1.y, constrained.x, constrained.y, typedVal)
+          : constrained
+
+      const col = pal[sketchColor] || pal[7]
+      ctx.save()
+      ctx.strokeStyle = col
+      ctx.fillStyle = col
+      ctx.lineWidth = 1.8
+      if (sketchDashed) ctx.setLineDash([5, 4])
+
+      let hudLabel = ''
+      if (sketchTool === 'line') {
+        ctx.beginPath()
+        ctx.moveTo(tx(draftP1.x), ty(draftP1.y))
+        ctx.lineTo(tx(endPt.x), ty(endPt.y))
+        ctx.stroke()
+        const len = Math.round(Math.hypot(endPt.x - draftP1.x, endPt.y - draftP1.y))
+        hudLabel = `${len} mm${orthoMode ? ' [ORTHO]' : ''}`
+      } else if (sketchTool === 'rect') {
+        const x1 = Math.min(draftP1.x, endPt.x)
+        const y1 = Math.min(draftP1.y, endPt.y)
+        const x2 = Math.max(draftP1.x, endPt.x)
+        const y2 = Math.max(draftP1.y, endPt.y)
+        ctx.strokeRect(tx(x1), ty(y2), tx(x2) - tx(x1), ty(y1) - ty(y2))
+        hudLabel = `${Math.round(x2 - x1)} × ${Math.round(y2 - y1)} mm`
+      } else if (sketchTool === 'circle') {
+        const rad = Math.max(10, Math.round(Math.hypot(endPt.x - draftP1.x, endPt.y - draftP1.y)))
+        ctx.beginPath()
+        ctx.arc(tx(draftP1.x), ty(draftP1.y), Math.max(2, rad * cam.scale), 0, Math.PI * 2)
+        ctx.stroke()
+        hudLabel = `R = ${rad} mm`
+      } else if (sketchTool === 'dim') {
+        ctx.beginPath()
+        ctx.moveTo(tx(draftP1.x), ty(draftP1.y))
+        ctx.lineTo(tx(endPt.x), ty(endPt.y))
+        ctx.stroke()
+        const dist = Math.round(Math.hypot(endPt.x - draftP1.x, endPt.y - draftP1.y))
+        hudLabel = `DIM ${dist} mm`
+      }
+      ctx.setLineDash([])
+      if (typedLenBuf) hudLabel = `Type Length: ${typedLenBuf} mm (Enter)`
+      if (hudLabel) {
+        const hx = tx(endPt.x) + 12
+        const hy = ty(endPt.y) - 18
+        ctx.font = 'bold 11px monospace'
+        const tw = ctx.measureText(hudLabel).width + 12
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)'
+        ctx.fillRect(hx, hy - 12, tw, 20)
+        ctx.strokeStyle = '#38bdf8'
+        ctx.lineWidth = 1
+        ctx.strokeRect(hx, hy - 12, tw, 20)
+        ctx.fillStyle = '#f8fafc'
+        ctx.fillText(hudLabel, hx + 6, hy + 2)
+      }
+      ctx.restore()
+    }
+
+    if (snapMode && hov?.snap && (showDrawTools || sketchTool !== 'pan') && sketchTool !== 'pan' && sketchTool !== 'select' && sketchTool !== 'move_dp' && !isFinalLocked) {
+      const sp = hov.snap
+      const sx = tx(sp.x)
+      const sy = ty(sp.y)
+      ctx.save()
+      ctx.strokeStyle = sp.kind === 'center' ? '#06b6d4' : '#22c55e'
+      ctx.lineWidth = 2
+      if (sp.kind === 'mid') {
+        ctx.beginPath()
+        ctx.moveTo(sx, sy - 6)
+        ctx.lineTo(sx - 5.5, sy + 5)
+        ctx.lineTo(sx + 5.5, sy + 5)
+        ctx.closePath()
+        ctx.stroke()
+      } else if (sp.kind === 'center') {
+        ctx.beginPath()
+        ctx.arc(sx, sy, 5.5, 0, Math.PI * 2)
+        ctx.stroke()
+      } else {
+        ctx.strokeRect(sx - 5, sy - 5, 10, 10)
+      }
+      ctx.restore()
+    }
+  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, activeSys.sketchEntities, dragSelectZoneMode, showZoneNumbers, pairwiseSystemOverlaps, sketchTool, sketchColor, sketchDashed, orthoMode, snapMode, showDrawTools, selectedSketchId, typedLenBuf, isFinalLocked])
 
   const applyCameraPreset = useCallback(
     (mode: CamMode) => {
@@ -1213,7 +1460,262 @@ export function CadLayoutPage({
 
   useEffect(() => {
     drawCanvas()
+    drawCanvasRef.current = drawCanvas
   }, [drawCanvas])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      e.stopPropagation()
+      userPannedZoomedRef.current = true
+      const rect = canvas.getBoundingClientRect()
+      const mx = e.clientX - rect.left
+      const my = e.clientY - rect.top
+      const factor = e.deltaY < 0 ? 1.15 : 0.87
+      camRef.current.ox = mx - (mx - camRef.current.ox) * factor
+      camRef.current.oy = my - (my - camRef.current.oy) * factor
+      camRef.current.scale *= factor
+      drawCanvasRef.current()
+    }
+    canvas.addEventListener('wheel', handleWheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', handleWheel)
+  }, [])
+
+  useEffect(() => {
+    sketchDraftStartRef.current = null
+    setTypedLenBuf('')
+    setSelectedSketchId(null)
+    setPendingTextPrompt(null)
+  }, [safeSysIdx, isFinalLocked])
+
+  const screenToDxf = useCallback(
+    (clientX: number, clientY: number, allowSnap = true) => {
+      const canvas = canvasRef.current
+      if (!canvas) return { x: 0, y: 0, rawX: 0, rawY: 0, snap: null as SnapPoint | null }
+      const rect = canvas.getBoundingClientRect()
+      const mx = clientX - rect.left
+      const my = clientY - rect.top
+      const cam = camRef.current
+      const rawX = (mx - cam.ox) / cam.scale
+      const rawY = (cam.oy - my) / cam.scale
+      const tolMm = Math.max(25, 14 / Math.max(0.001, cam.scale))
+      const sp = allowSnap && snapMode ? findNearestSnap(rawX, rawY, snapPoints, tolMm) : null
+      return sp
+        ? { x: sp.x, y: sp.y, rawX, rawY, snap: sp }
+        : { x: Math.round(rawX), y: Math.round(rawY), rawX, rawY, snap: null as SnapPoint | null }
+    },
+    [snapMode, snapPoints],
+  )
+
+  const commitTwoPointSketch = useCallback(
+    (
+      toolKind: 'line' | 'rect' | 'circle' | 'dim',
+      p1: { x: number; y: number },
+      p2: { x: number; y: number },
+      typedOverrideMm?: number,
+    ) => {
+      if (isFinalLocked) return
+      const useOrtho = orthoMode && (toolKind === 'line' || toolKind === 'dim')
+      const constrained = useOrtho ? applyOrthoConstraint(p1.x, p1.y, p2.x, p2.y) : p2
+      const finalPt =
+        typedOverrideMm && typedOverrideMm > 0 && (toolKind === 'line' || toolKind === 'circle' || toolKind === 'dim')
+          ? pointAlongDirection(p1.x, p1.y, constrained.x, constrained.y, typedOverrideMm)
+          : constrained
+      const id = `sk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+      let nextEnt: CadSketchEntity | null = null
+      if (toolKind === 'line') {
+        if (Math.hypot(finalPt.x - p1.x, finalPt.y - p1.y) < 5) return
+        nextEnt = {
+          id,
+          kind: 'line',
+          color: sketchColor,
+          dashed: sketchDashed || undefined,
+          x1: Math.round(p1.x),
+          y1: Math.round(p1.y),
+          x2: Math.round(finalPt.x),
+          y2: Math.round(finalPt.y),
+        }
+      } else if (toolKind === 'rect') {
+        const x1 = Math.round(Math.min(p1.x, finalPt.x))
+        const y1 = Math.round(Math.min(p1.y, finalPt.y))
+        const x2 = Math.round(Math.max(p1.x, finalPt.x))
+        const y2 = Math.round(Math.max(p1.y, finalPt.y))
+        if (x2 - x1 < 5 || y2 - y1 < 5) return
+        nextEnt = { id, kind: 'rect', color: sketchColor, dashed: sketchDashed || undefined, x1, y1, x2, y2 }
+      } else if (toolKind === 'circle') {
+        const r = Math.round(Math.hypot(finalPt.x - p1.x, finalPt.y - p1.y))
+        if (r < 5) return
+        nextEnt = { id, kind: 'circle', color: sketchColor, dashed: sketchDashed || undefined, cx: Math.round(p1.x), cy: Math.round(p1.y), r }
+      } else if (toolKind === 'dim') {
+        if (Math.hypot(finalPt.x - p1.x, finalPt.y - p1.y) < 10) return
+        nextEnt = {
+          id,
+          kind: 'dim',
+          color: sketchColor || 1,
+          x1: Math.round(p1.x),
+          y1: Math.round(p1.y),
+          x2: Math.round(finalPt.x),
+          y2: Math.round(finalPt.y),
+        }
+      }
+      if (nextEnt) {
+        commitSketchEntities([...(activeSys.sketchEntities || []), nextEnt])
+      }
+    },
+    [isFinalLocked, orthoMode, sketchColor, sketchDashed, activeSys.sketchEntities, commitSketchEntities],
+  )
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+        const k = ev.key.toLowerCase()
+        if (k === 'z' && !ev.shiftKey) {
+          ev.preventDefault()
+          handleSketchUndo()
+          return
+        }
+        if (k === 'y' || (k === 'z' && ev.shiftKey)) {
+          ev.preventDefault()
+          handleSketchRedo()
+          return
+        }
+      }
+
+      if (ev.key === 'F8') {
+        ev.preventDefault()
+        setOrthoMode((v) => !v)
+        return
+      }
+      if (ev.key === 'F3') {
+        ev.preventDefault()
+        setSnapMode((v) => !v)
+        return
+      }
+
+      if (sketchDraftStartRef.current && !isFinalLocked && (sketchTool === 'line' || sketchTool === 'circle' || sketchTool === 'dim')) {
+        if (/^[0-9.]$/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          ev.preventDefault()
+          setTypedLenBuf((b) => (b.length < 7 ? b + ev.key : b))
+          return
+        }
+        if (ev.key === 'Backspace') {
+          ev.preventDefault()
+          setTypedLenBuf((b) => b.slice(0, -1))
+          return
+        }
+        if (ev.key === 'Enter') {
+          const val = Number(typedLenBuf)
+          if (Number.isFinite(val) && val > 0) {
+            ev.preventDefault()
+            const p1 = sketchDraftStartRef.current
+            const hov = hoverDxfRef.current || { x: p1.x + 1000, y: p1.y }
+            commitTwoPointSketch(sketchTool, p1, hov, val)
+            sketchDraftStartRef.current = null
+            setTypedLenBuf('')
+            drawCanvasRef.current()
+            return
+          }
+        }
+      }
+
+      if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedSketchId && !isFinalLocked) {
+        ev.preventDefault()
+        handleDeleteSelectedSketch()
+        return
+      }
+
+      if (ev.key === 'Escape') {
+        if (pendingTextPrompt) {
+          setPendingTextPrompt(null)
+          return
+        }
+        if (sketchDraftStartRef.current) {
+          sketchDraftStartRef.current = null
+          setTypedLenBuf('')
+          drawCanvasRef.current()
+          return
+        }
+        if (dragSelectZoneMode) {
+          zoneMarqueeRef.current = null
+          setDragSelectZoneMode(false)
+          return
+        }
+        if (sketchTool !== 'pan') {
+          setSketchTool('pan')
+          setSelectedSketchId(null)
+          return
+        }
+        if (fullViewOnly) {
+          setFullViewOnly(false)
+        }
+        return
+      }
+
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return
+      const low = ev.key.toLowerCase()
+      if (low === 'f') {
+        ev.preventDefault()
+        setFullViewOnly((v) => !v)
+      } else if (!isFinalLocked) {
+        if (low === 'l') {
+          ev.preventDefault()
+          setShowDrawTools(true)
+          setSketchTool('line')
+          sketchDraftStartRef.current = null
+          setTypedLenBuf('')
+        } else if (low === 'r') {
+          ev.preventDefault()
+          setShowDrawTools(true)
+          setSketchTool('rect')
+          sketchDraftStartRef.current = null
+          setTypedLenBuf('')
+        } else if (low === 'c') {
+          ev.preventDefault()
+          setShowDrawTools(true)
+          setSketchTool('circle')
+          sketchDraftStartRef.current = null
+          setTypedLenBuf('')
+        } else if (low === 't') {
+          ev.preventDefault()
+          setShowDrawTools(true)
+          setSketchTool('text')
+          sketchDraftStartRef.current = null
+          setTypedLenBuf('')
+        } else if (low === 'd') {
+          ev.preventDefault()
+          setShowDrawTools(true)
+          setSketchTool('dim')
+          sketchDraftStartRef.current = null
+          setTypedLenBuf('')
+        } else if (low === 'v') {
+          ev.preventDefault()
+          setShowDrawTools(true)
+          setSketchTool('select')
+          sketchDraftStartRef.current = null
+          setTypedLenBuf('')
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [
+    fullViewOnly,
+    isFinalLocked,
+    sketchTool,
+    typedLenBuf,
+    selectedSketchId,
+    pendingTextPrompt,
+    dragSelectZoneMode,
+    handleSketchUndo,
+    handleSketchRedo,
+    handleDeleteSelectedSketch,
+    commitTwoPointSketch,
+  ])
 
   useEffect(() => {
     const onResize = () => {
@@ -1857,7 +2359,13 @@ export function CadLayoutPage({
         ? `${base}_SharedRoom_${validResults.length}_Systems.dxf`
         : `${base}_Combined_${validResults.length}_Systems.dxf`
       triggerDxfDownload(
-        sameRoomMode ? buildSharedRoomCompactorDxfString(validResults, { activeIdx: safeSysIdx }) : buildMultiSystemCompactorDxfString(validResults),
+        sameRoomMode
+          ? buildSharedRoomCompactorDxfString(validResults, {
+              activeIdx: safeSysIdx,
+              sketchEntities: activeSys.sketchEntities,
+              extraNotes: activeSys.extraNotes,
+            })
+          : buildMultiSystemCompactorDxfString(validResults),
         exportedName,
       )
       toast(
@@ -1916,7 +2424,11 @@ export function CadLayoutPage({
           [
             {
               systemLabel: validResults.map((r, i) => r.systemLabel || `System ${String.fromCharCode(65 + i)}`).join(' + '),
-              dxfStr: buildSharedRoomCompactorDxfString(validResults, { activeIdx: safeSysIdx }),
+              dxfStr: buildSharedRoomCompactorDxfString(validResults, {
+                activeIdx: safeSysIdx,
+                sketchEntities: activeSys.sketchEntities,
+                extraNotes: activeSys.extraNotes,
+              }),
               hiddenLayers,
               drawingName: drawingName.trim(),
             },
@@ -4111,6 +4623,26 @@ export function CadLayoutPage({
               >
                 {fullViewOnly ? '✕ Exit Full View (F)' : '⛶ Full View (F)'}
               </button>
+              {!isFinalLocked && (
+                <button
+                  type="button"
+                  className={showDrawTools || sketchTool !== 'pan' ? 'btn primary xs' : 'btn ghost xs'}
+                  style={{ fontWeight: 700, borderColor: '#0f766e', color: showDrawTools || sketchTool !== 'pan' ? '#ffffff' : '#0f766e' }}
+                  onClick={() => {
+                    setShowDrawTools((v) => {
+                      if (v) {
+                        sketchDraftStartRef.current = null
+                        setTypedLenBuf('')
+                        setSketchTool('pan')
+                      }
+                      return !v
+                    })
+                  }}
+                  title="Mini AutoCAD Draw & Edit Tools (Line, Rect, Circle, Text, Dim, Move Door/Pillar)"
+                >
+                  ✎ {showDrawTools ? 'Hide Draw' : 'Draw Tools'}
+                </button>
+              )}
               {fullViewOnly && (
                 <>
                   <button type="button" className="btn ghost xs" onClick={() => setControlsHidden((v) => !v)}>
@@ -4350,22 +4882,306 @@ export function CadLayoutPage({
             </div>
           )}
 
+          {showDrawTools && !isFinalLocked && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                padding: '6px 9px',
+                borderRadius: 8,
+                background: '#f8fafc',
+                border: '1px solid #cbd5e1',
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+                {(
+                  [
+                    ['pan', '✋ Pan'],
+                    ['select', '↖ Select (V)'],
+                    ['line', '╱ Line (L)'],
+                    ['rect', '▭ Rect (R)'],
+                    ['circle', '◯ Circle (C)'],
+                    ['text', 'T Text (T)'],
+                    ['dim', '↔ Dim (D)'],
+                    ...(hasRoom ? ([['move_dp', '✥ Move Door/Pillar']] as Array<[typeof sketchTool, string]>) : []),
+                  ] as Array<[typeof sketchTool, string]>
+                ).map(([toolId, label]) => (
+                  <button
+                    key={toolId}
+                    type="button"
+                    className={sketchTool === toolId ? 'btn primary xs' : 'btn ghost xs'}
+                    style={{ fontSize: 11, padding: '2px 7px', fontWeight: sketchTool === toolId ? 700 : 500 }}
+                    onClick={() => {
+                      sketchDraftStartRef.current = null
+                      setTypedLenBuf('')
+                      setPendingTextPrompt(null)
+                      setDragSelectZoneMode(false)
+                      setSketchTool(toolId)
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span style={{ borderLeft: '1px solid #cbd5e1', height: 18, margin: '0 2px' }} />
+                {(
+                  [
+                    [3, '#22c55e', 'Green (Walls)'],
+                    [5, '#3b82f6', 'Blue (Units)'],
+                    [1, '#ef4444', 'Red (Dims/Notes)'],
+                    [4, '#06b6d4', 'Cyan (Tracks)'],
+                    [6, '#d946ef', 'Magenta (Aisle)'],
+                    [7, '#0f172a', 'Black/White'],
+                  ] as Array<[number, string, string]>
+                ).map(([aci, hex, title]) => (
+                  <button
+                    key={aci}
+                    type="button"
+                    title={title}
+                    onClick={() => {
+                      setSketchColor(aci)
+                      if (selectedSketchId) {
+                        commitSketchEntities(
+                          (activeSys.sketchEntities || []).map((s) => (s.id === selectedSketchId ? { ...s, color: aci } : s)),
+                        )
+                      }
+                    }}
+                    style={{
+                      width: 17,
+                      height: 17,
+                      borderRadius: 4,
+                      background: hex,
+                      border: sketchColor === aci ? '2px solid #0284c7' : '1px solid #94a3b8',
+                      boxShadow: sketchColor === aci ? '0 0 0 1px #fff inset' : 'none',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  />
+                ))}
+                <button
+                  type="button"
+                  className={sketchDashed ? 'btn primary xs' : 'btn ghost xs'}
+                  style={{ fontSize: 10.5, padding: '2px 6px' }}
+                  onClick={() => {
+                    const next = !sketchDashed
+                    setSketchDashed(next)
+                    if (selectedSketchId) {
+                      commitSketchEntities(
+                        (activeSys.sketchEntities || []).map((s) =>
+                          s.id === selectedSketchId && s.kind !== 'text' && s.kind !== 'dim'
+                            ? { ...s, dashed: next || undefined }
+                            : s,
+                        ),
+                      )
+                    }
+                  }}
+                  title="Toggle Dashed linetype for drawn lines/rects/circles"
+                >
+                  - - Dashed
+                </button>
+                <button
+                  type="button"
+                  className={orthoMode ? 'btn primary xs' : 'btn ghost xs'}
+                  style={{ fontSize: 10.5, padding: '2px 6px' }}
+                  onClick={() => setOrthoMode((v) => !v)}
+                  title="Ortho 90° Straight Lines (F8)"
+                >
+                  ∟ Ortho
+                </button>
+                <button
+                  type="button"
+                  className={snapMode ? 'btn primary xs' : 'btn ghost xs'}
+                  style={{ fontSize: 10.5, padding: '2px 6px' }}
+                  onClick={() => setSnapMode((v) => !v)}
+                  title="OSNAP Corner & Midpoint Snap (F3)"
+                >
+                  ⌖ Snap
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  style={{ fontSize: 10.5, padding: '2px 6px' }}
+                  disabled={sketchUndoRef.current.length === 0}
+                  onClick={handleSketchUndo}
+                  title="Undo sketch edit (Ctrl+Z)"
+                >
+                  ↶ Undo
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost xs"
+                  style={{ fontSize: 10.5, padding: '2px 6px' }}
+                  disabled={sketchRedoRef.current.length === 0}
+                  onClick={handleSketchRedo}
+                  title="Redo sketch edit (Ctrl+Y)"
+                >
+                  ↷ Redo
+                </button>
+                {selectedSketchId && (
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ fontSize: 10.5, padding: '2px 6px', borderColor: '#f87171', color: '#dc2626', fontWeight: 700 }}
+                    onClick={handleDeleteSelectedSketch}
+                    title="Delete selected sketch item (Del)"
+                  >
+                    🗑 Del
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, fontSize: 11 }}>
+                <span className="tiny muted">
+                  {sketchTool === 'line'
+                    ? 'Click 2 points (or click start + type mm e.g. 1500 + Enter). Right-click/Esc cancels.'
+                    : sketchTool === 'rect'
+                      ? 'Click 2 opposite corners to draw wall/table/column box.'
+                      : sketchTool === 'circle'
+                        ? 'Click center, then radius point (or type radius mm + Enter).'
+                        : sketchTool === 'text'
+                          ? 'Click anywhere on sheet -> type text -> Enter.'
+                          : sketchTool === 'dim'
+                            ? 'Click 2 corners to place an AutoCAD mm dimension.'
+                            : sketchTool === 'select'
+                              ? 'Click any drawn item to select, drag to move, change color above, or press Del.'
+                              : sketchTool === 'move_dp'
+                                ? 'Drag any green Door along its wall or amber Pillar directly inside the room.'
+                                : 'Scroll to Zoom in/out · Drag to Pan · Pick a tool above to draw.'}
+                </span>
+                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <input
+                    className="cad-input"
+                    style={{ width: 170, fontSize: 11, padding: '2px 6px', height: 24 }}
+                    placeholder="+ Sheet Note (Floor/Stamp)"
+                    value={extraNoteDraft}
+                    onChange={(e) => setExtraNoteDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && extraNoteDraft.trim()) {
+                        updateActiveSys({ extraNotes: [...(activeSys.extraNotes || []), extraNoteDraft.trim()] })
+                        setExtraNoteDraft('')
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ fontSize: 10.5, padding: '2px 6px' }}
+                    onClick={() => {
+                      if (!extraNoteDraft.trim()) return
+                      updateActiveSys({ extraNotes: [...(activeSys.extraNotes || []), extraNoteDraft.trim()] })
+                      setExtraNoteDraft('')
+                    }}
+                  >
+                    + Add Note
+                  </button>
+                </div>
+              </div>
+              {(activeSys.extraNotes || []).length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {(activeSys.extraNotes || []).map((note, idx) => (
+                    <span
+                      key={idx}
+                      className="chip sm"
+                      style={{ background: '#fff', border: '1px solid #cbd5e1', fontSize: 10.5, gap: 4 }}
+                    >
+                      📝 {note}
+                      <button
+                        type="button"
+                        style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#dc2626', fontWeight: 700, padding: 0 }}
+                        onClick={() =>
+                          updateActiveSys({ extraNotes: (activeSys.extraNotes || []).filter((_, i) => i !== idx) })
+                        }
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div
             style={{
+              position: 'relative',
               height: fullViewOnly ? 'calc(100vh - 120px)' : 'calc(100vh - 205px)',
               minHeight: 560,
               width: '100%',
               borderRadius: 10,
               overflow: 'hidden',
+              overscrollBehavior: 'contain',
               border: `1px solid ${darkCad ? '#1e293b' : '#cbd5e1'}`,
               boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.04)',
             }}
           >
+            {pendingTextPrompt && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: Math.max(8, Math.min(pendingTextPrompt.sx, 420)),
+                  top: Math.max(8, pendingTextPrompt.sy - 18),
+                  zIndex: 20,
+                  display: 'flex',
+                  gap: 4,
+                  background: '#0f172a',
+                  padding: 4,
+                  borderRadius: 6,
+                  border: '1px solid #38bdf8',
+                }}
+              >
+                <input
+                  autoFocus
+                  className="cad-input"
+                  style={{ width: 190, fontSize: 12, padding: '3px 7px', background: '#fff', color: '#0f172a' }}
+                  placeholder="Type label & press Enter"
+                  value={pendingTextPrompt.value}
+                  onChange={(e) => setPendingTextPrompt((p) => (p ? { ...p, value: e.target.value } : null))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      commitPendingTextPrompt()
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setPendingTextPrompt(null)
+                    }
+                  }}
+                />
+                <button type="button" className="btn primary xs" onClick={commitPendingTextPrompt}>
+                  Add
+                </button>
+                <button type="button" className="btn ghost xs" style={{ color: '#cbd5e1' }} onClick={() => setPendingTextPrompt(null)}>
+                  ✕
+                </button>
+              </div>
+            )}
             <canvas
               ref={canvasRef}
-              style={{ width: '100%', height: '100%', display: 'block', cursor: dragSelectZoneMode ? 'crosshair' : 'grab' }}
+              style={{
+                width: '100%',
+                height: '100%',
+                display: 'block',
+                touchAction: 'none',
+                cursor:
+                  dragSelectZoneMode || sketchTool === 'line' || sketchTool === 'rect' || sketchTool === 'circle' || sketchTool === 'dim' || sketchTool === 'text'
+                    ? 'crosshair'
+                    : sketchTool === 'select' || sketchTool === 'move_dp'
+                      ? 'pointer'
+                      : 'grab',
+              }}
+              onContextMenu={(e) => {
+                if (sketchDraftStartRef.current || pendingTextPrompt) {
+                  e.preventDefault()
+                  sketchDraftStartRef.current = null
+                  setTypedLenBuf('')
+                  setPendingTextPrompt(null)
+                  drawCanvas()
+                }
+              }}
               onMouseDown={(e) => {
                 clickCheckRef.current = { x: e.clientX, y: e.clientY }
+                if (e.button === 1 || e.button === 2) {
+                  dragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY }
+                  return
+                }
                 if (dragSelectZoneMode && chosen && chosen.hasRoom && !isFinalLocked && canvasRef.current) {
                   const rect = canvasRef.current.getBoundingClientRect()
                   const mx = e.clientX - rect.left
@@ -4378,10 +5194,111 @@ export function CadLayoutPage({
                   drawCanvas()
                   return
                 }
+                if (!isFinalLocked && sketchTool === 'move_dp' && chosen && chosen.hasRoom && canvasRef.current) {
+                  const pt = screenToDxf(e.clientX, e.clientY, false)
+                  const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY)
+                  const rx = pt.rawX - rx1
+                  const ry = pt.rawY - ry1
+                  const pilIdx = (chosen.pillars || []).findIndex(
+                    (p) => rx >= p.x - 140 && rx <= p.x + p.w + 140 && ry >= p.y - 140 && ry <= p.y + p.h + 140,
+                  )
+                  if (pilIdx >= 0) {
+                    const p = (activeSys.pillars || [])[pilIdx]
+                    if (p) {
+                      dragDpRef.current = {
+                        active: true,
+                        kind: 'pillar',
+                        index: pilIdx,
+                        startDxfX: pt.rawX,
+                        startDxfY: pt.rawY,
+                        origX: Number(p.x) || 0,
+                        origY: Number(p.y) || 0,
+                        origOffset: 0,
+                      }
+                      return
+                    }
+                  }
+                  const doorIdx = (chosen.doors || []).findIndex((d) => {
+                    const z = getDoorSwingZone(d, chosen.roomWidthX, chosen.roomLengthY)
+                    return rx >= z.x1 - 150 && rx <= z.x2 + 150 && ry >= z.y1 - 150 && ry <= z.y2 + 150
+                  })
+                  if (doorIdx >= 0) {
+                    const d = activeSys.doors[doorIdx]
+                    if (d) {
+                      dragDpRef.current = {
+                        active: true,
+                        kind: 'door',
+                        index: doorIdx,
+                        startDxfX: pt.rawX,
+                        startDxfY: pt.rawY,
+                        origX: 0,
+                        origY: 0,
+                        origOffset: Number(d.offset) || 0,
+                      }
+                      return
+                    }
+                  }
+                }
+                if (!isFinalLocked && sketchTool === 'select' && canvasRef.current) {
+                  const pt = screenToDxf(e.clientX, e.clientY, false)
+                  const tol = Math.max(40, 12 / Math.max(0.001, camRef.current.scale))
+                  const list = activeSys.sketchEntities || []
+                  const hit = [...list].reverse().find((s) => hitTestSketchEntity(s, pt.rawX, pt.rawY, tol))
+                  if (hit) {
+                    setSelectedSketchId(hit.id)
+                    dragSketchRef.current = {
+                      active: true,
+                      id: hit.id,
+                      lastX: pt.rawX,
+                      lastY: pt.rawY,
+                      startSnapshot: list,
+                      moved: false,
+                    }
+                    return
+                  }
+                  setSelectedSketchId(null)
+                }
+                if (!isFinalLocked && sketchTool === 'text' && canvasRef.current) {
+                  const rect = canvasRef.current.getBoundingClientRect()
+                  const pt = screenToDxf(e.clientX, e.clientY, true)
+                  setPendingTextPrompt({
+                    x: Math.round(pt.x),
+                    y: Math.round(pt.y),
+                    sx: e.clientX - rect.left,
+                    sy: e.clientY - rect.top,
+                    value: '',
+                  })
+                  return
+                }
+                if (!isFinalLocked && (sketchTool === 'line' || sketchTool === 'rect' || sketchTool === 'circle' || sketchTool === 'dim')) {
+                  const pt = screenToDxf(e.clientX, e.clientY, true)
+                  hoverDxfRef.current = pt
+                  if (!sketchDraftStartRef.current) {
+                    sketchDraftStartRef.current = { x: pt.x, y: pt.y }
+                    setTypedLenBuf('')
+                    drawCanvas()
+                  } else {
+                    const p1 = sketchDraftStartRef.current
+                    commitTwoPointSketch(sketchTool, p1, pt)
+                    sketchDraftStartRef.current = null
+                    setTypedLenBuf('')
+                    drawCanvas()
+                  }
+                  return
+                }
                 dragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY }
               }}
               onMouseUp={(e) => {
                 dragRef.current.active = false
+                dragDpRef.current = null
+                if (dragSketchRef.current) {
+                  if (dragSketchRef.current.moved) {
+                    sketchUndoRef.current = [...sketchUndoRef.current.slice(-39), dragSketchRef.current.startSnapshot]
+                    sketchRedoRef.current = []
+                    setSketchHistoryTick((t) => t + 1)
+                  }
+                  dragSketchRef.current = null
+                }
                 if (zoneMarqueeRef.current?.active && chosen && chosen.hasRoom) {
                   const m = zoneMarqueeRef.current
                   zoneMarqueeRef.current = null
@@ -4490,10 +5407,13 @@ export function CadLayoutPage({
               }}
               onMouseLeave={() => {
                 dragRef.current.active = false
+                dragDpRef.current = null
+                dragSketchRef.current = null
+                hoverDxfRef.current = null
                 if (zoneMarqueeRef.current?.active) {
                   zoneMarqueeRef.current = null
-                  drawCanvas()
                 }
+                drawCanvas()
               }}
               onMouseMove={(e) => {
                 if (zoneMarqueeRef.current?.active && chosen && chosen.hasRoom && canvasRef.current) {
@@ -4507,27 +5427,67 @@ export function CadLayoutPage({
                   drawCanvas()
                   return
                 }
-                if (!dragRef.current.active) return
-                userPannedZoomedRef.current = true
-                camRef.current.ox += e.clientX - dragRef.current.lastX
-                camRef.current.oy += e.clientY - dragRef.current.lastY
-                dragRef.current.lastX = e.clientX
-                dragRef.current.lastY = e.clientY
-                drawCanvas()
-              }}
-              onWheel={(e) => {
-                e.preventDefault()
-                userPannedZoomedRef.current = true
-                const canvas = canvasRef.current
-                if (!canvas) return
-                const rect = canvas.getBoundingClientRect()
-                const mx = e.clientX - rect.left
-                const my = e.clientY - rect.top
-                const factor = e.deltaY < 0 ? 1.15 : 0.87
-                camRef.current.ox = mx - (mx - camRef.current.ox) * factor
-                camRef.current.oy = my - (my - camRef.current.oy) * factor
-                camRef.current.scale *= factor
-                drawCanvas()
+                if (dragDpRef.current?.active && chosen && chosen.hasRoom && !isFinalLocked) {
+                  const dp = dragDpRef.current
+                  const pt = screenToDxf(e.clientX, e.clientY, false)
+                  const dx = Math.round((pt.rawX - dp.startDxfX) / 10) * 10
+                  const dy = Math.round((pt.rawY - dp.startDxfY) / 10) * 10
+                  if (dp.kind === 'pillar') {
+                    updateActiveSys((prev) => ({
+                      ...prev,
+                      pillars: (prev.pillars || []).map((p, idx) => {
+                        if (idx !== dp.index) return p
+                        const pw = Number(p.w) || 300
+                        const ph = Number(p.h) || 300
+                        const nx = Math.max(0, Math.min(Math.max(0, chosen.roomWidthX - pw), dp.origX + dx))
+                        const ny = Math.max(0, Math.min(Math.max(0, chosen.roomLengthY - ph), dp.origY + dy))
+                        return { ...p, x: String(nx), y: String(ny) }
+                      }),
+                    }))
+                  } else {
+                    updateActiveSys((prev) => ({
+                      ...prev,
+                      doors: prev.doors.map((d, idx) => {
+                        if (idx !== dp.index) return d
+                        const dw = Number(d.width) || 900
+                        const wallSpan = d.wall === 'left' || d.wall === 'right' ? chosen.roomLengthY : chosen.roomWidthX
+                        const deltaAlong = d.wall === 'left' || d.wall === 'right' ? dy : dx
+                        const nextOff = Math.max(0, Math.min(Math.max(0, wallSpan - dw), dp.origOffset + deltaAlong))
+                        return { ...d, offset: String(nextOff) }
+                      }),
+                    }))
+                  }
+                  return
+                }
+                if (dragSketchRef.current?.active && !isFinalLocked) {
+                  const ds = dragSketchRef.current
+                  const pt = screenToDxf(e.clientX, e.clientY, false)
+                  const dx = pt.rawX - ds.lastX
+                  const dy = pt.rawY - ds.lastY
+                  if (Math.abs(dx) >= 2 || Math.abs(dy) >= 2) {
+                    ds.moved = true
+                    ds.lastX = pt.rawX
+                    ds.lastY = pt.rawY
+                    updateActiveSys((prev) => ({
+                      ...prev,
+                      sketchEntities: (prev.sketchEntities || []).map((s) => (s.id === ds.id ? moveSketchEntity(s, dx, dy) : s)),
+                    }))
+                  }
+                  return
+                }
+                if (dragRef.current.active) {
+                  userPannedZoomedRef.current = true
+                  camRef.current.ox += e.clientX - dragRef.current.lastX
+                  camRef.current.oy += e.clientY - dragRef.current.lastY
+                  dragRef.current.lastX = e.clientX
+                  dragRef.current.lastY = e.clientY
+                  drawCanvas()
+                  return
+                }
+                if ((showDrawTools || sketchTool !== 'pan') && sketchTool !== 'pan' && sketchTool !== 'select' && sketchTool !== 'move_dp' && !isFinalLocked) {
+                  hoverDxfRef.current = screenToDxf(e.clientX, e.clientY, true)
+                  drawCanvas()
+                }
               }}
             />
           </div>

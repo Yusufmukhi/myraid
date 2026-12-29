@@ -1,6 +1,6 @@
 import type { Project } from './api'
 import type { SavedClient } from './clientDirectory'
-import type { DoorSwing, DoorWall, EndUnitPref, OrientationPref, SidePref } from './cadLayoutEngine'
+import type { CadSketchEntity, DoorSwing, DoorWall, EndUnitPref, OrientationPref, SidePref } from './cadLayoutEngine'
 
 export interface EditableDoorSpec {
   wall: DoorWall
@@ -66,6 +66,8 @@ export interface CadSystemState {
   trackSideOffset: string
   selectedRankIdx: number
   qtnFacesSummary?: string
+  sketchEntities?: CadSketchEntity[]
+  extraNotes?: string[]
 }
 
 export interface SavedCadSnapshot {

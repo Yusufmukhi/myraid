@@ -12805,6 +12805,147 @@ async function runAllTests() {
     logResult(177, 'AutoCAD 2024 1:1 Fidelity (Mechanism Handles, Vertical Table Grid, %%p Codes & .DWG Bridge)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 178: Mini-AutoCAD Tools (Line/Rect/Circle/Text/Dim/OSNAP/Ortho/Drag) & Non-Passive Wheel Zoom
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve178,
+      buildCompactorDxfString: dxf178,
+      buildSharedRoomCompactorDxfString: sharedDxf178,
+      parseDxfEntities: parse178,
+      getDxfRoomOrigin: origin178,
+    } = await import('../src/lib/cadLayoutEngine')
+    const {
+      collectSnapPoints,
+      findNearestSnap,
+      applyOrthoConstraint,
+      pointAlongDirection,
+      hitTestSketchEntity,
+      moveSketchEntity,
+    } = await import('../src/lib/cadSketchHelpers')
+    const { buildCadPdfDocument } = await import('../src/lib/cadPdfExport')
+
+    const failures178: string[] = []
+    const sampleSketches = [
+      { id: 's1', kind: 'line' as const, color: 3, dashed: true, x1: 1000, y1: 4300, x2: 2500, y2: 4300 },
+      { id: 's2', kind: 'rect' as const, color: 5, x1: 1200, y1: 4500, x2: 1800, y2: 5000 },
+      { id: 's3', kind: 'circle' as const, color: 4, cx: 2000, cy: 4800, r: 225 },
+      { id: 's4', kind: 'text' as const, color: 1, x: 1100, y: 5200, text: 'CUSTOM PARTITION WALL', height: 150 },
+      { id: 's5', kind: 'dim' as const, color: 1, x1: 1000, y1: 4300, x2: 2500, y2: 4300 },
+    ]
+    const extraNotes178 = ['SITE NOTE: CHECK COLUMN ALIGNMENT', 'STAMP: APPROVED BY CLIENT']
+
+    const res178 = solve178({
+      roomX: 6000,
+      roomY: 4200,
+      roomH: 2500,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'left', offset: 200, width: 900, swing: 'inward' }],
+      pillars: [{ x: 3000, y: 1500, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [915],
+      autoBays: true,
+      autoUnits: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 2,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'MiniCAD Test Client',
+      dwgNo: 'MSSLP/26-27/CAD-178',
+      sketchEntities: sampleSketches,
+      extraNotes: extraNotes178,
+    })[0]
+
+    if (!res178) {
+      failures178.push('solveCompactorCadLayouts returned no result')
+    } else {
+      const ro = origin178(res178.roomWidthX, res178.roomLengthY)
+      const snaps = collectSnapPoints(res178, ro, sampleSketches)
+      const nearCorner = findNearestSnap(ro.rx1 + 3, ro.ry1 - 4, snaps, 25)
+      if (!nearCorner || nearCorner.x !== ro.rx1 || nearCorner.y !== ro.ry1) {
+        failures178.push('OSNAP corner detection failed to snap near room origin')
+      }
+
+      const orthoH = applyOrthoConstraint(100, 100, 950, 180)
+      const orthoV = applyOrthoConstraint(100, 100, 130, 820)
+      if (orthoH.x !== 950 || orthoH.y !== 100 || orthoV.x !== 100 || orthoV.y !== 820) {
+        failures178.push('applyOrthoConstraint failed horizontal/vertical 90-deg lock')
+      }
+
+      const typedPt = pointAlongDirection(1000, 2000, 1600, 2000, 1500)
+      if (typedPt.x !== 2500 || typedPt.y !== 2000) {
+        failures178.push(`pointAlongDirection failed: got (${typedPt.x}, ${typedPt.y})`)
+      }
+
+      if (!hitTestSketchEntity(sampleSketches[0], 1750, 4320, 40) || hitTestSketchEntity(sampleSketches[0], 1750, 4500, 40)) {
+        failures178.push('hitTestSketchEntity failed line hit detection')
+      }
+      if (!hitTestSketchEntity(sampleSketches[2], 2220, 4800, 30)) {
+        failures178.push('hitTestSketchEntity failed circle ring hit detection')
+      }
+      const movedRect = moveSketchEntity(sampleSketches[1], 100, -50)
+      if (movedRect.kind !== 'rect' || movedRect.x1 !== 1300 || movedRect.y2 !== 4950) {
+        failures178.push('moveSketchEntity failed rect translation')
+      }
+
+      const dxfOut = dxf178(res178)
+      const sharedOut = sharedDxf178([res178], { activeIdx: 0, sketchEntities: sampleSketches, extraNotes: extraNotes178 })
+      const parsedOut = parse178(dxfOut)
+      const sketchLayerCount = parsedOut.entities.filter((e) => e.layer === 'SKETCH').length
+      if (
+        sketchLayerCount < 5 ||
+        !dxfOut.includes('CUSTOM PARTITION WALL') ||
+        !dxfOut.includes('SITE NOTE: CHECK COLUMN ALIGNMENT') ||
+        !dxfOut.includes('1500') ||
+        !sharedOut.includes('CUSTOM PARTITION WALL') ||
+        !sharedOut.includes('STAMP: APPROVED BY CLIENT')
+      ) {
+        failures178.push(`DXF/Shared DXF missing sketchEntities or extraNotes (SKETCH entities=${sketchLayerCount})`)
+      }
+
+      const pdfDoc = buildCadPdfDocument([{ systemLabel: 'System A', result: res178, dxfStr: dxfOut }], { darkMode: true })
+      const pdfBytes = pdfDoc.output('arraybuffer')
+      if (pdfBytes.byteLength < 2000) {
+        failures178.push('buildCadPdfDocument with sketchEntities produced unexpectedly small PDF')
+      }
+    }
+
+    const cadSrc178 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (
+      !cadSrc178.includes("addEventListener('wheel', handleWheel, { passive: false })") ||
+      cadSrc178.includes('onWheel={') ||
+      !cadSrc178.includes("overscrollBehavior: 'contain'") ||
+      !cadSrc178.includes('commitTwoPointSketch') ||
+      !cadSrc178.includes("'move_dp'") ||
+      !cadSrc178.includes('pendingTextPrompt')
+    ) {
+      failures178.push('CadLayoutPage missing non-passive wheel listener, overscroll containment, or Mini-AutoCAD UI/handlers')
+    }
+
+    if (failures178.length === 0) {
+      logResult(178, 'Mini-AutoCAD Tools (Line/Rect/Circle/Text/Dim/OSNAP/Ortho/Drag) & Non-Passive Wheel Zoom', 'PASSED',
+        'Verified cadSketchHelpers (OSNAP, Ortho 90°, typed mm length, hit-test, move), DXF/Shared-DXF/PDF sketchEntities & extraNotes export, and non-passive wheel zoom lock.')
+    } else {
+      logResult(178, 'Mini-AutoCAD Tools (Line/Rect/Circle/Text/Dim/OSNAP/Ortho/Drag) & Non-Passive Wheel Zoom', 'FAILED', failures178.join(' | '))
+    }
+  } catch (e) {
+    logResult(178, 'Mini-AutoCAD Tools (Line/Rect/Circle/Text/Dim/OSNAP/Ortho/Drag) & Non-Passive Wheel Zoom', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
