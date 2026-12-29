@@ -11637,6 +11637,7 @@ async function runAllTests() {
     const cadSrc165 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
     const vercelSrc165 = fs.readFileSync('vercel.json', 'utf8')
     const htmlSrc165 = fs.readFileSync('index.html', 'utf8')
+    const cfHeadersSrc165 = fs.readFileSync('public/_headers', 'utf8')
     if (
       !cadSrc165.includes('Upload Plan') ||
       !cadSrc165.includes('+ Add Pillar') ||
@@ -11647,9 +11648,10 @@ async function runAllTests() {
     }
     if (
       !vercelSrc165.includes('https://generativelanguage.googleapis.com') ||
-      !htmlSrc165.includes('https://generativelanguage.googleapis.com')
+      !htmlSrc165.includes('https://generativelanguage.googleapis.com') ||
+      !cfHeadersSrc165.includes('https://generativelanguage.googleapis.com')
     ) {
-      failures165.push('CSP connect-src in vercel.json or index.html missing https://generativelanguage.googleapis.com')
+      failures165.push('CSP connect-src in vercel.json, index.html, or public/_headers missing https://generativelanguage.googleapis.com')
     }
 
     if (failures165.length === 0) {
