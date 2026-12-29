@@ -10,10 +10,11 @@ import { extractTemplateDefaults } from './model'
 
 export type DoorWall = 'left' | 'right' | 'top' | 'bottom'
 export type DoorSwing = 'inward' | 'double_inward' | 'outward'
-export type UnitType = 'SFFU' | 'DFMU' | 'SFMU' | 'DFMU-D'
+export type UnitType = 'SFFU' | 'DFMU' | 'DFFU' | 'SFMU' | 'DFMU-D'
 export type EndUnitPref = 'auto' | 'sfmu' | 'dfmu_door' | 'dual_sffu' | 'none'
 export type OrientationPref = 'auto' | 'horizontal' | 'vertical'
 export type SidePref = 'auto' | 'start' | 'end'
+export type AisleGapMode = 'auto' | 'end' | 'before_last'
 
 export interface DoorSpec {
   wall: DoorWall
@@ -69,6 +70,9 @@ export interface CompactorCadParams {
   autoUnits: boolean
   orientationPref: OrientationPref
   aisleSidePref: SidePref
+  aisleGapMode?: AisleGapMode
+  splitParts?: number
+  usePostPillarSpace?: boolean
   handleSidePref: SidePref
   handleGapMm: number
   backGapMm: number
@@ -110,6 +114,9 @@ export interface CompactorCadResult {
   orientation: 'horizontal' | 'vertical'
   endTypeMode: Exclude<EndUnitPref, 'auto'>
   aisleSide: 'start' | 'end'
+  aisleGapMode: 'end' | 'before_last'
+  splitParts: number
+  usePostPillarSpace: boolean
   handleSide: 'start' | 'end'
   handleClearMm: number
   clientName: string
@@ -138,6 +145,8 @@ export interface CompactorCadResult {
   units: CompactorUnitSpec[]
   positionedUnits: PositionedUnitBox[]
   aisleBox: AisleBox
+  aisleBoxes: AisleBox[]
+  blockZones?: Array<{ depthStart: number; depthEnd: number; bayStart: number; baySpan: number; label?: string }>
   totalFaces: number
   bodies: number
   totalShelves: number
@@ -247,6 +256,7 @@ function checkAllDoorCollisions(
   unitRects: Array<{ x1: number; y1: number; x2: number; y2: number; label: string }>,
   doors: DoorSpec[],
   pillars: PillarSpec[] = [],
+  trackRects: Array<{ x1: number; y1: number; x2: number; y2: number; label: string }> = [],
 ): string[] {
   const clashes: string[] = []
   for (let i = 0; i < doors.length; i++) {
@@ -260,11 +270,12 @@ function checkAllDoorCollisions(
       }
     }
   }
+  const pillarTargets = [...unitRects, ...trackRects]
   for (let i = 0; i < pillars.length; i++) {
     const p = pillars[i]
     if (p.w <= 0 || p.h <= 0) continue
     const pz = { x1: p.x, y1: p.y, x2: p.x + p.w, y2: p.y + p.h }
-    for (const r of unitRects) {
+    for (const r of pillarTargets) {
       if (rectsOverlap(pz, r)) {
         clashes.push(`Pillar ${p.label || `P${i + 1}`} (${p.w}×${p.h}) interferes with ${r.label}!`)
         break
@@ -527,12 +538,20 @@ function packDepthSegments(
   actualAisle: number,
   flipAisle: boolean,
   hasStartSffu = true,
+  aisleBeforeLast = false,
+  offsetStart = 0,
 ) {
   const segs: Array<{ unit: CompactorUnitSpec; d1: number; d2: number }> = []
   let aisleInterval: [number, number] = [0, actualAisle]
   let pos = depthLen
   if (units.length === 0) {
-    return { segs, aisleInterval: [0, Math.round(depthLen)] as [number, number], unitMinD: 0, unitMaxD: depthLen }
+    return {
+      segs,
+      aisleIntervals: [[offsetStart, Math.round(offsetStart + depthLen)] as [number, number]],
+      aisleInterval: [offsetStart, Math.round(offsetStart + depthLen)] as [number, number],
+      unitMinD: offsetStart,
+      unitMaxD: offsetStart + depthLen,
+    }
   }
   const hasSeparateEndUnit = endMode !== 'none' && (hasStartSffu ? units.length >= 2 : units.length >= 1)
   const movEndIdx = hasSeparateEndUnit ? units.length - 1 : units.length
@@ -550,7 +569,11 @@ function packDepthSegments(
   }
   if (hasSeparateEndUnit) {
     const endU = units[units.length - 1]
-    if (endMode === 'dfmu_door') {
+    if (aisleBeforeLast) {
+      // Aisle sits BETWEEN second-last unit (e.g. DFMU 09) and last unit (e.g. DFMU WITH DOOR 01 / SFMU)
+      aisleInterval = [endU.depth, Math.max(endU.depth, pos)]
+      segs.push({ unit: endU, d1: 0, d2: endU.depth })
+    } else if (endMode === 'dfmu_door') {
       segs.push({ unit: endU, d1: pos - endU.depth, d2: pos })
       pos -= endU.depth
       aisleInterval = [0, Math.max(0, pos)]
@@ -571,9 +594,142 @@ function packDepthSegments(
     }
     aisleInterval = [depthLen - aisleInterval[1], depthLen - aisleInterval[0]]
   }
+  if (offsetStart !== 0) {
+    for (const s of segs) {
+      s.d1 += offsetStart
+      s.d2 += offsetStart
+    }
+    aisleInterval = [aisleInterval[0] + offsetStart, aisleInterval[1] + offsetStart]
+  }
   const unitMinD = Math.min(...segs.map((s) => s.d1))
   const unitMaxD = Math.max(...segs.map((s) => s.d2))
-  return { segs, aisleInterval, unitMinD, unitMaxD }
+  return { segs, aisleIntervals: [aisleInterval], aisleInterval, unitMinD, unitMaxD }
+}
+
+/**
+ * Splits a long depth run into `partCount` (>= 2) compactor sub-trains separated by fixed
+ * Double-Face Fixed Units (`DFFU`) in the middle, with walking aisle space on BOTH sides of every DFFU.
+ */
+function packMultiPartSegments(
+  depthLen: number,
+  partCount: number,
+  hasStartSffu: boolean,
+  sffuDepth: number,
+  dfmuDepth: number,
+  sfmuDepth: number,
+  dfmuDoorDepth: number,
+  endMode: Exclude<EndUnitPref, 'auto'>,
+  walkingMm: number,
+  manualDfmuPerTotal: number | null,
+  flipAisle: boolean,
+  offsetStart = 0,
+) {
+  const k = Math.max(2, Math.min(8, Math.round(partCount)))
+  const dffuCount = k - 1
+  const aisleCount = 2 * dffuCount
+  const endConsume = endMode === 'sfmu' ? sfmuDepth : endMode === 'dfmu_door' ? dfmuDoorDepth : endMode === 'dual_sffu' ? sffuDepth : 0
+  const fixedConsume = (hasStartSffu ? sffuDepth : 0) + dffuCount * dfmuDepth + endConsume
+  const minAislesConsume = aisleCount * walkingMm
+  const availDfmuDepth = Math.max(0, depthLen - fixedConsume - minAislesConsume)
+  const totalDfmu =
+    manualDfmuPerTotal !== null
+      ? Math.max(0, manualDfmuPerTotal)
+      : Math.max(0, Math.floor(availDfmuDepth / dfmuDepth))
+
+  const partDfmus: number[] = Array.from({ length: k }, (_, idx) => {
+    const base = Math.floor(totalDfmu / k)
+    const rem = totalDfmu % k
+    return base + (idx < rem ? 1 : 0)
+  })
+
+  const units: CompactorUnitSpec[] = []
+  const spareDepth = Math.max(0, depthLen - fixedConsume - totalDfmu * dfmuDepth)
+  const perAisle = Math.max(200, Math.round(spareDepth / aisleCount))
+  const segs: Array<{ unit: CompactorUnitSpec; d1: number; d2: number }> = []
+  const aisleIntervals: Array<[number, number]> = []
+
+  let cursor = offsetStart
+  let dfmuIdx = 1
+
+  if (hasStartSffu) {
+    const u: CompactorUnitSpec = { label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }
+    units.push(u)
+    segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
+    cursor += u.depth
+  }
+
+  for (let pIdx = 0; pIdx < k; pIdx++) {
+    const countP = partDfmus[pIdx]
+    // For parts after the 1st DFFU, place the right-hand aisle immediately after that DFFU so BOTH sides of every DFFU have aisle space
+    if (pIdx > 0) {
+      aisleIntervals.push([cursor, cursor + perAisle])
+      cursor += perAisle
+    }
+    for (let m = 0; m < countP; m++) {
+      const u: CompactorUnitSpec = { label: `DFMU ${dfmuIdx < 10 ? `0${dfmuIdx}` : dfmuIdx}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }
+      dfmuIdx++
+      units.push(u)
+      segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
+      cursor += u.depth
+    }
+    if (pIdx < k - 1) {
+      // Left-hand aisle immediately before this DFFU
+      aisleIntervals.push([cursor, cursor + perAisle])
+      cursor += perAisle
+      const dffuU: CompactorUnitSpec = {
+        label: `DFFU 0${pIdx + 1} (FIX)`,
+        type: 'DFFU',
+        depth: dfmuDepth,
+        faces: 2,
+      }
+      units.push(dffuU)
+      segs.push({ unit: dffuU, d1: cursor, d2: cursor + dffuU.depth })
+      cursor += dffuU.depth
+    }
+  }
+
+  if (endMode === 'sfmu') {
+    const u: CompactorUnitSpec = { label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }
+    units.push(u)
+    segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
+    cursor += u.depth
+  } else if (endMode === 'dfmu_door') {
+    const u: CompactorUnitSpec = { label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 }
+    units.push(u)
+    segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
+    cursor += u.depth
+  } else if (endMode === 'dual_sffu') {
+    const u: CompactorUnitSpec = { label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 }
+    units.push(u)
+    segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
+    cursor += u.depth
+  }
+
+  if (flipAisle) {
+    const totalEnd = offsetStart + depthLen
+    for (const s of segs) {
+      const nd1 = offsetStart + (totalEnd - s.d2)
+      const nd2 = offsetStart + (totalEnd - s.d1)
+      s.d1 = nd1
+      s.d2 = nd2
+    }
+    for (let a = 0; a < aisleIntervals.length; a++) {
+      const [a1, a2] = aisleIntervals[a]
+      aisleIntervals[a] = [offsetStart + (totalEnd - a2), offsetStart + (totalEnd - a1)]
+    }
+  }
+
+  const unitMinD = segs.length ? Math.min(...segs.map((s) => s.d1)) : offsetStart
+  const unitMaxD = segs.length ? Math.max(...segs.map((s) => s.d2)) : offsetStart + depthLen
+  return {
+    segs,
+    units,
+    dfmuCount: totalDfmu,
+    aisleIntervals,
+    aisleInterval: aisleIntervals[0] || ([offsetStart, offsetStart] as [number, number]),
+    unitMinD,
+    unitMaxD,
+  }
 }
 
 function solveCandidate(
@@ -628,59 +784,101 @@ function solveCandidate(
     : null
 
   let dfmuCount = manualDfmuQty
+  const splitParts = hasRoom ? Math.max(1, Math.min(8, Math.round(Number(params.splitParts) || 1))) : 1
   const activePillars = (params.pillars || []).filter((p) => p.w > 0 && p.h > 0)
-  const pillarDepthReserveStart = (() => {
-    if (!hasRoom || !effectiveAutoUnits || activePillars.length === 0) return 0
-    const depthRunRaw = orientation === 'vertical' ? roomX : roomY
-    const bayWallRaw = orientation === 'vertical' ? roomY : roomX
-    // Check pillars that lie in the central compactor band (not already cleared near edges)
-    return activePillars.reduce((mx, p) => {
-      const d1 = orientation === 'vertical' ? p.x : p.y
-      const d2 = orientation === 'vertical' ? p.x + p.w : p.y + p.h
-      const b1 = orientation === 'vertical' ? p.y : p.x
-      const b2 = orientation === 'vertical' ? p.y + p.h : p.x + p.w
-      if (b2 > 400 && b1 < bayWallRaw - 400 && d2 < depthRunRaw * 0.45) {
-        return Math.max(mx, d2 + 20)
-      }
-      return mx
-    }, 0)
-  })()
-  const pillarDepthReserveEnd = (() => {
-    if (!hasRoom || !effectiveAutoUnits || activePillars.length === 0) return 0
-    const depthRunRaw = orientation === 'vertical' ? roomX : roomY
-    const bayWallRaw = orientation === 'vertical' ? roomY : roomX
-    return activePillars.reduce((mx, p) => {
-      const d1 = orientation === 'vertical' ? p.x : p.y
-      const b1 = orientation === 'vertical' ? p.y : p.x
-      const b2 = orientation === 'vertical' ? p.y + p.h : p.x + p.w
-      if (b2 > 400 && b1 < bayWallRaw - 400 && d1 > depthRunRaw * 0.55) {
-        return Math.max(mx, depthRunRaw - d1 + 20)
-      }
-      return mx
-    }, 0)
-  })()
+  const effAisleGapMode: 'end' | 'before_last' =
+    params.aisleGapMode === 'end'
+      ? 'end'
+      : params.aisleGapMode === 'before_last' || (endTypeMode === 'dfmu_door' && activePillars.length > 0)
+        ? 'before_last'
+        : 'end'
+  const usePostPillar = Boolean(hasRoom && params.usePostPillarSpace && activePillars.length > 0)
+  const fallbackBaySpan = (bayWidthsTemp || [915]).reduce((a, b) => a + b, 0)
 
-  if (effectiveAutoUnits) {
-    const depthRunRaw = orientation === 'vertical' ? roomX : roomY
-    const pillarReduce = aisleSide === 'start' ? pillarDepthReserveStart : pillarDepthReserveEnd
-    const effectiveAisleAvail = Math.max(walkingMm, pillarReduce)
-    const avail = Math.max(900, depthRunRaw - effectiveAisleAvail)
-    const startConsume = hasStartSffu ? sffuDepth : 0
-    if (endTypeMode === 'sfmu') dfmuCount = Math.max(0, Math.floor((avail - startConsume - sfmuDepth) / dfmuDepth))
-    else if (endTypeMode === 'dfmu_door') dfmuCount = Math.max(0, Math.floor((avail - startConsume - dfmuDoorDepth) / dfmuDepth))
-    else if (endTypeMode === 'dual_sffu') dfmuCount = Math.max(0, Math.floor((avail - startConsume - sffuDepth) / dfmuDepth))
-    else dfmuCount = Math.max(0, Math.floor((avail - startConsume) / dfmuDepth))
+  // Detect if any pillar restricts the primary depth run before/after it along the unit track zone
+  const bayWallRaw = orientation === 'vertical' ? roomY : roomX
+  const depthRunRaw = orientation === 'vertical' ? roomX : roomY
+  const blockingEndPillar = hasRoom
+    ? activePillars
+        .filter((p) => {
+          const d1 = orientation === 'vertical' ? p.x : p.y
+          const b1 = orientation === 'vertical' ? p.y : p.x
+          const b2 = orientation === 'vertical' ? p.y + p.h : p.x + p.w
+          return b2 > 400 && b1 < bayWallRaw - 400 && d1 > depthRunRaw * 0.4
+        })
+        .sort((a, b) => (orientation === 'vertical' ? a.x - b.x : a.y - b.y))[0]
+    : undefined
+  const blockingStartPillar = hasRoom
+    ? activePillars
+        .filter((p) => {
+          const d2 = orientation === 'vertical' ? p.x + p.w : p.y + p.h
+          const b1 = orientation === 'vertical' ? p.y : p.x
+          const b2 = orientation === 'vertical' ? p.y + p.h : p.x + p.w
+          return b2 > 400 && b1 < bayWallRaw - 400 && d2 < depthRunRaw * 0.4
+        })
+        .sort((a, b) => (orientation === 'vertical' ? b.x + b.w - (a.x + a.w) : b.y + b.h - (a.y + a.h)))[0]
+    : undefined
+
+  const z1Start = blockingStartPillar
+    ? (orientation === 'vertical' ? blockingStartPillar.x + blockingStartPillar.w : blockingStartPillar.y + blockingStartPillar.h) + 40
+    : 0
+  const z1End = blockingEndPillar
+    ? (orientation === 'vertical' ? blockingEndPillar.x : blockingEndPillar.y) - 40
+    : depthRunRaw
+  const z1DepthLen = Math.max(900, z1End - z1Start)
+
+  let units: CompactorUnitSpec[] = []
+  let packed: ReturnType<typeof packDepthSegments> & { dfmuCount?: number; units?: CompactorUnitSpec[] }
+
+  if (splitParts >= 2) {
+    const mp = packMultiPartSegments(
+      z1DepthLen,
+      splitParts,
+      hasStartSffu,
+      sffuDepth,
+      dfmuDepth,
+      sfmuDepth,
+      dfmuDoorDepth,
+      endTypeMode,
+      walkingMm,
+      effectiveAutoUnits ? null : manualDfmuQty,
+      aisleSide === 'end',
+      z1Start,
+    )
+    units = mp.units
+    dfmuCount = mp.dfmuCount
+    packed = mp
+  } else {
+    if (effectiveAutoUnits) {
+      const avail = Math.max(900, z1DepthLen - walkingMm)
+      const startConsume = hasStartSffu ? sffuDepth : 0
+      if (endTypeMode === 'sfmu') dfmuCount = Math.max(0, Math.floor((avail - startConsume - sfmuDepth) / dfmuDepth))
+      else if (endTypeMode === 'dfmu_door') dfmuCount = Math.max(0, Math.floor((avail - startConsume - dfmuDoorDepth) / dfmuDepth))
+      else if (endTypeMode === 'dual_sffu') dfmuCount = Math.max(0, Math.floor((avail - startConsume - sffuDepth) / dfmuDepth))
+      else dfmuCount = Math.max(0, Math.floor((avail - startConsume) / dfmuDepth))
+    }
+
+    if (hasStartSffu) units.push({ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 })
+    for (let i = 1; i <= dfmuCount; i++) units.push({ label: `DFMU ${i < 10 ? `0${i}` : i}`, type: 'DFMU', depth: dfmuDepth, faces: 2 })
+    if (endTypeMode === 'sfmu') units.push({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 })
+    else if (endTypeMode === 'dfmu_door') units.push({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 })
+    else if (endTypeMode === 'dual_sffu') units.push({ label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 })
+
+    const unitsDepthSumZ1 = units.reduce((a, u) => a + u.depth, 0)
+    const actualAisleZ1 = effectiveAutoUnits ? Math.max(walkingMm, z1DepthLen - unitsDepthSumZ1) : Math.max(0, z1DepthLen - unitsDepthSumZ1)
+    packed = packDepthSegments(
+      z1DepthLen,
+      units,
+      endTypeMode,
+      actualAisleZ1,
+      aisleSide === 'end',
+      hasStartSffu,
+      effAisleGapMode === 'before_last',
+      z1Start,
+    )
   }
 
-  const units: CompactorUnitSpec[] = []
-  if (hasStartSffu) units.push({ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 })
-  for (let i = 1; i <= dfmuCount; i++) units.push({ label: `DFMU 0${i}`, type: 'DFMU', depth: dfmuDepth, faces: 2 })
-  if (endTypeMode === 'sfmu') units.push({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 })
-  else if (endTypeMode === 'dfmu_door') units.push({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 })
-  else if (endTypeMode === 'dual_sffu') units.push({ label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 })
-
-  const unitsDepthSum = units.reduce((a, u) => a + u.depth, 0)
-  const fallbackBaySpan = (bayWidthsTemp || [915]).reduce((a, b) => a + b, 0)
+  let unitsDepthSum = units.reduce((a, u) => a + u.depth, 0)
   const effHandleGap = params.handleAfterMm !== undefined
     ? Math.max(handleDepthMm, handleDepthMm + Math.max(0, Number(params.handleAfterMm)))
     : Math.max(handleDepthMm, handleGapMm || 800)
@@ -710,10 +908,8 @@ function solveCandidate(
 
   const depthRunMm = orientation === 'vertical' ? effRoomX : effRoomY
   const bayWallLen = orientation === 'vertical' ? effRoomY : effRoomX
-  const actualAisle = effectiveAutoUnits ? Math.max(walkingMm, depthRunMm - unitsDepthSum) : Math.max(0, depthRunMm - unitsDepthSum)
-  const packed = packDepthSegments(depthRunMm, units, endTypeMode, actualAisle, aisleSide === 'end', hasStartSffu)
 
-  const mainBlockUnits = endTypeMode === 'dfmu_door' || endTypeMode === 'none' ? packed.segs : packed.segs.slice(0, -1)
+  const mainBlockUnits = endTypeMode === 'dfmu_door' || endTypeMode === 'none' || splitParts >= 2 ? packed.segs : packed.segs.slice(0, -1)
   const mainMinD = !hasRoom ? packed.unitMinD : (mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD)
   const mainMaxD = !hasRoom ? packed.unitMaxD : (mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD)
 
@@ -723,6 +919,90 @@ function solveCandidate(
     ? (enumerateBayCombinations(safeBaySpan, allowedBays)[0]?.bayWidths || [allowedBays[0] || 915])
     : (bayWidthsTemp || [915])
   const systemSpan = bayWidths.reduce((a, b) => a + b, 0)
+  const bayStart = env.bayStartOffset
+  const bayEnd = bayStart + systemSpan
+
+  const positionedUnits: PositionedUnitBox[] = packed.segs.map((s) =>
+    orientation === 'horizontal'
+      ? { x1: bayStart, y1: s.d1, x2: bayEnd, y2: s.d2, unit: s.unit, label: s.unit.label, type: s.unit.type, depth: s.unit.depth }
+      : { x1: s.d1, y1: bayStart, x2: s.d2, y2: bayEnd, unit: s.unit, label: s.unit.label, type: s.unit.type, depth: s.unit.depth },
+  )
+  const aisleBoxes: AisleBox[] = packed.aisleIntervals.map(([a1, a2]) =>
+    orientation === 'horizontal'
+      ? { x1: bayStart, y1: a1, x2: bayEnd, y2: a2, width: Math.round(a2 - a1) }
+      : { x1: a1, y1: bayStart, x2: a2, y2: bayEnd, width: Math.round(a2 - a1) },
+  )
+  const blockZones: Array<{ depthStart: number; depthEnd: number; bayStart: number; baySpan: number; label?: string }> = [
+    {
+      depthStart: hasRoom ? z1Start : Math.min(...packed.segs.map((s) => s.d1), z1Start),
+      depthEnd: hasRoom ? Math.min(z1End, Math.max(z1Start + z1DepthLen, ...packed.segs.map((s) => s.d2), ...packed.aisleIntervals.map((a) => a[1]))) : Math.max(...packed.segs.map((s) => s.d2), walkingMm),
+      bayStart,
+      baySpan: systemSpan,
+      label: usePostPillar && blockingEndPillar ? 'ZONE A' : undefined,
+    },
+  ]
+
+  // Optional Zone B using empty space after blocking pillar (when usePostPillarSpace is ON)
+  if (usePostPillar && blockingEndPillar) {
+    const pilMaxD = orientation === 'vertical' ? blockingEndPillar.x + blockingEndPillar.w : blockingEndPillar.y + blockingEndPillar.h
+    const z2Start = pilMaxD + 40
+    // Trim Zone 2 end against any wall door overlapping Zone 2 bay footprint
+    let z2DoorReserve = 0
+    for (const d of activeDoors) {
+      const clr = getDoorClearDepth(d)
+      if (clr <= 0) continue
+      const z = getDoorSwingZone(d, effRoomX, effRoomY)
+      if (orientation === 'vertical' && d.wall === 'right' && z.y1 < bayEnd - 5 && z.y2 > bayStart + 5) {
+        z2DoorReserve = Math.max(z2DoorReserve, clr)
+      } else if (orientation === 'horizontal' && d.wall === 'top' && z.x1 < bayEnd - 5 && z.x2 > bayStart + 5) {
+        z2DoorReserve = Math.max(z2DoorReserve, clr)
+      }
+    }
+    const z2End = depthRunRaw - z2DoorReserve
+    const z2Len = z2End - z2Start
+    if (z2Len >= sffuDepth + dfmuDepth + walkingMm) {
+      const z2Avail = Math.max(0, z2Len - walkingMm - sffuDepth - sfmuDepth)
+      const z2Dfmus = Math.max(1, Math.floor(z2Avail / dfmuDepth))
+      const z2Units: CompactorUnitSpec[] = [
+        { label: 'Z2-SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 },
+        ...Array.from({ length: z2Dfmus }, (_, idx) => ({
+          label: `Z2-DFMU 0${idx + 1}`,
+          type: 'DFMU' as UnitType,
+          depth: dfmuDepth,
+          faces: 2,
+        })),
+        { label: 'Z2-SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 },
+      ]
+      const z2Used = z2Units.reduce((a, u) => a + u.depth, 0)
+      const z2Aisle = Math.max(walkingMm, z2Len - z2Used)
+      const z2Packed = packDepthSegments(z2Len, z2Units, 'sfmu', z2Aisle, false, true, false, z2Start)
+      units.push(...z2Units)
+      unitsDepthSum += z2Used
+      for (const s of z2Packed.segs) {
+        positionedUnits.push(
+          orientation === 'horizontal'
+            ? { x1: bayStart, y1: s.d1, x2: bayEnd, y2: s.d2, unit: s.unit, label: s.unit.label, type: s.unit.type, depth: s.unit.depth }
+            : { x1: s.d1, y1: bayStart, x2: s.d2, y2: bayEnd, unit: s.unit, label: s.unit.label, type: s.unit.type, depth: s.unit.depth },
+        )
+      }
+      for (const [a1, a2] of z2Packed.aisleIntervals) {
+        aisleBoxes.push(
+          orientation === 'horizontal'
+            ? { x1: bayStart, y1: a1, x2: bayEnd, y2: a2, width: Math.round(a2 - a1) }
+            : { x1: a1, y1: bayStart, x2: a2, y2: bayEnd, width: Math.round(a2 - a1) },
+        )
+      }
+      blockZones.push({
+        depthStart: z2Start,
+        depthEnd: z2End,
+        bayStart,
+        baySpan: systemSpan,
+        label: 'ZONE B',
+      })
+    }
+  }
+
+  const aisleBox = aisleBoxes[0] || { x1: bayStart, y1: 0, x2: bayEnd, y2: 0, width: 0 }
   const totalFaces = units.reduce((a, u) => a + u.faces, 0)
   const numBays = bayWidths.length
   const bodies = totalFaces * numBays
@@ -741,18 +1021,6 @@ function solveCandidate(
   const filesPerRow = bayWidths.reduce((a, w) => a + filesPerShelfForBay(w), 0)
   const approxFiles = filesPerRow * totalFaces * compartments
 
-  const bayStart = env.bayStartOffset
-  const bayEnd = bayStart + systemSpan
-  const positionedUnits: PositionedUnitBox[] = packed.segs.map((s) =>
-    orientation === 'horizontal'
-      ? { x1: bayStart, y1: s.d1, x2: bayEnd, y2: s.d2, unit: s.unit, label: s.unit.label, type: s.unit.type, depth: s.unit.depth }
-      : { x1: s.d1, y1: bayStart, x2: s.d2, y2: bayEnd, unit: s.unit, label: s.unit.label, type: s.unit.type, depth: s.unit.depth },
-  )
-  const aisleBox: AisleBox =
-    orientation === 'horizontal'
-      ? { x1: bayStart, y1: packed.aisleInterval[0], x2: bayEnd, y2: packed.aisleInterval[1], width: Math.round(packed.aisleInterval[1] - packed.aisleInterval[0]) }
-      : { x1: packed.aisleInterval[0], y1: bayStart, x2: packed.aisleInterval[1], y2: bayEnd, width: Math.round(packed.aisleInterval[1] - packed.aisleInterval[0]) }
-
   const handleBox =
     orientation === 'horizontal'
       ? handleSide === 'start'
@@ -762,20 +1030,38 @@ function solveCandidate(
         ? { x1: mainMinD, y1: Math.max(0, bayStart - handleDepthMm), x2: mainMaxD, y2: bayStart, label: 'Handle Swing' }
         : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(effRoomY, bayEnd + handleDepthMm), label: 'Handle Swing' }
 
+  const trackOffsets = computeTrackPositions(systemSpan, trackCount, trackSideOffset)
+  const trackObstructionRects: Array<{ x1: number; y1: number; x2: number; y2: number; label: string }> = []
+  if (hasRoom) {
+    for (const bz of blockZones) {
+      for (let ti = 0; ti < trackOffsets.length; ti++) {
+        const tPos = bz.bayStart + trackOffsets[ti]
+        trackObstructionRects.push(
+          orientation === 'horizontal'
+            ? { x1: tPos, y1: bz.depthStart, x2: tPos + 28, y2: bz.depthEnd, label: `Track ${ti + 1}` }
+            : { x1: bz.depthStart, y1: tPos, x2: bz.depthEnd, y2: tPos + 28, label: `Track ${ti + 1}` },
+        )
+      }
+    }
+  }
+
   const clashes =
     hasRoom || activeDoors.length > 0 || activePillars.length > 0
-      ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors, activePillars)
+      ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors, activePillars, trackObstructionRects)
       : []
   if (hasRoom) {
-    const fitsRoomDepth = unitsDepthSum + walkingMm <= depthRunMm + 2
+    const neededAisles = Math.max(1, aisleBoxes.length)
+    const totalAisleSum = aisleBoxes.reduce((a, b) => a + b.width, 0)
+    const fitsRoomDepth = blockZones.length > 1 ? z1Start + units.filter((u) => !u.label.startsWith('Z2-')).reduce((a, u) => a + u.depth, 0) + walkingMm <= z1End + 2 : unitsDepthSum + (splitParts >= 2 ? 2 * (splitParts - 1) * walkingMm : walkingMm) <= z1DepthLen + 2
     const fitsRoomBay = bayStart >= 98 && bayEnd + 100 <= bayWallLen + 2
-    if (!fitsRoomDepth) clashes.push(`Units + Walking Aisle (${unitsDepthSum + walkingMm} mm) exceeds ${depthRunMm} mm`)
+    if (!fitsRoomDepth && totalAisleSum < neededAisles * walkingMm - 5) {
+      clashes.push(`Units + Walking Aisle exceeds available ${z1DepthLen} mm zone`)
+    }
     if (!fitsRoomBay) clashes.push(`Bays + 200 mm track (${bayStart}..${bayEnd + 100} mm) exceeds ${bayWallLen} mm wall`)
   }
 
   const handleClearMm = handleSide === 'start' ? bayStart : Math.round(bayWallLen - bayEnd)
   const handleAfterMm = Math.max(0, Math.round(handleClearMm - handleDepthMm))
-  const trackOffsets = computeTrackPositions(systemSpan, trackCount, trackSideOffset)
 
   // Real-world door-to-handle accessibility & engineering validation checks
   let recommendedHandleSide: 'start' | 'end' | null = null
@@ -971,6 +1257,9 @@ function solveCandidate(
     orientation,
     endTypeMode,
     aisleSide,
+    aisleGapMode: effAisleGapMode,
+    splitParts,
+    usePostPillarSpace: usePostPillar,
     handleSide,
     handleClearMm,
     clientName,
@@ -999,6 +1288,8 @@ function solveCandidate(
     units,
     positionedUnits,
     aisleBox,
+    aisleBoxes,
+    blockZones,
     totalFaces,
     bodies,
     totalShelves,
@@ -1106,22 +1397,28 @@ export function autoOptimizeBestMaxFiles(
   const dfmuDepthCandidates = locks.lockDepths
     ? [baseParams.dfmuDepth]
     : Array.from(new Set([baseParams.dfmuDepth || 610, 610, 762].filter((d) => d >= 300)))
+  const hasPillars = Boolean((baseParams.pillars || []).some((p) => p.w > 0 && p.h > 0))
+  const postPillarVariants =
+    hasPillars && baseParams.usePostPillarSpace === undefined ? [true, false] : [Boolean(baseParams.usePostPillarSpace)]
   const allCandidates: CompactorCadResult[] = []
   const seenKey = new Set<string>()
 
   for (const dDepth of dfmuDepthCandidates) {
-    const candidateParams: CompactorCadParams = {
-      ...baseParams,
-      dfmuDepth: dDepth,
-      autoBays: locks.lockBays ? baseParams.autoBays : true,
-      autoUnits: locks.lockUnits ? baseParams.autoUnits : true,
-    }
-    const solved = solveCompactorCadLayouts(candidateParams)
-    for (const r of solved) {
-      const key = `${r.orientation}|${r.endTypeMode}|${r.aisleSide}|${r.handleSide}|${r.bayWidths.join('+')}|${r.units.map((u) => `${u.type}:${u.depth}`).join(',')}`
-      if (!seenKey.has(key)) {
-        seenKey.add(key)
-        allCandidates.push(r)
+    for (const postPillar of postPillarVariants) {
+      const candidateParams: CompactorCadParams = {
+        ...baseParams,
+        dfmuDepth: dDepth,
+        usePostPillarSpace: postPillar,
+        autoBays: locks.lockBays ? baseParams.autoBays : true,
+        autoUnits: locks.lockUnits ? baseParams.autoUnits : true,
+      }
+      const solved = solveCompactorCadLayouts(candidateParams)
+      for (const r of solved) {
+        const key = `${r.orientation}|${r.endTypeMode}|${r.aisleSide}|${r.aisleGapMode}|${r.splitParts}|${r.usePostPillarSpace}|${r.handleSide}|${r.bayWidths.join('+')}|${r.units.map((u) => `${u.type}:${u.depth}`).join(',')}`
+        if (!seenKey.has(key)) {
+          seenKey.add(key)
+          allCandidates.push(r)
+        }
       }
     }
   }
@@ -1730,10 +2027,15 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     const trStart = bx0 - 100
     const trEnd = bx1 + 100
     for (const toff of cfg.trackOffsets) {
-      const yTr = cfg.hasRoom ? ry1 : ry1
-      const yTrEnd = cfg.hasRoom ? ry2 : ry2
-      dxf.line(bx0 + toff, yTr, bx0 + toff, yTrEnd, 'TRACKS', 7)
-      dxf.line(bx0 + toff + 28, yTr, bx0 + toff + 28, yTrEnd, 'TRACKS', 7)
+      if (cfg.blockZones && cfg.blockZones.length > 0) {
+        for (const bz of cfg.blockZones) {
+          dxf.line(bx0 + toff, ry1 + bz.depthStart, bx0 + toff, ry1 + bz.depthEnd, 'TRACKS', 7)
+          dxf.line(bx0 + toff + 28, ry1 + bz.depthStart, bx0 + toff + 28, ry1 + bz.depthEnd, 'TRACKS', 7)
+        }
+      } else {
+        dxf.line(bx0 + toff, ry1, bx0 + toff, ry2, 'TRACKS', 7)
+        dxf.line(bx0 + toff + 28, ry1, bx0 + toff + 28, ry2, 'TRACKS', 7)
+      }
     }
 
     const hNormX = cfg.handleSide === 'start' ? -1 : 1
@@ -1761,10 +2063,11 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       dxf.text(bx0 + systemSpan * 0.5, uY1 + uH / 2, pu.label, 110, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
     }
 
-    if (cfg.aisleBox.width > 0) {
-      const ay1 = ry1 + cfg.aisleBox.y1
-      const ay2 = ry1 + cfg.aisleBox.y2
-      dxf.text(bx0 + systemSpan * 0.5, (ay1 + ay2) * 0.5, `AISLE SPACE (${cfg.aisleBox.width})`, 115, 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
+    for (const ab of cfg.aisleBoxes || [cfg.aisleBox]) {
+      if (ab.width <= 0) continue
+      const ay1 = ry1 + ab.y1
+      const ay2 = ry1 + ab.y2
+      dxf.text(bx0 + systemSpan * 0.5, (ay1 + ay2) * 0.5, `AISLE SPACE (${ab.width})`, 115, 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
     }
 
     const hTipX = cfg.handleSide === 'start' ? bx0 - Math.min(220, cfg.handleDepthMm) : bx1 + Math.min(220, cfg.handleDepthMm)
@@ -1782,10 +2085,11 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       const uY2 = ry1 + pu.y2
       dxf.dimV(unitDimOriginX, unitDimX, uY1, uY2, String(Math.round(pu.y2 - pu.y1)), 'DIMENSIONS', 92, 1)
     }
-    if (cfg.aisleBox.width > 0) {
-      const ay1 = ry1 + cfg.aisleBox.y1
-      const ay2 = ry1 + cfg.aisleBox.y2
-      dxf.dimV(unitDimOriginX, unitDimX, ay1, ay2, String(cfg.aisleBox.width), 'DIMENSIONS', 92, 6)
+    for (const ab of cfg.aisleBoxes || [cfg.aisleBox]) {
+      if (ab.width <= 0) continue
+      const ay1 = ry1 + ab.y1
+      const ay2 = ry1 + ab.y2
+      dxf.dimV(unitDimOriginX, unitDimX, ay1, ay2, String(ab.width), 'DIMENSIONS', 92, 6)
     }
 
     if (cfg.hasRoom) {
@@ -1816,10 +2120,15 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     const trStart = by0 - 100
     const trEnd = by1 + 100
     for (const toff of cfg.trackOffsets) {
-      const xTr = cfg.hasRoom ? rx1 : rx1
-      const xTrEnd = cfg.hasRoom ? rx2 : rx2
-      dxf.line(xTr, by0 + toff, xTrEnd, by0 + toff, 'TRACKS', 7)
-      dxf.line(xTr, by0 + toff + 28, xTrEnd, by0 + toff + 28, 'TRACKS', 7)
+      if (cfg.blockZones && cfg.blockZones.length > 0) {
+        for (const bz of cfg.blockZones) {
+          dxf.line(rx1 + bz.depthStart, by0 + toff, rx1 + bz.depthEnd, by0 + toff, 'TRACKS', 7)
+          dxf.line(rx1 + bz.depthStart, by0 + toff + 28, rx1 + bz.depthEnd, by0 + toff + 28, 'TRACKS', 7)
+        }
+      } else {
+        dxf.line(rx1, by0 + toff, rx2, by0 + toff, 'TRACKS', 7)
+        dxf.line(rx1, by0 + toff + 28, rx2, by0 + toff + 28, 'TRACKS', 7)
+      }
     }
 
     const hNormY = cfg.handleSide === 'start' ? -1 : 1
@@ -1843,11 +2152,12 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       dxf.dimH(uX1, uX2, by1, by1 + 260, String(Math.round(uW)), 'DIMENSIONS', 95, 1)
     }
 
-    if (cfg.aisleBox.width > 0) {
-      const ax1 = rx1 + cfg.aisleBox.x1
-      const ax2 = rx1 + cfg.aisleBox.x2
-      dxf.text((ax1 + ax2) * 0.5, by0 + systemSpan * 0.5, `AISLE SPACE (${cfg.aisleBox.width})`, 115, 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
-      dxf.dimH(ax1, ax2, by1, by1 + 260, String(cfg.aisleBox.width), 'DIMENSIONS', 95, 6)
+    for (const ab of cfg.aisleBoxes || [cfg.aisleBox]) {
+      if (ab.width <= 0) continue
+      const ax1 = rx1 + ab.x1
+      const ax2 = rx1 + ab.x2
+      dxf.text((ax1 + ax2) * 0.5, by0 + systemSpan * 0.5, `AISLE SPACE (${ab.width})`, 115, 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
+      dxf.dimH(ax1, ax2, by1, by1 + 260, String(ab.width), 'DIMENSIONS', 95, 6)
     }
 
     const hTipY = cfg.handleSide === 'start' ? by0 - Math.min(220, cfg.handleDepthMm) : by1 + Math.min(220, cfg.handleDepthMm)
@@ -2113,6 +2423,7 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   }
   const descMap: Record<UnitType, string> = {
     DFMU: 'DOUBLE FACE MOVABLE UNIT(DFMU)',
+    DFFU: 'DOUBLE FACE FIX UNIT(DFFU)',
     'DFMU-D': 'DOUBLE FACE WITH DOOR(DFMU-D)',
     SFMU: 'SINGLE FACE MOVABLE UNIT(SFMU)',
     SFFU: 'SINGLE FACE FIX UNIT(SFFU)',

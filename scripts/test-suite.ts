@@ -11662,6 +11662,113 @@ async function runAllTests() {
     logResult(165, 'Gemini AI Floor Plan Extractor, Pillars Clearance & Max-Files Auto-Optimizer', 'FAILED', (e as Error).message)
   }
 
+  // Test 166: Internal Aisle Before Last Unit (DFMU-D), Multi-Part Center DFFU Dual-Aisle Split & Post-Pillar Zone B
+  try {
+    const failures166: string[] = []
+    const { solveCompactorCadLayouts: solve166, buildCompactorDxfString: dxf166 } = await import('../src/lib/cadLayoutEngine')
+
+    // 1. User's 48ft x 22ft (14630 x 6706) room with P1 (10100, 950, 450x450) and Door D1: Aisle placed cleanly between DFMU and DFMU WITH DOOR 01
+    const base48x22 = {
+      roomX: 14630,
+      roomY: 6706,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'right' as const, offset: 5750, width: 900, swing: 'inward' as const, gap: 150 }],
+      pillars: [{ x: 10100, y: 950, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [1170, 1170, 1170, 750, 750, 750],
+      autoUnits: true,
+      orientationPref: 'vertical' as const,
+      aisleSidePref: 'end' as const,
+      aisleGapMode: 'before_last' as const,
+      handleSidePref: 'end' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'dfmu_door' as const,
+      manualDfmuQty: 9,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: '48x22 Test',
+      dwgNo: 'PLAN-A',
+    }
+    const resInternal = solve166(base48x22)[0]
+    const lastUnit = resInternal?.positionedUnits[resInternal.positionedUnits.length - 1]
+    const prevUnit = resInternal?.positionedUnits[resInternal.positionedUnits.length - 2]
+    const intAisle = resInternal?.aisleBox
+    if (
+      !resInternal ||
+      !lastUnit ||
+      !prevUnit ||
+      !intAisle ||
+      lastUnit.type !== 'DFMU-D' ||
+      !(intAisle.x1 >= Math.min(prevUnit.x2, lastUnit.x2) - 2 && intAisle.x2 <= Math.max(prevUnit.x1, lastUnit.x1) + 2)
+    ) {
+      failures166.push(`Internal aisle before DFMU-D failed: aisle=${JSON.stringify(intAisle)}, prev=${prevUnit?.x1}..${prevUnit?.x2}, last=${lastUnit?.x1}..${lastUnit?.x2}`)
+    }
+
+    // 2. Split into 2 Parts & 3 Parts with Center Fixed DFFU and Dual-Side Aisles
+    const split2Res = solve166({
+      ...base48x22,
+      pillars: [],
+      splitParts: 2,
+      endUnitPref: 'sfmu',
+    })[0]
+    const dffu2 = split2Res?.positionedUnits.find((u) => u.type === 'DFFU')
+    const aisles2 = split2Res?.aisleBoxes || []
+    const leftAisle2 = aisles2.find((a) => dffu2 && Math.abs(a.x2 - dffu2.x1) <= 5)
+    const rightAisle2 = aisles2.find((a) => dffu2 && Math.abs(a.x1 - dffu2.x2) <= 5)
+    const dxfSplit2 = split2Res ? dxf166(split2Res) : ''
+    if (!split2Res || !dffu2 || aisles2.length !== 2 || !leftAisle2 || !rightAisle2 || !dxfSplit2.includes('DOUBLE FACE FIX UNIT(DFFU)')) {
+      failures166.push(`2-Part Center DFFU dual-side aisle failed: dffu=${dffu2?.x1}..${dffu2?.x2}, aisles=${JSON.stringify(aisles2)}`)
+    }
+
+    const split3Res = solve166({
+      ...base48x22,
+      pillars: [],
+      splitParts: 3,
+      endUnitPref: 'sfmu',
+    })[0]
+    const dffuCount3 = split3Res?.units.filter((u) => u.type === 'DFFU').length || 0
+    if (!split3Res || dffuCount3 !== 2 || (split3Res.aisleBoxes?.length || 0) !== 4) {
+      failures166.push(`3-Part split expected 2 DFFUs & 4 dual-side aisles, got dffus=${dffuCount3}, aisles=${split3Res?.aisleBoxes?.length}`)
+    }
+
+    // 3. Post-Pillar Extra Zone (Zone B) using empty space after P1 cleanly
+    const postPilRes = solve166({
+      ...base48x22,
+      usePostPillarSpace: true,
+    })[0]
+    const z2Units = postPilRes?.positionedUnits.filter((u) => u.label.startsWith('Z2-')) || []
+    if (
+      !postPilRes ||
+      z2Units.length < 3 ||
+      postPilRes.clashes.length > 0 ||
+      Math.min(...z2Units.map((u) => u.x1)) <= 10550 ||
+      postPilRes.approxFiles <= (resInternal?.approxFiles || 0)
+    ) {
+      failures166.push(`Post-Pillar Zone B failed: z2Count=${z2Units.length}, clashes=${JSON.stringify(postPilRes?.clashes)}, files=${postPilRes?.approxFiles}`)
+    }
+
+    if (failures166.length === 0) {
+      logResult(166, 'Internal Aisle (DFMU<->Door), Multi-Part DFFU Dual-Side Aisles & Post-Pillar Zone B', 'PASSED',
+        `Verified DFMU<->DFMU-D internal aisle, 2/3-part Fixed DFFU splits with dual aisles, and Pillar-P1 Zone B recovery (+${postPilRes.approxFiles - resInternal.approxFiles} extra files, zero clashes).`)
+    } else {
+      logResult(166, 'Internal Aisle (DFMU<->Door), Multi-Part DFFU Dual-Side Aisles & Post-Pillar Zone B', 'FAILED', failures166.join(' | '))
+    }
+  } catch (e) {
+    logResult(166, 'Internal Aisle (DFMU<->Door), Multi-Part DFFU Dual-Side Aisles & Post-Pillar Zone B', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -4,6 +4,7 @@ import { SavedClient } from '../../lib/clientDirectory'
 import {
   ACI_DARK,
   ACI_LIGHT,
+  AisleGapMode,
   autoOptimizeBestMaxFiles,
   buildCompactorDxfString,
   buildMultiSystemCompactorDxfString,
@@ -104,6 +105,9 @@ function createDefaultSystemState(index = 0, name?: string): CadSystemState {
     includeStartSffu: true,
     orientationPref: 'horizontal',
     aisleSidePref: 'start',
+    aisleGapMode: 'auto',
+    splitParts: '1',
+    usePostPillarSpace: false,
     handleSidePref: 'auto',
     handleDepthMm: '200',
     handleGapMm: '600',
@@ -173,6 +177,9 @@ function buildParamsForSystem(
     includeStartSffu: sys.includeStartSffu,
     orientationPref: sys.orientationPref,
     aisleSidePref: sys.aisleSidePref,
+    aisleGapMode: sys.aisleGapMode || 'auto',
+    splitParts: Math.max(1, Math.min(8, Math.round(parseNum(sys.splitParts || '1', 1)))),
+    usePostPillarSpace: Boolean(sys.usePostPillarSpace),
     handleSidePref: sys.handleSidePref,
     handleDepthMm: Math.max(0, parseNum(sys.handleDepthMm, 200)),
     handleAfterMm: Math.max(0, parseNum(sys.handleGapMm, 600)),
@@ -353,6 +360,9 @@ export function CadLayoutPage({
         dfmuDepth: locks.lockDepths ? preparedSys.dfmuDepth : String(bestDfmuDepth || preparedSys.dfmuDepth || '610'),
         orientationPref: best.orientation,
         aisleSidePref: best.aisleSide,
+        aisleGapMode: preparedSys.aisleGapMode || best.aisleGapMode,
+        splitParts: String(best.splitParts || 1),
+        usePostPillarSpace: best.usePostPillarSpace,
         handleSidePref: best.handleSide,
         endUnitPref: best.endTypeMode,
         selectedRankIdx: 0,
@@ -2739,6 +2749,46 @@ export function CadLayoutPage({
                   onChange={(e) => updateActiveSys({ walkingMm: e.target.value })}
                   style={{ width: '100%' }}
                 />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>Aisle Position</span>
+                  <select
+                    className="cad-select"
+                    value={activeSys.aisleGapMode || 'auto'}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, aisleGapMode: e.target.value as AisleGapMode })}
+                  >
+                    <option value="auto">Auto (DFMU↔Door)</option>
+                    <option value="before_last">Between Last 2 Units</option>
+                    <option value="end">Outer End</option>
+                  </select>
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>Split Parts (DFFU)</span>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    min={1}
+                    max={8}
+                    placeholder="1"
+                    title="Split long room into 2+ parts with fixed DFFU between and aisle space on BOTH sides"
+                    value={activeSys.splitParts || '1'}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoUnits: true, splitParts: e.target.value })}
+                  />
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Post-Pillar Space</span>
+                  <div style={{ display: 'flex', alignItems: 'center', height: 30, gap: 5, fontSize: 11, fontWeight: 600, color: '#0f172a' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(activeSys.usePostPillarSpace)}
+                      disabled={!(activeSys.pillars && activeSys.pillars.length > 0)}
+                      onChange={(e) => updateActiveSys({ selectedRankIdx: 0, usePostPillarSpace: e.target.checked })}
+                    />
+                    <span>Fill After Pillar</span>
+                  </div>
+                </label>
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>

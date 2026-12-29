@@ -36,6 +36,9 @@ export interface CadSystemState {
   includeStartSffu: boolean
   orientationPref: OrientationPref
   aisleSidePref: SidePref
+  aisleGapMode?: 'auto' | 'end' | 'before_last'
+  splitParts?: string
+  usePostPillarSpace?: boolean
   handleSidePref: SidePref
   handleDepthMm: string
   handleGapMm: string
