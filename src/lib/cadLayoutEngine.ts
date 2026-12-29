@@ -2159,9 +2159,9 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
         dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5)
         drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
         const halfDimOriginY = cfg.hasRoom ? ry1 - wallT : by0
-        const halfDimLineY = cfg.hasRoom ? ry1 - wallT - 200 : by0 - 190
-        dxf.dimH(uX1, uX1 + halfD, halfDimOriginY, halfDimLineY, String(halfD), 'DIMENSIONS', 72, 5)
-        dxf.dimH(uX1 + halfD, uX2, halfDimOriginY, halfDimLineY, String(Math.round(uW - halfD)), 'DIMENSIONS', 72, 5)
+        const halfDimLineY = cfg.hasRoom ? ry1 - wallT - 210 : by0 - 200
+        dxf.dimH(uX1, uX1 + halfD, halfDimOriginY, halfDimLineY, String(halfD), 'DIMENSIONS', 54, 5)
+        dxf.dimH(uX1 + halfD, uX2, halfDimOriginY, halfDimLineY, String(Math.round(uW - halfD)), 'DIMENSIONS', 54, 5)
       } else if (pu.type === 'SFMU') {
         drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY)
       }

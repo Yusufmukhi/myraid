@@ -36,6 +36,7 @@ import {
   loadActiveCadSession,
   loadLocalSavedCad,
   markCadLaunchSeqConsumed,
+  rotateCadSystemState,
   saveActiveCadSession,
   saveLocalSavedCad,
   SavedCadSnapshot,
@@ -2014,7 +2015,41 @@ export function CadLayoutPage({
             <div className="cad-card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div className="cad-card-hdr">
                 <strong>1. HEIGHT, ROOM &amp; PROJECT (MM)</strong>
-                <div style={{ display: 'flex', gap: 5 }}>
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ fontSize: 10.5, padding: '2px 7px', borderRadius: 6 }}
+                    title="Rotate Room, Doors, Pillars & Bays 90 degrees clockwise"
+                    onClick={() =>
+                      updateActiveSys((prev) =>
+                        rotateCadSystemState(prev, 90, {
+                          orientation: chosen?.orientation,
+                          aisleSide: chosen?.aisleSide,
+                          handleSide: chosen?.handleSide,
+                        }),
+                      )
+                    }
+                  >
+                    ↻ 90°
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ fontSize: 10.5, padding: '2px 7px', borderRadius: 6 }}
+                    title="Flip handles & layout 180 degrees (Downwards <-> Upwards)"
+                    onClick={() =>
+                      updateActiveSys((prev) =>
+                        rotateCadSystemState(prev, 180, {
+                          orientation: chosen?.orientation,
+                          aisleSide: chosen?.aisleSide,
+                          handleSide: chosen?.handleSide,
+                        }),
+                      )
+                    }
+                  >
+                    ⇅ Flip 180°
+                  </button>
                   <button
                     type="button"
                     className="btn ghost xs"
@@ -2993,6 +3028,42 @@ export function CadLayoutPage({
                   {label}
                 </button>
               ))}
+              {!isFinalLocked && (
+                <>
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    title="Rotate Plan drawing 90° clockwise"
+                    onClick={() =>
+                      updateActiveSys((prev) =>
+                        rotateCadSystemState(prev, 90, {
+                          orientation: chosen?.orientation,
+                          aisleSide: chosen?.aisleSide,
+                          handleSide: chosen?.handleSide,
+                        }),
+                      )
+                    }
+                  >
+                    ↻ Rotate 90°
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    title="Flip Plan 180° (switch facing Downwards <-> Upwards)"
+                    onClick={() =>
+                      updateActiveSys((prev) =>
+                        rotateCadSystemState(prev, 180, {
+                          orientation: chosen?.orientation,
+                          aisleSide: chosen?.aisleSide,
+                          handleSide: chosen?.handleSide,
+                        }),
+                      )
+                    }
+                  >
+                    ⇅ Flip Up/Down
+                  </button>
+                </>
+              )}
             </div>
 
             {chosen && (

@@ -149,6 +149,136 @@ export function findLocalCadForProject(orgKey: string, projectId: string): Saved
   return local.find((s) => s.id === `qtn_${projectId}` || s.qtnId === projectId)
 }
 
+/**
+ * Rotates a CAD system layout by 90 deg clockwise or 180 deg (flip Up <-> Down / Left <-> Right)
+ * cleanly preserving room walls, door coordinates, pillars, handles, and orientation.
+ */
+export function rotateCadSystemState(
+  sys: CadSystemState,
+  degrees: 90 | 180,
+  resolvedCurrent?: {
+    orientation?: 'horizontal' | 'vertical'
+    aisleSide?: 'start' | 'end'
+    handleSide?: 'start' | 'end'
+  },
+): CadSystemState {
+  const rx = Math.max(0, Number(sys.roomX) || 0)
+  const ry = Math.max(0, Number(sys.roomY) || 0)
+  const hasRoom = rx > 0 && ry > 0
+
+  const effOrient =
+    sys.orientationPref !== 'auto'
+      ? sys.orientationPref
+      : resolvedCurrent?.orientation || 'horizontal'
+  const effAisle =
+    sys.aisleSidePref !== 'auto'
+      ? sys.aisleSidePref
+      : resolvedCurrent?.aisleSide || 'start'
+  const effHandle =
+    sys.handleSidePref !== 'auto'
+      ? sys.handleSidePref
+      : resolvedCurrent?.handleSide || 'start'
+
+  const flipSide = (s: SidePref): SidePref => (s === 'start' ? 'end' : s === 'end' ? 'start' : 'auto')
+
+  if (degrees === 180) {
+    const nextDoors: EditableDoorSpec[] = (sys.doors || []).map((d) => {
+      const off = Math.max(0, Number(d.offset) || 0)
+      const w = Math.max(300, Number(d.width) || 900)
+      let wall: DoorWall = d.wall
+      let newOff = off
+      if (d.wall === 'left') {
+        wall = 'right'
+        newOff = ry > 0 ? Math.max(0, Math.round(ry - off - w)) : off
+      } else if (d.wall === 'right') {
+        wall = 'left'
+        newOff = ry > 0 ? Math.max(0, Math.round(ry - off - w)) : off
+      } else if (d.wall === 'top') {
+        wall = 'bottom'
+        newOff = rx > 0 ? Math.max(0, Math.round(rx - off - w)) : off
+      } else {
+        wall = 'top'
+        newOff = rx > 0 ? Math.max(0, Math.round(rx - off - w)) : off
+      }
+      return { ...d, wall, offset: String(newOff) }
+    })
+
+    const nextPillars: EditablePillarSpec[] = (sys.pillars || []).map((p) => {
+      const px = Math.max(0, Number(p.x) || 0)
+      const py = Math.max(0, Number(p.y) || 0)
+      const pw = Math.max(50, Number(p.w) || 300)
+      const ph = Math.max(50, Number(p.h) || 300)
+      return {
+        ...p,
+        x: String(rx > 0 ? Math.max(0, Math.round(rx - px - pw)) : px),
+        y: String(ry > 0 ? Math.max(0, Math.round(ry - py - ph)) : py),
+      }
+    })
+
+    return {
+      ...sys,
+      doors: nextDoors,
+      pillars: nextPillars,
+      orientationPref: effOrient,
+      aisleSidePref: flipSide(effAisle),
+      handleSidePref: flipSide(effHandle),
+      selectedRankIdx: 0,
+    }
+  }
+
+  // 90 deg Clockwise: (x, y) -> (y, rx - x)
+  const nextDoors: EditableDoorSpec[] = (sys.doors || []).map((d) => {
+    const off = Math.max(0, Number(d.offset) || 0)
+    const w = Math.max(300, Number(d.width) || 900)
+    let wall: DoorWall = d.wall
+    let newOff = off
+    if (d.wall === 'left') {
+      wall = 'top'
+      newOff = off
+    } else if (d.wall === 'top') {
+      wall = 'right'
+      newOff = rx > 0 ? Math.max(0, Math.round(rx - off - w)) : off
+    } else if (d.wall === 'right') {
+      wall = 'bottom'
+      newOff = off
+    } else {
+      wall = 'left'
+      newOff = rx > 0 ? Math.max(0, Math.round(rx - off - w)) : off
+    }
+    return { ...d, wall, offset: String(newOff) }
+  })
+
+  const nextPillars: EditablePillarSpec[] = (sys.pillars || []).map((p) => {
+    const px = Math.max(0, Number(p.x) || 0)
+    const py = Math.max(0, Number(p.y) || 0)
+    const pw = Math.max(50, Number(p.w) || 300)
+    const ph = Math.max(50, Number(p.h) || 300)
+    return {
+      ...p,
+      x: String(py),
+      y: String(rx > 0 ? Math.max(0, Math.round(rx - px - pw)) : px),
+      w: String(ph),
+      h: String(pw),
+    }
+  })
+
+  const nextOrient: OrientationPref = effOrient === 'horizontal' ? 'vertical' : 'horizontal'
+  const nextAisle = effOrient === 'horizontal' ? effAisle : flipSide(effAisle)
+  const nextHandle = effOrient === 'horizontal' ? flipSide(effHandle) : effHandle
+
+  return {
+    ...sys,
+    roomX: hasRoom ? String(ry) : sys.roomY,
+    roomY: hasRoom ? String(rx) : sys.roomX,
+    doors: nextDoors,
+    pillars: nextPillars,
+    orientationPref: nextOrient,
+    aisleSidePref: nextAisle,
+    handleSidePref: nextHandle,
+    selectedRankIdx: 0,
+  }
+}
+
 export function loadLocalSavedCad(orgKey: string): SavedCadSnapshot[] {
   if (typeof window === 'undefined') return []
   try {

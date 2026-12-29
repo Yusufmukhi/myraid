@@ -11778,6 +11778,89 @@ async function runAllTests() {
     logResult(166, 'Internal Aisle (DFMU<->Door), Multi-Part DFFU Dual-Side Aisles & Post-Pillar Zone B', 'FAILED', (e as Error).message)
   }
 
+  // Test 167: CAD Drawing Rotation (90deg Clockwise x4 & 180deg Upward/Downward Flip)
+  try {
+    const failures167: string[] = []
+    const { rotateCadSystemState } = await import('../src/lib/cadStorage')
+
+    const startState: any = {
+      systemName: 'System A',
+      roomX: '6706',
+      roomY: '10973',
+      roomH: '3048',
+      systemHeightMm: '2200',
+      topClearMm: '40',
+      baseTrackMm: '160',
+      totalWidthInput: '',
+      doors: [{ wall: 'left', swing: 'inward', offset: '0', width: '900', gap: '150' }],
+      pillars: [{ x: '2000', y: '7200', w: '450', h: '450', label: 'P1' }],
+      autoBays: true,
+      allowedBays: [1170, 915, 750],
+      manualBayWidths: ['1170'],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'vertical',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      handleDepthMm: '200',
+      handleGapMm: '600',
+      backGapMm: '100',
+      sffuDepth: '330',
+      dfmuDepth: '610',
+      sfmuDepth: '475',
+      endUnitPref: 'sfmu',
+      manualDfmuQty: '5',
+      compartmentsPref: '5',
+      walkingMm: '900',
+      trackCount: '2',
+      trackSideOffset: '400',
+      selectedRankIdx: 0,
+    }
+
+    // 1. 180deg flip turns downward ('start') handles upward ('end'), bottom-left door -> top-right, and mirrors pillar
+    const flipped = rotateCadSystemState(startState, 180)
+    if (
+      flipped.handleSidePref !== 'end' ||
+      flipped.aisleSidePref !== 'end' ||
+      flipped.doors[0].wall !== 'right' ||
+      Number(flipped.doors[0].offset) !== 10973 - 900 ||
+      Number(flipped.pillars?.[0]?.x) !== 6706 - 2000 - 450 ||
+      Number(flipped.pillars?.[0]?.y) !== 10973 - 7200 - 450
+    ) {
+      failures167.push(`180deg flip mismatch: ${JSON.stringify({ h: flipped.handleSidePref, door: flipped.doors[0], pil: flipped.pillars?.[0] })}`)
+    }
+
+    // 2. 90deg clockwise x4 returns strictly to the starting dimensions, door wall/offset, pillar, and orientation
+    let rState = startState
+    for (let i = 0; i < 4; i++) rState = rotateCadSystemState(rState, 90)
+    if (
+      rState.roomX !== '6706' ||
+      rState.roomY !== '10973' ||
+      rState.doors[0].wall !== 'left' ||
+      rState.doors[0].offset !== '0' ||
+      rState.pillars?.[0]?.x !== '2000' ||
+      rState.pillars?.[0]?.y !== '7200' ||
+      rState.orientationPref !== 'vertical' ||
+      rState.handleSidePref !== 'start'
+    ) {
+      failures167.push(`90deg x4 round-trip mismatch: ${JSON.stringify({ rx: rState.roomX, ry: rState.roomY, d: rState.doors[0], p: rState.pillars?.[0], o: rState.orientationPref, h: rState.handleSidePref })}`)
+    }
+
+    const cadSrc167 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc167.includes('rotateCadSystemState') || !cadSrc167.includes('Flip Up/Down') || !cadSrc167.includes('Rotate 90°')) {
+      failures167.push('CadLayoutPage missing Rotate 90deg or Flip Up/Down toolbar controls')
+    }
+
+    if (failures167.length === 0) {
+      logResult(167, 'CAD Plan Rotation (90deg Clockwise x4 Round-Trip & 180deg Downward<->Upward Flip)', 'PASSED',
+        'Verified 180deg flip reverses handle side (down->up), door wall, & pillar coordinates, 90deg x4 returns identically, and CadLayoutPage toolbar buttons are wired.')
+    } else {
+      logResult(167, 'CAD Plan Rotation (90deg Clockwise x4 Round-Trip & 180deg Downward<->Upward Flip)', 'FAILED', failures167.join(' | '))
+    }
+  } catch (e) {
+    logResult(167, 'CAD Plan Rotation (90deg Clockwise x4 Round-Trip & 180deg Downward<->Upward Flip)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
