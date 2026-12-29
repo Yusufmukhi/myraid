@@ -64,6 +64,78 @@ export interface SavedCadSnapshot {
 }
 
 export const CAD_STORE_PREFIX = 'examcalc_saved_cad_layouts:'
+export const CAD_ACTIVE_SESSION_PREFIX = 'examcalc_active_cad_session:'
+export const CAD_CONSUMED_SEQ_PREFIX = 'examcalc_cad_consumed_seq:'
+
+export interface ActiveCadSessionState {
+  clientName: string
+  dwgNo: string
+  drawingName: string
+  activeSavedId: string | null
+  importQtnId: string
+  isFinalLocked: boolean
+  systems: CadSystemState[]
+  activeSysIdx: number
+  darkCad?: boolean
+  updatedAt: string
+}
+
+export function loadActiveCadSession(orgKey: string): ActiveCadSessionState | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(`${CAD_ACTIVE_SESSION_PREFIX}${orgKey}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.systems) || parsed.systems.length === 0) {
+      return null
+    }
+    return parsed as ActiveCadSessionState
+  } catch {
+    return null
+  }
+}
+
+export function saveActiveCadSession(orgKey: string, state: ActiveCadSessionState): void {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem(`${CAD_ACTIVE_SESSION_PREFIX}${orgKey}`, JSON.stringify(state))
+  } catch {
+    /* ignore quota errors */
+  }
+}
+
+export function clearActiveCadSession(orgKey: string): void {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.removeItem(`${CAD_ACTIVE_SESSION_PREFIX}${orgKey}`)
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+export function getLastConsumedCadLaunchSeq(orgKey: string): number {
+  if (typeof window === 'undefined') return 0
+  try {
+    return Number(sessionStorage.getItem(`${CAD_CONSUMED_SEQ_PREFIX}${orgKey}`) || 0) || 0
+  } catch {
+    return 0
+  }
+}
+
+export function markCadLaunchSeqConsumed(orgKey: string, seq: number): void {
+  if (typeof window === 'undefined') return
+  try {
+    sessionStorage.setItem(`${CAD_CONSUMED_SEQ_PREFIX}${orgKey}`, String(seq))
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+export function findLocalCadForProject(orgKey: string, projectId: string): SavedCadSnapshot | undefined {
+  if (!projectId) return undefined
+  const local = loadLocalSavedCad(orgKey)
+  return local.find((s) => s.id === `qtn_${projectId}` || s.qtnId === projectId)
+}
 
 export function loadLocalSavedCad(orgKey: string): SavedCadSnapshot[] {
   if (typeof window === 'undefined') return []

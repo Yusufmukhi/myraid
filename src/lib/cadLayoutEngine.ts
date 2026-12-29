@@ -1265,12 +1265,12 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   const ry2 = py0 + cfg.roomLengthY
 
   const ex0 = widePlan ? 7650 : Math.max(8200, px0 + cfg.roomWidthX + 1950)
-  const isoDrop = systemSpan * 0.5 + 980
   const isoX0 = widePlan ? 1950 : ex0
-  const isoY0 = Math.max(widePlan ? 2150 : 2950, Math.round(520 + isoDrop))
+  const isoY0 = widePlan ? 1500 : 1650
+  const isoTopY = isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
   const eyFloor = widePlan
     ? 2200
-    : Math.max(7850, isoY0 + cfg.heightMm + Math.round(dFull * 0.5) + 1250)
+    : Math.max(7850, isoTopY + 1350)
 
   const isoProjRight = isoX0 + (systemSpan + dFull) * Math.cos(Math.PI / 6) + 1200
   const elevRight = ex0 + systemSpan + 950
@@ -1348,21 +1348,11 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     dxf.line(rx2 + wallT, ry2, rx2 + wallT, ry2 + wallT, 'WALLS', 3)
   }
 
-  // Doors + Swing Arcs
+  // Doors + Swing Arcs (gap is used purely for collision/clearance solver; never rendered as a CAD box)
   cfg.doors.forEach((d, dIdx) => {
-    const z = getDoorSwingZone(d, cfg.roomWidthX, cfg.roomLengthY)
     const w = d.width
-    const gap = Math.max(0, Number(d.gap) || 0)
     const leaf = d.swing === 'double_inward' ? w * 0.5 : w
     const dCol = cfg.clashes.length > 0 && getDoorClearDepth(d) > 0 ? 1 : 3
-    if (gap > 0 && cfg.hasRoom) {
-      dxf.rect(rx1 + z.x1, ry1 + z.y1, z.x2 - z.x1, z.y2 - z.y1, 'DOORS', 4)
-      const gapTxtY =
-        d.wall === 'left' || d.wall === 'right'
-          ? ry1 + z.y2 - Math.min(110, gap * 0.45)
-          : ry1 + z.y1 + Math.max(110, (z.y2 - z.y1) * 0.16)
-      dxf.text(rx1 + (z.x1 + z.x2) / 2, gapTxtY, `GAP:${gap}`, 72, 'DOORS', { color: 4, hAlign: 1, vAlign: 2 })
-    }
     if (d.wall === 'left') {
       const dy1 = ry1 + d.offset
       const dy2 = dy1 + w
@@ -1436,9 +1426,6 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       }
       dxf.text((dx1 + dx2) / 2, ry1 + (d.swing !== 'outward' ? leaf * 0.55 : -w * 0.45), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     }
-    if (dIdx === 0 && cfg.hasRoom && gap > 0) {
-      /* kept inside optional door gap box */
-    }
   })
 
   const drawHandle3Arm = (bx: number, by: number, nx: number, ny: number, depthMm = cfg.handleDepthMm || 200) => {
@@ -1473,43 +1460,32 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
     }
   }
 
-  // Top-down operator figure standing at handle (copied from PLAN_LAYOUT_1935)
+  // Top-down operator figure standing at handle (exact PLAN MAN geometry from PLAN_LAYOUT_1726.dwg)
   const drawOperatorPlan = (ox: number, oy: number, nx: number, ny: number) => {
     const tx = -ny
     const ty = nx
-    dxf.circle(ox, oy, 98, 'DOORS', 2)
-    dxf.arc(ox - nx * 12, oy - ny * 12, 82, 0, 360, 'COMPACTOR_UNITS', 5)
+    const p = (alongN: number, alongT: number): [number, number] => [ox + nx * alongN + tx * alongT, oy + ny * alongN + ty * alongT]
+    // Head ellipse/circle + rear cap arc
+    dxf.circle(ox - nx * 8, oy - ny * 8, 86, 'DOORS', 2)
+    dxf.arc(ox - nx * 24, oy - ny * 24, 78, 0, 360, 'COMPACTOR_UNITS', 5)
+    // Back shoulders curve & collar
     const sPts: Array<[number, number]> = []
-    for (let a = -78; a <= 78; a += 18) {
+    for (let a = -82; a <= 82; a += 14) {
       const rad = (a * Math.PI) / 180
-      const alongN = -Math.cos(rad) * 140
-      const alongT = Math.sin(rad) * 205
-      sPts.push([ox + nx * alongN + tx * alongT, oy + ny * alongN + ty * alongT])
+      sPts.push(p(-Math.cos(rad) * 125 - 10, Math.sin(rad) * 195))
     }
     dxf.polyline(sPts, 'COMPACTOR_UNITS', false, 5)
-    // Bent left & right arms reaching to grip the handle
-    dxf.polyline(
-      [
-        [ox + tx * 185 - nx * 10, oy + ty * 185 - ny * 10],
-        [ox + tx * 155 + nx * 95, oy + ty * 155 + ny * 95],
-        [ox + tx * 65 + nx * 175, oy + ty * 65 + ny * 175],
-      ],
-      'COMPACTOR_UNITS',
-      false,
-      5,
-    )
-    dxf.polyline(
-      [
-        [ox - tx * 185 - nx * 10, oy - ty * 185 - ny * 10],
-        [ox - tx * 155 + nx * 95, oy - ty * 155 + ny * 95],
-        [ox - tx * 65 + nx * 175, oy - ty * 65 + ny * 175],
-      ],
-      'COMPACTOR_UNITS',
-      false,
-      5,
-    )
-    dxf.circle(ox + tx * 65 + nx * 178, oy + ty * 65 + ny * 178, 18, 'TEXT', 7)
-    dxf.circle(ox - tx * 65 + nx * 178, oy - ty * 65 + ny * 178, 18, 'TEXT', 7)
+    // Coat rear hem closing slightly behind shoulders
+    dxf.polyline([p(-28, -195), p(-95, -145), p(-95, 145), p(-28, 195)], 'COMPACTOR_UNITS', false, 5)
+    // Left & right forearms reaching forward to grip 3-arm handle
+    dxf.polyline([p(5, 185), p(95, 150), p(175, 65)], 'COMPACTOR_UNITS', false, 5)
+    dxf.polyline([p(5, 130), p(85, 105), p(165, 42)], 'COMPACTOR_UNITS', false, 5)
+    dxf.polyline([p(5, -185), p(95, -150), p(175, -65)], 'COMPACTOR_UNITS', false, 5)
+    dxf.polyline([p(5, -130), p(85, -105), p(165, -42)], 'COMPACTOR_UNITS', false, 5)
+    // Hands & nose pointer
+    dxf.circle(...p(178, 56), 17, 'TEXT', 7)
+    dxf.circle(...p(178, -56), 17, 'TEXT', 7)
+    dxf.circle(...p(85, 0), 10, 'TEXT', 7)
   }
 
   // Side-profile standing man in Front Elevation reaching to turn the handle (copied from PLAN_LAYOUT_1940 / 1935)
@@ -1724,15 +1700,11 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   dxf.text(planCenterX, planTitleY, 'PLAN', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(planCenterX - 340, planTitleY - 135, planCenterX + 340, planTitleY - 135, 'DIMENSIONS', 1)
 
-  // Front Elevation (matching PLAN_LAYOUT_1940 & 1935 + Standing Operator Silhouette)
+  // Front Elevation (matching PLAN_LAYOUT_1726.dwg & 1940/1935 — no TOP clearance drawn on sheet)
   const eyTrackTop = eyFloor + cfg.trackHeightMm
   const eyBaseTop = eyTrackTop + cfg.baseHeightMm
   const eyTop = eyFloor + cfg.heightMm
-  const eyCeiling = eyFloor + cfg.roomHeightH
 
-  if (cfg.topClearMm > 0 && cfg.hasRoomHeight) {
-    dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 240, eyTop, eyCeiling, `${cfg.topClearMm} TOP`, 'DIMENSIONS', 85, 3)
-  }
   dxf.line(ex0 - 100, eyFloor, ex0 + systemSpan + 100, eyFloor, 'TRACKS', 7)
   dxf.line(ex0 - 100, eyTrackTop, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
   dxf.rect(ex0 - 30, eyTrackTop, systemSpan + 60, cfg.baseHeightMm, 'ELEVATION', 5)
@@ -1764,76 +1736,162 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
   dxf.text(midBayX, eyFloor - 400, 'FRONT ELEVATION', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(midBayX - 1100, eyFloor - 535, midBayX + 1100, eyFloor - 535, 'DIMENSIONS', 1)
 
-  // Front Elevation Isometric (with shelves, index, mechanism box, handle & track callouts like 1940/1935)
+  // Front Elevation Isometric (replicated from PLAN_LAYOUT_1726.dwg ref_760k)
+  // b = bay span going UP-LEFT (-cos30, +sin30); d = unit depth going UP-RIGHT (+cos30, +sin30); z = vertical height
   const cos30 = Math.cos(Math.PI / 6)
   const sin30 = Math.sin(Math.PI / 6)
-  const iso = (u: number, v: number, z: number): [number, number] => [isoX0 + (u + v) * cos30, isoY0 + (v - u) * sin30 + z]
+  const isoRightBaseX = isoX0 + systemSpan * cos30
+  const iso = (b: number, d: number, z: number): [number, number] => [
+    isoRightBaseX + (d - b) * cos30,
+    isoY0 + (b + d) * sin30 + z,
+  ]
+  const zTr = cfg.trackHeightMm
   const zB = cfg.trackHeightMm + cfg.baseHeightMm
   const zT = cfg.heightMm
-  for (const vr of [-200, dFull + 200]) {
-    const a = iso(-150, vr, 0)
-    const b = iso(systemSpan + 150, vr, 0)
-    dxf.line(a[0], a[1], b[0], b[1], 'TRACKS', 7)
-  }
-  dxf.polyline([iso(0, 0, cfg.trackHeightMm), iso(systemSpan, 0, cfg.trackHeightMm), iso(systemSpan, 0, zB), iso(0, 0, zB)], 'ISOMETRIC', true, 5)
-  dxf.polyline([iso(0, 0, zB), iso(systemSpan, 0, zB), iso(systemSpan, 0, zT), iso(0, 0, zT)], 'ISOMETRIC', true, 5)
-  dxf.polyline([iso(0, 0, zT), iso(systemSpan, 0, zT), iso(systemSpan, dFull, zT), iso(0, dFull, zT)], 'ISOMETRIC', true, 5)
-  dxf.polyline([iso(systemSpan, 0, zB), iso(systemSpan, dFull, zB), iso(systemSpan, dFull, zT), iso(systemSpan, 0, zT)], 'ISOMETRIC', true, 5)
-  // Partition lines & inner 3D shelf recesses
-  dxf.line(...iso(0, dFull / 2, zT), ...iso(systemSpan, dFull / 2, zT), 'ISOMETRIC', 5)
-  for (let b = 1; b < numBays; b++) {
-    dxf.line(...iso(bayCum[b], 0, zB), ...iso(bayCum[b], 0, zT), 'ISOMETRIC', 5)
-    dxf.line(...iso(bayCum[b], 0, zT), ...iso(bayCum[b], dFull, zT), 'ISOMETRIC', 5)
-  }
-  for (let c = 1; c < cfg.compartments; c++) {
-    const cz = zB + c * cfg.compartmentPitchMm
-    dxf.line(...iso(0, 0, cz), ...iso(systemSpan, 0, cz), 'ISOMETRIC', 5)
-  }
-  for (let c = 0; c < cfg.compartments; c++) {
-    const czMid = zB + (c + 0.5) * cfg.compartmentPitchMm
-    const ptTxt = iso(systemSpan / 2, 0, czMid)
-    dxf.text(ptTxt[0], ptTxt[1], String(c + 1), 115, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  }
-  // 3-Arm Handle on Isometric right end face
-  const isoHub = iso(systemSpan + 120, dFull / 2, zB + cfg.bodyHeightMm * 0.44)
-  dxf.circle(isoHub[0], isoHub[1], 75, 'TRACKS', 7)
-  // Callouts matching 1940/1935: Index, Mechanism Box, Handle, Shelf, Trolley, Track
-  const isoMidSide = iso(systemSpan, dFull * 0.5, zB + cfg.bodyHeightMm * 0.55)
-  dxf.line(isoMidSide[0], isoMidSide[1], isoMidSide[0] + 450, isoMidSide[1] + 80, 'TEXT', 7)
-  dxf.text(isoMidSide[0] + 480, isoMidSide[1] + 80, 'Index', 85, 'TEXT', { vAlign: 2 })
-  dxf.line(isoHub[0], isoHub[1] + 75, isoHub[0] + 380, isoHub[1] + 190, 'TEXT', 7)
-  dxf.text(isoHub[0] + 410, isoHub[1] + 190, 'Mechanism Box', 85, 'TEXT', { vAlign: 2 })
-  dxf.line(isoHub[0], isoHub[1], isoHub[0] + 380, isoHub[1] - 110, 'TEXT', 7)
-  dxf.text(isoHub[0] + 410, isoHub[1] - 110, 'Handle', 85, 'TEXT', { vAlign: 2 })
-  const isoBasePt = iso(systemSpan * 0.85, 0, cfg.trackHeightMm + cfg.baseHeightMm * 0.5)
-  dxf.line(isoBasePt[0], isoBasePt[1], isoBasePt[0] + 350, isoBasePt[1] - 260, 'TEXT', 7)
-  dxf.text(isoBasePt[0] + 380, isoBasePt[1] - 260, 'Trolley', 85, 'TEXT', { vAlign: 2 })
-  const isoTrackPt = iso(systemSpan * 0.7, -200, 0)
-  dxf.line(isoTrackPt[0], isoTrackPt[1], isoTrackPt[0] + 350, isoTrackPt[1] - 240, 'TEXT', 7)
-  dxf.text(isoTrackPt[0] + 380, isoTrackPt[1] - 240, 'Track', 85, 'TEXT', { vAlign: 2 })
+  const postT = 32
+  const shelfT = 28
+  const shelfVisDepth = Math.min(270, Math.round(dFull * 0.45))
+  const lipH = Math.min(72, Math.round(cfg.compartmentPitchMm * 0.18))
 
-  const isoLowestCorner = iso(systemSpan, -200, 0)
-  const isoBotCenter = iso(systemSpan / 2, 0, 0)
-  const isoTitleY = Math.max(600, Math.min(isoLowestCorner[1], isoBotCenter[1]) - 520)
+  // Floor Guide Track Rails protruding past bay/unit footprint underneath trolley
+  const unitSpanTotal = Math.max(dFull, cfg.units.reduce((acc, u) => acc + u.depth, 0))
+  for (const bRail of [Math.min(220, systemSpan * 0.12), Math.max(240, systemSpan - Math.min(220, systemSpan * 0.12))]) {
+    dxf.line(...iso(bRail, -160, 0), ...iso(bRail, Math.min(dFull + 240, unitSpanTotal + 160), 0), 'TRACKS', 7)
+    dxf.line(...iso(bRail + 28, -160, 0), ...iso(bRail + 28, Math.min(dFull + 240, unitSpanTotal + 160), 0), 'TRACKS', 7)
+  }
+
+  // Base Trolley under main front unit (right end face + front lower plinth)
+  dxf.polyline([iso(0, 0, 0), iso(systemSpan, 0, 0), iso(systemSpan, 0, zB), iso(0, 0, zB)], 'ISOMETRIC', true, 5)
+  dxf.polyline([iso(0, 0, zTr), iso(systemSpan, 0, zTr)], 'ISOMETRIC', false, 5)
+  dxf.polyline([iso(0, 0, 0), iso(0, dFull, 0), iso(0, dFull, zB), iso(0, 0, zB)], 'ISOMETRIC', true, 5)
+  dxf.polyline([iso(0, 0, zTr), iso(0, dFull, zTr)], 'ISOMETRIC', false, 5)
+
+  // Right Side Cladding End Panel (b=0 face looking down-right) & Top Cap Panel
+  dxf.polyline([iso(0, 0, zB), iso(0, dFull, zB), iso(0, dFull, zT), iso(0, 0, zT)], 'ISOMETRIC', true, 5)
+  dxf.polyline([iso(0, 0, zT), iso(systemSpan, 0, zT), iso(systemSpan, dFull, zT), iso(0, dFull, zT)], 'ISOMETRIC', true, 5)
+  dxf.line(...iso(0, dFull / 2, zT), ...iso(systemSpan, dFull / 2, zT), 'ISOMETRIC', 5)
+
+  // Outer left gable post & Bay divider upright strips (32 mm post thickness)
+  for (let bi = 0; bi <= numBays; bi++) {
+    const bPos = bayCum[bi]
+    const bL = bi === numBays ? bPos - postT : bPos
+    const bR = bi === 0 ? bPos + postT : bi === numBays ? bPos : bPos + postT
+    dxf.polyline([iso(bL, 0, zB), iso(bR, 0, zB), iso(bR, 0, zT), iso(bL, 0, zT)], 'ISOMETRIC', true, 5)
+    if (bi > 0 && bi < numBays) {
+      dxf.line(...iso(bPos, 0, zT), ...iso(bPos, dFull, zT), 'ISOMETRIC', 5)
+    }
+  }
+
+  // Open Front Compartments with Recessed Interior Shelf Depth, Shelf Thickness, and Back/Front Lip
+  for (let c = 0; c <= cfg.compartments; c++) {
+    const cz = zB + c * cfg.compartmentPitchMm
+    if (c < cfg.compartments) {
+      dxf.line(...iso(0, 0, cz), ...iso(systemSpan, 0, cz), 'ISOMETRIC', 5)
+      if (c > 0) dxf.line(...iso(0, 0, cz - shelfT), ...iso(systemSpan, 0, cz - shelfT), 'ISOMETRIC', 5)
+      for (let bi = 0; bi < numBays; bi++) {
+        const bA = bayCum[bi] + (bi === 0 ? postT : postT)
+        const bB = bayCum[bi + 1] - (bi === numBays - 1 ? postT : 0)
+        if (bB - bA > 120) {
+          // Recessed interior back-wall floor corner inside each compartment
+          dxf.line(...iso(bB, 0, cz), ...iso(bB, shelfVisDepth, cz), 'ISOMETRIC', 1)
+          dxf.line(...iso(bB, shelfVisDepth, cz), ...iso(bA, shelfVisDepth, cz), 'ISOMETRIC', 1)
+          dxf.line(...iso(bB, shelfVisDepth, cz), ...iso(bB, shelfVisDepth, cz + lipH), 'ISOMETRIC', 1)
+        }
+      }
+      // Compartment index numbers centered in front bay (1..N)
+      const ptTxt = iso(bayCum[Math.min(1, numBays)] * 0.5, 0, cz + cfg.compartmentPitchMm * 0.5)
+      dxf.text(ptTxt[0], ptTxt[1], String(c + 1), 115, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+    }
+  }
+
+  // Vertical Drive Mechanism Cover Column protruding on Right Side Cladding (b = 0 face, centered along depth d)
+  const covD1 = Math.max(80, Math.round(dFull * 0.5 - 105))
+  const covD2 = Math.min(dFull - 80, covD1 + 210)
+  const covZ2 = zT - Math.round(cfg.bodyHeightMm * 0.04)
+  const covOut = 35
+  dxf.polyline([iso(-covOut, covD1, zB), iso(-covOut, covD2, zB), iso(-covOut, covD2, covZ2), iso(-covOut, covD1, covZ2)], 'TRACKS', true, 7)
+  dxf.line(...iso(0, covD1, zB), ...iso(-covOut, covD1, zB), 'TRACKS', 7)
+  dxf.line(...iso(0, covD1, covZ2), ...iso(-covOut, covD1, covZ2), 'TRACKS', 7)
+  dxf.line(...iso(0, covD2, covZ2), ...iso(-covOut, covD2, covZ2), 'TRACKS', 7)
+  dxf.line(...iso(-covOut, covD1 + 35, zB), ...iso(-covOut, covD1 + 35, covZ2), 'TRACKS', 7)
+
+  // 3-Arm Isometric Operating Handle on Drive Mechanism Cover
+  const hCenterZ = zB + Math.round(cfg.bodyHeightMm * 0.44)
+  const hCenterD = Math.round((covD1 + covD2) * 0.5)
+  const isoHub = iso(-covOut - 65, hCenterD, hCenterZ)
+  const hNeckStart = iso(-covOut, hCenterD, hCenterZ)
+  dxf.line(hNeckStart[0], hNeckStart[1], isoHub[0], isoHub[1], 'TRACKS', 7)
+  dxf.circle(isoHub[0], isoHub[1], 30, 'TRACKS', 7)
+  for (const angDeg of [15, 135, 255]) {
+    const rad = (angDeg * Math.PI) / 180
+    const kx = isoHub[0] + Math.cos(rad) * 115
+    const ky = isoHub[1] + Math.sin(rad) * 115
+    dxf.line(isoHub[0], isoHub[1], kx, ky, 'TRACKS', 7)
+    dxf.circle(kx, ky, 16, 'TRACKS', 7)
+  }
+
+  // Index Holder Plate on Right Cladding near Upper Drive Zone
+  const idxD1 = Math.max(20, covD1 - 140)
+  const idxD2 = Math.max(idxD1 + 85, covD1 - 25)
+  const idxZ1 = zB + Math.round(cfg.bodyHeightMm * 0.56)
+  const idxZ2 = idxZ1 + 190
+  dxf.polyline([iso(-8, idxD1, idxZ1), iso(-8, idxD2, idxZ1), iso(-8, idxD2, idxZ2), iso(-8, idxD1, idxZ2)], 'TEXT', true, 7)
+
+  // Callouts matching PLAN_LAYOUT_1726.dwg / 1940: Index, Mechanism Box, Handle, Shelf, Trolley, Track
+  const isoIdxPt = iso(-8, (idxD1 + idxD2) / 2, (idxZ1 + idxZ2) / 2)
+  dxf.line(isoIdxPt[0], isoIdxPt[1], isoIdxPt[0] + 420, isoIdxPt[1] + 180, 'TEXT', 7)
+  dxf.text(isoIdxPt[0] + 450, isoIdxPt[1] + 180, 'Index', 88, 'TEXT', { vAlign: 2 })
+
+  const isoMechPt = iso(-covOut, covD2, zB + cfg.bodyHeightMm * 0.72)
+  dxf.line(isoMechPt[0], isoMechPt[1], isoMechPt[0] + 380, isoMechPt[1] + 140, 'TEXT', 7)
+  dxf.text(isoMechPt[0] + 410, isoMechPt[1] + 140, 'Mechanism Box', 88, 'TEXT', { vAlign: 2 })
+
+  dxf.line(isoHub[0], isoHub[1], isoHub[0] + 380, isoHub[1] - 90, 'TEXT', 7)
+  dxf.text(isoHub[0] + 410, isoHub[1] - 90, 'Handle', 88, 'TEXT', { vAlign: 2 })
+
+  const isoBasePt = iso(0, dFull * 0.65, Math.round(cfg.trackHeightMm + cfg.baseHeightMm * 0.5))
+  dxf.line(isoBasePt[0], isoBasePt[1], isoBasePt[0] + 360, isoBasePt[1] - 210, 'TEXT', 7)
+  dxf.text(isoBasePt[0] + 390, isoBasePt[1] - 210, 'Trolley', 88, 'TEXT', { vAlign: 2 })
+
+  const isoTrackPt = iso(Math.min(220, systemSpan * 0.12), -140, 0)
+  dxf.line(isoTrackPt[0], isoTrackPt[1], isoTrackPt[0] + 380, isoTrackPt[1] - 220, 'TEXT', 7)
+  dxf.text(isoTrackPt[0] + 410, isoTrackPt[1] - 220, 'Track', 88, 'TEXT', { vAlign: 2 })
+
+  const isoLowestCorner = iso(0, 0, 0)
+  const isoBotCenter = iso(systemSpan * 0.45, 0, 0)
+  const isoTitleY = Math.max(600, Math.min(isoLowestCorner[1], isoBotCenter[1]) - 540)
   dxf.text(isoBotCenter[0], isoTitleY, 'FRONT ELEVATION ISOMETRIC', 195, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(isoBotCenter[0] - 1500, isoTitleY - 135, isoBotCenter[0] + 1500, isoTitleY - 135, 'DIMENSIONS', 1)
 
-  // BOX FILE Isometric Inset Diagram (350 H x 290 D x 85 W mm, matching 1940/1935)
+  // BOX FILE Isometric Inset Diagram (350 H x 290 D x 85 W mm — exact replica of PLAN_LAYOUT_1726.dwg with beveled inner top rim, spine ruled label + oval finger hole)
   const bfX = boxFileX
   const bfY = widePlan ? 6800 : 5400
-  const bfS = 2.6
+  const bfS = 2.35
   const bfIso = (u: number, v: number, z: number): [number, number] => [
     bfX + (u + v) * cos30 * bfS,
     bfY + (v - u) * sin30 * bfS + z * bfS,
   ]
+  // Front 85mm spine face (going down-right along +u), Right 290mm side face (going up-right along +v), and Top open U-rim
   dxf.polyline([bfIso(0, 0, 0), bfIso(85, 0, 0), bfIso(85, 0, 350), bfIso(0, 0, 350)], 'TEXT', true, 7)
-  dxf.polyline([bfIso(0, 0, 350), bfIso(85, 0, 350), bfIso(85, 290, 350), bfIso(0, 290, 350)], 'TEXT', true, 7)
   dxf.polyline([bfIso(85, 0, 0), bfIso(85, 290, 0), bfIso(85, 290, 350), bfIso(85, 0, 350)], 'TEXT', true, 7)
-  const bfHole = bfIso(42, 0, 95)
-  dxf.circle(bfHole[0], bfHole[1], 16 * bfS, 'TEXT', 7)
-  dxf.dimH(bfIso(0, 0, -50)[0], bfIso(85, 0, -50)[0], bfIso(0, 0, -50)[1], bfIso(0, 0, -50)[1] - 120, '85', 'DIMENSIONS', 80, 1)
-  dxf.dimV(bfIso(85, 290, 0)[0], bfIso(85, 290, 0)[0] + 150, bfIso(85, 290, 0)[1], bfIso(85, 290, 350)[1], '350', 'DIMENSIONS', 80, 1)
-  dxf.text(bfX + 180, bfY - 260, '290', 80, 'DIMENSIONS', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.polyline([bfIso(0, 0, 350), bfIso(85, 0, 350), bfIso(85, 290, 350), bfIso(0, 290, 350)], 'TEXT', true, 7)
+  // Beveled inner cardboard wall thickness at top (7mm wall inset + inner vertical drop)
+  dxf.polyline([bfIso(5, 5, 350), bfIso(80, 5, 350), bfIso(80, 285, 350), bfIso(5, 285, 350)], 'DIMENSIONS', true, 1)
+  dxf.line(...bfIso(5, 285, 350), ...bfIso(5, 285, 250), 'DIMENSIONS', 1)
+  // Upper Spine Document Label Window + 6 ruled lines on the 85mm spine
+  dxf.polyline([bfIso(10, 0, 145), bfIso(75, 0, 145), bfIso(75, 0, 330), bfIso(10, 0, 330)], 'TEXT', true, 7)
+  for (let rl = 0; rl < 6; rl++) {
+    const rz = 172 + rl * 24
+    dxf.line(...bfIso(16, 0, rz), ...bfIso(69, 0, rz), 'TEXT', 7)
+  }
+  // Oval Finger Pull Hole & Outer Trim Ring near bottom of 85mm spine
+  const bfHoleC = bfIso(42.5, 0, 72)
+  dxf.circle(bfHoleC[0], bfHoleC[1], 14 * bfS, 'TEXT', 7)
+  dxf.circle(bfHoleC[0], bfHoleC[1], 18 * bfS, 'TEXT', 7)
+  // Exact dimensions: 85 (bottom spine), 290 (bottom depth), 350 (right height)
+  dxf.dimH(bfIso(0, 0, -45)[0], bfIso(85, 0, -45)[0], bfIso(0, 0, -45)[1], bfIso(0, 0, -45)[1] - 110, '85', 'DIMENSIONS', 80, 1)
+  dxf.dimV(bfIso(85, 290, 0)[0], bfIso(85, 290, 0)[0] + 145, bfIso(85, 290, 0)[1], bfIso(85, 290, 350)[1], '350', 'DIMENSIONS', 80, 1)
+  dxf.text(bfIso(85, 145, -75)[0] + 60, bfIso(85, 145, -75)[1], '290', 80, 'DIMENSIONS', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.text(bfX + 240, bfY - 520, 'BOX FILE', 175, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(bfX - 180, bfY - 640, bfX + 660, bfY - 640, 'DIMENSIONS', 1)
 

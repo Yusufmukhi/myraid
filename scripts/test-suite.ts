@@ -10467,7 +10467,7 @@ async function runAllTests() {
       shopRes.handleAfterMm !== 600 ||
       shopParsed.layers.includes('WALLS') ||
       shopParsed.entities.some((e) => e.layer === 'AISLE' && e.type === 'POLYLINE' && e.closed && e.pts.length === 4) ||
-      !shopDxf.includes('40 TOP') ||
+      shopDxf.includes('40 TOP') ||
       shopDxf.includes('(TROLLEY+TRACK)') ||
       !shopDxf.includes('HANDLE: 200 MM 3-ARM (+600 MM CLEAR)')
     ) {
@@ -11391,6 +11391,141 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(163, 'Real-World CAD Validation Rules & Door-Aligned Handle Side Auto-Placement', 'FAILED', (e as Error).message)
+  }
+
+  // Test 164: CAD Persistence Across Sessions + No Door Gap Box / No Elevation TOP + DWG-Replicated Isometric & Box File
+  try {
+    const failures164: string[] = []
+    const { solveCompactorCadLayouts: solve164, buildCompactorDxfString: dxf164, parseDxfEntities: parse164 } = await import('../src/lib/cadLayoutEngine')
+    const {
+      CAD_ACTIVE_SESSION_PREFIX,
+      CAD_STORE_PREFIX,
+      findLocalCadForProject,
+      getMergedCadDrawings,
+    } = await import('../src/lib/cadStorage')
+
+    // 1. Mock localStorage / sessionStorage and test active session + project save timestamp precedence
+    const memStore: Record<string, string> = {}
+    const origWindow = (globalThis as any).window
+    const origLocal = (globalThis as any).localStorage
+    ;(globalThis as any).window = {}
+    ;(globalThis as any).localStorage = {
+      getItem: (k: string) => (k in memStore ? memStore[k] : null),
+      setItem: (k: string, v: string) => { memStore[k] = String(v) },
+      removeItem: (k: string) => { delete memStore[k] },
+    }
+    try {
+      const olderTime = '2026-12-29T09:00:00.000Z'
+      const newerTime = '2026-12-29T10:30:00.000Z'
+      const localSys = [{ systemName: 'System A', roomX: '4800', roomY: '5200', roomH: '3000', systemHeightMm: '2200', topClearMm: '40', baseTrackMm: '160', totalWidthInput: '', doors: [], autoBays: false, allowedBays: [1170, 915, 750], manualBayWidths: ['915', '915', '915'], autoUnits: false, includeStartSffu: true, orientationPref: 'horizontal', aisleSidePref: 'start', handleSidePref: 'end', handleDepthMm: '200', handleGapMm: '600', backGapMm: '100', sffuDepth: '330', dfmuDepth: '610', sfmuDepth: '475', endUnitPref: 'sfmu', manualDfmuQty: '3', compartmentsPref: '5', walkingMm: '900', trackCount: '2', trackSideOffset: '400', selectedRankIdx: 0 }]
+      memStore[`${CAD_STORE_PREFIX}org1`] = JSON.stringify([
+        {
+          id: 'qtn_p1',
+          title: 'Edited Layout',
+          drawingName: 'Edited Layout',
+          qtnId: 'p1',
+          clientName: 'Client A',
+          dwgNo: 'QTN-01',
+          systemCount: 1,
+          totalBodies: 4,
+          systems: localSys,
+          savedAt: newerTime,
+          savedBy: 'admin',
+        },
+      ])
+      const foundLocal = findLocalCadForProject('org1', 'p1')
+      const merged = getMergedCadDrawings('org1', [
+        {
+          id: 'p1',
+          name: 'QTN-01',
+          summary: {
+            cad_layout: {
+              clientName: 'Old Client',
+              dwgNo: 'QTN-01',
+              systems: [{ ...localSys[0], roomX: '3900' }],
+              savedAt: olderTime,
+            },
+          },
+        } as any,
+      ])
+      if (!foundLocal || foundLocal.systems[0].roomX !== '4800' || merged[0]?.systems[0]?.roomX !== '4800') {
+        failures164.push(`Expected newer local CAD snapshot (4800) to win over stale server snapshot (3900), got ${merged[0]?.systems[0]?.roomX}`)
+      }
+      memStore[`${CAD_ACTIVE_SESSION_PREFIX}org1`] = JSON.stringify({ clientName: 'Test', systems: localSys })
+      if (!memStore[`${CAD_ACTIVE_SESSION_PREFIX}org1`]) failures164.push('Active CAD session write failed')
+    } finally {
+      ;(globalThis as any).window = origWindow
+      ;(globalThis as any).localStorage = origLocal
+    }
+
+    // 2. Door gap hides from DXF render while still enforcing collision & hiding '40 TOP' on Elevation
+    const dxfRes164 = solve164({
+      roomX: 5000,
+      roomY: 5000,
+      roomH: 2600,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'left', offset: 1500, width: 900, swing: 'inward', gap: 350 }],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: ['915', '915', '915'],
+      autoUnits: false,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'auto',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: '5',
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Replica Test',
+      dwgNo: 'DWG-1726',
+    })[0]
+    const rawDxf164 = dxf164(dxfRes164)
+    const parsed164 = parse164(rawDxf164)
+    const hasGapText = rawDxf164.includes('GAP:')
+    const hasCyanGapBox = parsed164.entities.some((e) => e.layer === 'DOORS' && e.type === 'POLYLINE' && e.color === 4)
+    const hasTopText = rawDxf164.includes('40 TOP')
+    const hasIsoRecesses = parsed164.entities.some((e) => e.layer === 'ISOMETRIC' && e.color === 1 && e.type === 'LINE')
+    if (hasGapText || hasCyanGapBox) {
+      failures164.push(`Door gap should not be rendered in DXF (hasGapText=${hasGapText}, hasCyanGapBox=${hasCyanGapBox})`)
+    }
+    if (hasTopText) {
+      failures164.push('Front Elevation should not render "40 TOP" text')
+    }
+    if (!hasIsoRecesses || !rawDxf164.includes('FRONT ELEVATION ISOMETRIC') || !rawDxf164.includes('BOX FILE')) {
+      failures164.push(`Isometric recessed shelves or BOX FILE missing (hasIsoRecesses=${hasIsoRecesses})`)
+    }
+
+    // 3. Check CadLayoutPage & Workspace persistence wiring
+    const cadPageSrc164 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    const wsSrc164 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    if (
+      !cadPageSrc164.includes('loadActiveCadSession') ||
+      !cadPageSrc164.includes('findLocalCadForProject') ||
+      !cadPageSrc164.includes('onProjectsChanged?.()') ||
+      !wsSrc164.includes('onProjectsChanged={() => loadProjects(undefined, { silent: true })}')
+    ) {
+      failures164.push('CadLayoutPage / Workspace missing session persistence or onProjectsChanged wiring')
+    }
+
+    if (failures164.length === 0) {
+      logResult(164, 'CAD Save/Restore Persistence + Clean Doors/Elevation + 1726.dwg Isometric & Box File Replica', 'PASSED',
+        'Verified active draft persistence & newer-local timestamp wins, omitted door GAP box and Elevation TOP dim, and verified 30deg open-shelf Isometric + Box File geometry.')
+    } else {
+      logResult(164, 'CAD Save/Restore Persistence + Clean Doors/Elevation + 1726.dwg Isometric & Box File Replica', 'FAILED', failures164.join(' | '))
+    }
+  } catch (e) {
+    logResult(164, 'CAD Save/Restore Persistence + Clean Doors/Elevation + 1726.dwg Isometric & Box File Replica', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

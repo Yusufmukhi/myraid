@@ -24,8 +24,15 @@ import {
 } from '../../lib/cadLayoutEngine'
 import { downloadCadPdf } from '../../lib/cadPdfExport'
 import {
+  ActiveCadSessionState,
   CadSystemState,
+  clearActiveCadSession,
+  findLocalCadForProject,
+  getLastConsumedCadLaunchSeq,
+  loadActiveCadSession,
   loadLocalSavedCad,
+  markCadLaunchSeqConsumed,
+  saveActiveCadSession,
   saveLocalSavedCad,
   SavedCadSnapshot,
 } from '../../lib/cadStorage'
@@ -41,11 +48,12 @@ interface Props {
   currentProject: Project | null
   savedClients?: SavedClient[]
   templates?: Template[]
-  launchTarget?: { projectId?: string; cadId?: string; seq: number } | null
+  launchTarget?: { projectId?: string; cadId?: string; isBlank?: boolean; seq: number } | null
   onOpenProject?: (projectId: string) => void
   onNavigateDrawings?: () => void
   onActiveCadChange?: (name: string | null) => void
   onDrawingsChanged?: () => void
+  onProjectsChanged?: () => void | Promise<void>
   onCreateQuotationFromCad?: (payload: {
     name: string
     clientId?: string
@@ -185,6 +193,7 @@ export function CadLayoutPage({
   onNavigateDrawings,
   onActiveCadChange,
   onDrawingsChanged,
+  onProjectsChanged,
   onCreateQuotationFromCad,
   sidebarHidden = false,
   onToggleSidebar,
@@ -193,13 +202,25 @@ export function CadLayoutPage({
   const resolvedOrgId = orgId || currentProject?.org_id || projects[0]?.org_id || 'default'
   const [controlsHidden, setControlsHidden] = useState(false)
 
-  const [clientName, setClientName] = useState('')
-  const [dwgNo, setDwgNo] = useState('')
-  const [drawingName, setDrawingName] = useState('')
-  const [activeSavedId, setActiveSavedId] = useState<string | null>(null)
-  const [isFinalLocked, setIsFinalLocked] = useState(false)
-  const [systems, setSystems] = useState<CadSystemState[]>(() => [createDefaultSystemState(0, 'System A')])
-  const [activeSysIdx, setActiveSysIdx] = useState(0)
+  const initialRestoredSession: ActiveCadSessionState | null = useMemo(() => {
+    // Only restore previous tab-session draft immediately when no fresh launchTarget overrides it
+    if (launchTarget?.seq && launchTarget.seq !== getLastConsumedCadLaunchSeq(resolvedOrgId)) {
+      return null
+    }
+    return loadActiveCadSession(resolvedOrgId)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [clientName, setClientName] = useState(() => initialRestoredSession?.clientName || '')
+  const [dwgNo, setDwgNo] = useState(() => initialRestoredSession?.dwgNo || '')
+  const [drawingName, setDrawingName] = useState(() => initialRestoredSession?.drawingName || '')
+  const [activeSavedId, setActiveSavedId] = useState<string | null>(() => initialRestoredSession?.activeSavedId ?? null)
+  const [isFinalLocked, setIsFinalLocked] = useState(() => Boolean(initialRestoredSession?.isFinalLocked))
+  const [systems, setSystems] = useState<CadSystemState[]>(() =>
+    initialRestoredSession?.systems?.length ? initialRestoredSession.systems : [createDefaultSystemState(0, 'System A')],
+  )
+  const [activeSysIdx, setActiveSysIdx] = useState(() =>
+    initialRestoredSession ? Math.max(0, Math.min(initialRestoredSession.activeSysIdx || 0, Math.max(0, initialRestoredSession.systems.length - 1))) : 0,
+  )
 
   const [downloadChoiceModal, setDownloadChoiceModal] = useState<'pdf' | 'dxf' | null>(null)
   const [showLoadQtnModal, setShowLoadQtnModal] = useState(false)
@@ -210,13 +231,13 @@ export function CadLayoutPage({
   const [qtnTemplateIdInput, setQtnTemplateIdInput] = useState('')
   const [creatingQtn, setCreatingQtn] = useState(false)
 
-  const [darkCad, setDarkCad] = useState(true)
+  const [darkCad, setDarkCad] = useState(() => (initialRestoredSession?.darkCad !== undefined ? Boolean(initialRestoredSession.darkCad) : true))
   const [activeCamMode, setActiveCamMode] = useState<CamMode>('plan')
   const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(new Set())
   const [importedDxfStr, setImportedDxfStr] = useState<string | null>(null)
   const [importedFileName, setImportedFileName] = useState<string | null>(null)
 
-  const [importQtnId, setImportQtnId] = useState<string>(currentProject?.id || '')
+  const [importQtnId, setImportQtnId] = useState<string>(() => initialRestoredSession?.importQtnId ?? currentProject?.id ?? '')
   const [loadingQtn, setLoadingQtn] = useState(false)
   const [savingLayout, setSavingLayout] = useState(false)
   const [savedLayouts, setSavedLayouts] = useState<SavedCadSnapshot[]>(() => loadLocalSavedCad(resolvedOrgId))
@@ -233,6 +254,22 @@ export function CadLayoutPage({
     const label = drawingName.trim() || dwgNo.trim() || clientName.trim() || null
     onActiveCadChange?.(label)
   }, [drawingName, dwgNo, clientName, onActiveCadChange])
+
+  // Continuously persist active CAD Studio draft so tab switches never wipe edited or saved fields
+  useEffect(() => {
+    saveActiveCadSession(resolvedOrgId, {
+      clientName,
+      dwgNo,
+      drawingName,
+      activeSavedId,
+      importQtnId,
+      isFinalLocked,
+      systems,
+      activeSysIdx,
+      darkCad,
+      updatedAt: new Date().toISOString(),
+    })
+  }, [resolvedOrgId, clientName, dwgNo, drawingName, activeSavedId, importQtnId, isFinalLocked, systems, activeSysIdx, darkCad])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -610,7 +647,7 @@ export function CadLayoutPage({
     setActiveSysIdx(0)
   }
 
-  const handleStartNewBlankDrawing = () => {
+  const handleStartNewBlankDrawing = (silent?: unknown) => {
     setImportQtnId('')
     setImportedDxfStr(null)
     setImportedFileName(null)
@@ -621,25 +658,50 @@ export function CadLayoutPage({
     setIsFinalLocked(false)
     setSystems([createDefaultSystemState(0, 'System A')])
     setActiveSysIdx(0)
-    toast('Started a fresh editable CAD drawing.')
+    clearActiveCadSession(resolvedOrgId)
+    if (silent !== true) toast('Started a fresh editable CAD drawing.')
   }
 
   const applyAllSystemsFromQtn = (proj: Project, ignoreSavedCad = false) => {
     const savedOnProj = proj.summary?.cad_layout
-    if (!ignoreSavedCad && savedOnProj && Array.isArray(savedOnProj.systems) && savedOnProj.systems.length > 0) {
-      setClientName(String(savedOnProj.clientName ?? resolveProjectClientName(proj) ?? ''))
-      setDwgNo(String(savedOnProj.dwgNo ?? proj.summary?.client_info?.qtn_no ?? proj.name ?? ''))
-      setDrawingName(String(savedOnProj.drawingName ?? ''))
-      setActiveSavedId(proj.id ? `qtn_${proj.id}` : null)
-      setIsFinalLocked(Boolean(savedOnProj.isFinal))
-      setSystems(savedOnProj.systems)
-      setActiveSysIdx(0)
-      toast(
-        savedOnProj.isFinal
-          ? `Opened Final Saved CAD drawing (read-only) for ${proj.summary?.client_info?.qtn_no || proj.name}`
-          : `Loaded saved CAD layout (click ↻ Fresh QTN to re-fetch QTN values)`,
-      )
-      return
+    const localMatch = findLocalCadForProject(resolvedOrgId, proj.id)
+    const serverTime = savedOnProj?.savedAt ? new Date(savedOnProj.savedAt).getTime() : 0
+    const localTime = localMatch?.savedAt ? new Date(localMatch.savedAt).getTime() : 0
+    const hasServer = Boolean(savedOnProj && Array.isArray(savedOnProj.systems) && savedOnProj.systems.length > 0)
+    const hasLocal = Boolean(localMatch && Array.isArray(localMatch.systems) && localMatch.systems.length > 0)
+
+    if (!ignoreSavedCad && (hasServer || hasLocal)) {
+      const useLocal = hasLocal && (!hasServer || (localTime >= serverTime && !(savedOnProj?.isFinal && !localMatch?.isFinal)))
+      if (useLocal && localMatch) {
+        setClientName(String(localMatch.clientName || resolveProjectClientName(proj) || ''))
+        setDwgNo(String(localMatch.dwgNo || proj.summary?.client_info?.qtn_no || proj.name || ''))
+        setDrawingName(String(localMatch.drawingName || localMatch.title || ''))
+        setActiveSavedId(localMatch.id)
+        setIsFinalLocked(Boolean(localMatch.isFinal))
+        setSystems(localMatch.systems)
+        setActiveSysIdx(0)
+        toast(
+          localMatch.isFinal
+            ? `Opened Final Saved CAD drawing (read-only) for ${proj.summary?.client_info?.qtn_no || proj.name}`
+            : `Loaded saved CAD layout (click ↻ Fresh QTN to re-fetch QTN values)`,
+        )
+        return
+      }
+      if (hasServer && savedOnProj) {
+        setClientName(String(savedOnProj.clientName ?? resolveProjectClientName(proj) ?? ''))
+        setDwgNo(String(savedOnProj.dwgNo ?? proj.summary?.client_info?.qtn_no ?? proj.name ?? ''))
+        setDrawingName(String(savedOnProj.drawingName ?? ''))
+        setActiveSavedId(proj.id ? `qtn_${proj.id}` : null)
+        setIsFinalLocked(Boolean(savedOnProj.isFinal))
+        setSystems(savedOnProj.systems)
+        setActiveSysIdx(0)
+        toast(
+          savedOnProj.isFinal
+            ? `Opened Final Saved CAD drawing (read-only) for ${proj.summary?.client_info?.qtn_no || proj.name}`
+            : `Loaded saved CAD layout (click ↻ Fresh QTN to re-fetch QTN values)`,
+        )
+        return
+      }
     }
     if (ignoreSavedCad && savedOnProj?.isFinal) {
       toast('This quotation has a Final Saved CAD drawing which is locked.', 'err')
@@ -747,10 +809,33 @@ export function CadLayoutPage({
 
   useEffect(() => {
     if (!launchTarget?.seq) return
+    if (launchTarget.seq === getLastConsumedCadLaunchSeq(resolvedOrgId)) return
+    markCadLaunchSeqConsumed(resolvedOrgId, launchTarget.seq)
+
+    if (launchTarget.isBlank) {
+      handleStartNewBlankDrawing(true)
+      return
+    }
     if (launchTarget.cadId) {
       const latestSaved = loadLocalSavedCad(resolvedOrgId)
       const foundSnap = latestSaved.find((s) => s.id === launchTarget.cadId) || savedLayouts.find((s) => s.id === launchTarget.cadId)
       if (foundSnap) {
+        // Also compare with linked server project in case another device saved a newer snapshot
+        const linkedSrvProj = foundSnap.qtnId ? projects.find((p) => p.id === foundSnap.qtnId) : undefined
+        const srvCad = linkedSrvProj?.summary?.cad_layout
+        const srvTime = srvCad?.savedAt ? new Date(srvCad.savedAt).getTime() : 0
+        const locTime = foundSnap.savedAt ? new Date(foundSnap.savedAt).getTime() : 0
+        if (srvCad && Array.isArray(srvCad.systems) && srvCad.systems.length > 0 && (srvTime > locTime || (srvCad.isFinal && !foundSnap.isFinal))) {
+          setClientName(String(srvCad.clientName ?? foundSnap.clientName ?? ''))
+          setDwgNo(String(srvCad.dwgNo ?? foundSnap.dwgNo ?? ''))
+          setDrawingName(String(srvCad.drawingName ?? foundSnap.drawingName ?? foundSnap.title ?? ''))
+          setActiveSavedId(foundSnap.id)
+          setIsFinalLocked(Boolean(srvCad.isFinal))
+          setSystems(srvCad.systems)
+          setImportQtnId(foundSnap.qtnId || '')
+          setActiveSysIdx(0)
+          return
+        }
         setClientName(foundSnap.clientName || '')
         setDwgNo(foundSnap.dwgNo || '')
         setDrawingName(foundSnap.drawingName || foundSnap.title || '')
@@ -826,8 +911,17 @@ export function CadLayoutPage({
       })
 
       let persistedToQtn = false
+      let qtnSyncErr = ''
       if (importQtnId && resolvedOrgId !== 'default') {
+        let acquiredTempLock = false
         try {
+          if (!currentProject || currentProject.id !== importQtnId) {
+            const lockRes = await api.projectAcquireLock(session.token, importQtnId).catch(() => null)
+            if (lockRes && !lockRes.acquired) {
+              throw new Error(`Quotation is currently open by @${lockRes.locked_by_username || 'another user'}.`)
+            }
+            acquiredTempLock = Boolean(lockRes?.acquired)
+          }
           const fullProj = await api.projectGet(session.token, importQtnId)
           const nextSummary = {
             ...(fullProj.summary || {}),
@@ -854,8 +948,13 @@ export function CadLayoutPage({
             `${finalize ? 'Final Saved (Locked)' : 'Saved'} CAD Layout "${title}" (${summaryLines.join(' | ')})`,
           )
           persistedToQtn = true
-        } catch {
-          /* Fall back cleanly to org Activity Log if project lock/permission blocks projectUpdate */
+          await onProjectsChanged?.()
+        } catch (err) {
+          qtnSyncErr = (err as Error)?.message || 'QTN sync failed'
+        } finally {
+          if (acquiredTempLock) {
+            void api.projectReleaseLock(session.token, importQtnId).catch(() => {})
+          }
         }
       }
 
@@ -887,7 +986,9 @@ export function CadLayoutPage({
           ? `🔒 Final Saved "${title}" — drawing is now locked against edits.`
           : persistedToQtn
             ? `Saved CAD layout "${title}" to Quotation & Activity Log.`
-            : `Saved CAD draft "${title}" (${systems.length} Sys, ${totalBodies} Body) & logged.`,
+            : qtnSyncErr
+              ? `Saved locally "${title}" (QTN server sync skipped: ${qtnSyncErr}).`
+              : `Saved CAD draft "${title}" (${systems.length} Sys, ${totalBodies} Body) & logged.`,
       )
       if (showActivityModal) void loadCadActivity()
     } catch (e) {
@@ -977,7 +1078,8 @@ export function CadLayoutPage({
 
       if (createdProj) {
         const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
-        const linkedSnapId = activeSavedId || `qtn_${createdProj.id}`
+        const prevLocalId = activeSavedId
+        const linkedSnapId = `qtn_${createdProj.id}`
         const linkedSnap: SavedCadSnapshot = {
           id: linkedSnapId,
           title: cleanDrawingName || dwgNo.trim() || createdProj.name,
@@ -995,13 +1097,17 @@ export function CadLayoutPage({
           savedAt: nowIso,
           savedBy: session.username,
         }
-        const nextSaved = [linkedSnap, ...loadLocalSavedCad(resolvedOrgId).filter((s) => s.id !== linkedSnapId)]
+        const nextSaved = [
+          linkedSnap,
+          ...loadLocalSavedCad(resolvedOrgId).filter((s) => s.id !== linkedSnapId && s.id !== prevLocalId),
+        ]
         setSavedLayouts(nextSaved)
         saveLocalSavedCad(resolvedOrgId, nextSaved)
         setIsFinalLocked(true)
         setImportQtnId(createdProj.id)
         setActiveSavedId(linkedSnapId)
         setShowCreateQtnModal(false)
+        void onProjectsChanged?.()
         onDrawingsChanged?.()
       }
     } finally {

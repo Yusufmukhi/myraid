@@ -142,6 +142,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const [cadLaunchTarget, setCadLaunchTarget] = useState<{
     projectId?: string
     cadId?: string
+    isBlank?: boolean
     seq: number
   } | null>(null)
   const [cadRefreshSeq, setCadRefreshSeq] = useState(0)
@@ -2788,7 +2789,10 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               refreshSeq={cadRefreshSeq}
               onOpenDrawing={(cadId, qtnId) => handleOpenInCadStudio(qtnId, cadId)}
               onOpenProject={handleOpenProject}
-              onOpenNewBlankEditor={() => handleTabSwitch('cad_studio')}
+              onOpenNewBlankEditor={() => {
+                setCadLaunchTarget({ isBlank: true, seq: Date.now() })
+                handleTabSwitch('cad_studio')
+              }}
               onDrawingsChanged={() => setCadRefreshSeq((v) => v + 1)}
             />
           )}
@@ -2808,6 +2812,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               onNavigateDrawings={() => handleTabSwitch('cad_drawings')}
               onActiveCadChange={setCurrentCadName}
               onDrawingsChanged={() => setCadRefreshSeq((v) => v + 1)}
+              onProjectsChanged={() => loadProjects(undefined, { silent: true })}
               sidebarHidden={sidebarCollapsedDesktop}
               onToggleSidebar={() => {
                 if (window.innerWidth <= 960) setNavOpen((v) => !v)
