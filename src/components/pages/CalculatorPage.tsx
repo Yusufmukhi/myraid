@@ -6447,7 +6447,7 @@ export function CalculatorPage({
                       display: 'grid',
                       gridTemplateColumns: '64px minmax(200px, 2fr) minmax(150px, 1.4fr) 82px 86px 115px 115px 38px',
                       gap: 8,
-                      alignItems: 'end',
+                      alignItems: 'start',
                       background: '#ffffff',
                       padding: 8,
                       borderRadius: 8,
@@ -6468,31 +6468,49 @@ export function CalculatorPage({
                       />
                     </label>
                     <label className="field-stack" style={{ margin: 0 }}>
-                      <span className="field-stack-label">Description of Goods</span>
-                      <input
-                        type="text"
+                      <span className="field-stack-label">Description of Goods (Enter for next line)</span>
+                      <textarea
+                        rows={2}
                         disabled={isReadOnlyManual}
-                        placeholder="e.g. Heavy Duty Storage Rack / Partition"
+                        placeholder={'e.g. Heavy Duty Storage Rack / Partition\n(Press Enter for next line)'}
                         value={row.description || ''}
                         onChange={(e) => {
                           const v = e.target.value
                           updateActiveSystemManualRows((prev) => prev.map((r, i) => (i === rIdx ? { ...r, description: v } : r)))
                         }}
-                        style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1' }}
+                        style={{
+                          padding: '5px 8px',
+                          fontSize: 12,
+                          borderRadius: 6,
+                          border: '1px solid #cbd5e1',
+                          resize: 'vertical',
+                          minHeight: 44,
+                          lineHeight: 1.35,
+                          fontFamily: 'inherit',
+                        }}
                       />
                     </label>
                     <label className="field-stack" style={{ margin: 0 }}>
-                      <span className="field-stack-label">Size / Specs (Optional)</span>
-                      <input
-                        type="text"
+                      <span className="field-stack-label">Size / Specs (Optional · Multi-line)</span>
+                      <textarea
+                        rows={2}
                         disabled={isReadOnlyManual}
-                        placeholder="e.g. 2200H x 1830W mm"
+                        placeholder={'e.g. 2200H x 1830W mm\n(Press Enter for next line)'}
                         value={row.sub_description || ''}
                         onChange={(e) => {
                           const v = e.target.value
                           updateActiveSystemManualRows((prev) => prev.map((r, i) => (i === rIdx ? { ...r, sub_description: v } : r)))
                         }}
-                        style={{ padding: '4px 8px', fontSize: 12, borderRadius: 6, border: '1px solid #cbd5e1' }}
+                        style={{
+                          padding: '5px 8px',
+                          fontSize: 12,
+                          borderRadius: 6,
+                          border: '1px solid #cbd5e1',
+                          resize: 'vertical',
+                          minHeight: 44,
+                          lineHeight: 1.35,
+                          fontFamily: 'inherit',
+                        }}
                       />
                     </label>
                     <label className="field-stack" style={{ margin: 0 }}>

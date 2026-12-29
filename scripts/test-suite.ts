@@ -11093,6 +11093,39 @@ async function runAllTests() {
     logResult(160, 'CAD Bay Count Fit-in-Width Solver & Overflow Error Validation', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 161: Multi-Line (Enter / Next Line) Text Support in Manual QTN Rows
+  // -------------------------------------------------------------------------
+  try {
+    const calcSrc161 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
+    const docSrc161 = fs.readFileSync('src/components/quotation/OfficialQuotationDocument.tsx', 'utf8')
+    const failures161: string[] = []
+
+    if (
+      !calcSrc161.includes('Description of Goods (Enter for next line)') ||
+      !calcSrc161.includes('Size / Specs (Optional · Multi-line)') ||
+      !calcSrc161.includes('rows={2}')
+    ) {
+      failures161.push('CalculatorPage manual rows missing multi-line textarea inputs for Description and Size/Specs')
+    }
+
+    if (
+      !docSrc161.includes('Specifications / Size (Optional · Enter for next line)') ||
+      !docSrc161.includes("whiteSpace: 'pre-wrap'")
+    ) {
+      failures161.push('OfficialQuotationDocument missing multi-line specs textarea or pre-wrap line-break rendering')
+    }
+
+    if (failures161.length === 0) {
+      logResult(161, 'Multi-Line (Enter / Next Line) Text Support in Manual QTN Rows', 'PASSED',
+        'Verified manual QTN Description and Size/Specs use multi-line <textarea> inputs in CalculatorPage & OfficialQuotationDocument and preserve newlines via pre-wrap in PDF output.')
+    } else {
+      logResult(161, 'Multi-Line (Enter / Next Line) Text Support in Manual QTN Rows', 'FAILED', failures161.join(' | '))
+    }
+  } catch (e) {
+    logResult(161, 'Multi-Line (Enter / Next Line) Text Support in Manual QTN Rows', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

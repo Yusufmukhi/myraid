@@ -6497,11 +6497,12 @@ export function OfficialQuotationDocument({
                               </div>
 
                               <div>
-                                <label className="tiny muted font-bold">Specifications / Size (Optional)</label>
-                                <input
-                                  type="text"
+                                <label className="tiny muted font-bold">Specifications / Size (Optional · Enter for next line)</label>
+                                <textarea
+                                  rows={2}
                                   className="option-input-field"
-                                  placeholder="e.g. Size: 2200H x 1830W x 610D mm"
+                                  style={{ resize: 'vertical', lineHeight: 1.35 }}
+                                  placeholder={'e.g. Size: 2200H x 1830W x 610D mm\n(Press Enter for next line)'}
                                   value={row.sub_description || ''}
                                   onChange={(e) => {
                                     const val = e.target.value
