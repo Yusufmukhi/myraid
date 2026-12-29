@@ -2849,36 +2849,23 @@ export function buildCompactorDxfString(
     })
   }
 
+  // Exact Myriad Mechanism Handle Block extracted from PLAN_LAYOUT_1726.dwg (200x100 drive cover + 100x50 collar + dual double-strut arms & r=20 knobs)
   const drawHandle3Arm = (bx: number, by: number, nx: number, ny: number, depthMm = cfg.handleDepthMm || 200) => {
     const tx = -ny
     const ty = nx
-    const hProj = Math.max(80, Math.min(220, depthMm))
-    const hubDist = Math.round(hProj * 0.48)
-    const armTip = Math.round(hProj * 0.94)
-    const armSpread = Math.round(Math.min(86, Math.max(46, hProj * 0.42)))
-    dxf.polyline(
-      [
-        [bx - tx * 34, by - ty * 34],
-        [bx + tx * 34, by + ty * 34],
-        [bx + nx * 36 + tx * 34, by + ny * 36 + ty * 34],
-        [bx + nx * 36 - tx * 34, by + ny * 36 - ty * 34],
-      ],
-      'TRACKS',
-      true,
-      7,
-    )
-    const mx = bx + nx * hubDist
-    const my = by + ny * hubDist
-    const tips: Array<[number, number]> = [
-      [bx + nx * hProj, by + ny * hProj],
-      [bx + nx * armTip + tx * armSpread, by + ny * armTip + ty * armSpread],
-      [bx + nx * armTip - tx * armSpread, by + ny * armTip - ty * armSpread],
-    ]
-    dxf.line(bx + nx * 36, by + ny * 36, mx, my, 'TRACKS', 7)
-    for (const [kx, ky] of tips) {
-      dxf.line(mx, my, kx, ky, 'TRACKS', 7)
-      dxf.circle(kx, ky, 13, 'TRACKS', 7)
-    }
+    const s = Math.max(0.45, Math.min(1.15, depthMm / 200))
+    const pt = (alongN: number, alongT: number): [number, number] => [bx + nx * alongN * s + tx * alongT * s, by + ny * alongN * s + ty * alongT * s]
+    // 200 x 100 Drive Mechanism Cover Housing attached flush to unit face (alongN = 0..100)
+    dxf.polyline([pt(0, -100), pt(100, -100), pt(100, 100), pt(0, 100)], 'TRACKS', true, 7)
+    // 100 x 50 Collar Neck (alongN = 100..150)
+    dxf.polyline([pt(100, -50), pt(150, -50), pt(150, 50), pt(100, 50)], 'TRACKS', false, 7)
+    // Left & Right Double-Strut Angled Operating Arms + Knobs
+    dxf.line(...pt(100, -50), ...pt(164, -121), 'TRACKS', 7)
+    dxf.line(...pt(113, -50), ...pt(172, -112), 'TRACKS', 7)
+    dxf.line(...pt(100, 50), ...pt(164, 124), 'TRACKS', 7)
+    dxf.line(...pt(114, 50), ...pt(171, 116), 'TRACKS', 7)
+    dxf.circle(...pt(183, -129), Math.round(20 * s), 'TRACKS', 7)
+    dxf.circle(...pt(183, 133), Math.round(20 * s), 'TRACKS', 7)
   }
 
   // Top-down operator figure standing at handle (exact PLAN MAN geometry from PLAN_LAYOUT_1726.dwg)
@@ -3260,22 +3247,25 @@ export function buildCompactorDxfString(
   const midBayX = ex0 + systemSpan / 2
   for (let c = 0; c < cfg.compartments; c++) {
     dxf.text(midBayX, eyBaseTop + (c + 0.5) * cfg.compartmentPitchMm, String(c + 1), 130, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-    dxf.dimV(ex0 + 210, ex0 + 160, eyBaseTop + c * cfg.compartmentPitchMm, eyBaseTop + (c + 1) * cfg.compartmentPitchMm, String(Math.round(cfg.compartmentPitchMm)), 'DIMENSIONS', 82, 1)
+    dxf.dimV(ex0 + 310, ex0 + 270, eyBaseTop + c * cfg.compartmentPitchMm, eyBaseTop + (c + 1) * cfg.compartmentPitchMm, String(Math.round(cfg.compartmentPitchMm)), 'DIMENSIONS', 76, 1)
   }
   const ehY = eyBaseTop + cfg.bodyHeightMm * 0.44
   const eHandleW = Math.max(80, Math.min(200, cfg.handleDepthMm || 200))
   dxf.rect(ex0 + systemSpan, ehY - 110, 50, 220, 'TRACKS', 7)
-  dxf.line(ex0 + systemSpan + 50, ehY, ex0 + systemSpan + eHandleW, ehY, 'TRACKS', 7)
-  dxf.circle(ex0 + systemSpan + eHandleW, ehY, 80, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + 50, ehY, ex0 + systemSpan + Math.round(eHandleW * 0.72), ehY, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.72), ehY, ex0 + systemSpan + eHandleW, ehY + 95, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.72), ehY, ex0 + systemSpan + eHandleW, ehY - 95, 'TRACKS', 7)
+  dxf.circle(ex0 + systemSpan + eHandleW, ehY + 95, 18, 'TRACKS', 7)
+  dxf.circle(ex0 + systemSpan + eHandleW, ehY - 95, 18, 'TRACKS', 7)
   drawOperatorElevation(ex0 + systemSpan + eHandleW + 60, eyFloor, ex0 + systemSpan + eHandleW, ehY)
 
   for (let b = 0; b < numBays; b++) dxf.dimH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 240, String(bayWidths[b]), 'DIMENSIONS', 100, 1)
   dxf.dimH(ex0, ex0 + systemSpan, eyTop, eyTop + 470, String(systemSpan), 'DIMENSIONS', 115, 1)
   dxf.dimH(ex0 - 100, ex0 + systemSpan + 100, eyTop, eyTop + 700, String(trackTotal), 'DIMENSIONS', 120, 1)
-  dxf.dimV(ex0, ex0 - 260, eyBaseTop, eyTop, String(cfg.bodyHeightMm), 'DIMENSIONS', 115, 1)
-  dxf.dimV(ex0, ex0 - 520, eyFloor, eyTop, String(cfg.heightMm), 'DIMENSIONS', 125, 1)
-  dxf.text(midBayX, eyFloor - 400, 'FRONT ELEVATION', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.line(midBayX - 1100, eyFloor - 535, midBayX + 1100, eyFloor - 535, 'DIMENSIONS', 1)
+  dxf.dimV(ex0, ex0 - 290, eyBaseTop, eyTop, String(cfg.bodyHeightMm), 'DIMENSIONS', 110, 1)
+  dxf.dimV(ex0, ex0 - 590, eyFloor, eyTop, String(cfg.heightMm), 'DIMENSIONS', 120, 1)
+  dxf.text(midBayX, eyFloor - 475, 'FRONT ELEVATION', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.line(midBayX - 1100, eyFloor - 610, midBayX + 1100, eyFloor - 610, 'DIMENSIONS', 1)
 
   // Front Elevation Isometric (replicated from PLAN_LAYOUT_1726.dwg ref_760k)
   // b = bay span going UP-LEFT (-cos30, +sin30); d = unit depth going UP-RIGHT (+cos30, +sin30); z = vertical height
@@ -3454,15 +3444,20 @@ export function buildCompactorDxfString(
   dxf.text(bfX + 240, bfY - 520, 'BOX FILE', 175, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(bfX - 180, bfY - 640, bfX + 660, bfY - 640, 'DIMENSIONS', 1)
 
-  // Right Panel Schedule Table + Technical Specification + Important Note + Title Block
+  // Right Panel Schedule Table + Technical Specification + Important Note + Title Block (matching PLAN_LAYOUT_1940 / 1726)
   dxf.rect(rxT1, 10400, rW, 1950, 'TABLE', 7)
   dxf.line(rxT1, 12050, rxT2, 12050, 'TABLE', 7)
   dxf.text((rxT1 + rxT2) / 2, 12180, 'ALL DIMENSION ARE IN MM', 86, 'TEXT', { hAlign: 1, vAlign: 2 })
   dxf.line(rxT1, 11750, rxT2, 11750, 'TABLE', 7)
+  // Vertical column dividers matching PLAN_LAYOUT_1940 grid
+  dxf.line(rxT1 + 380, 10810, rxT1 + 380, 12050, 'TABLE', 7)
+  dxf.line(rxT1 + 3000, 10570, rxT1 + 3000, 12050, 'TABLE', 7)
+  dxf.line(rxT1 + 4220, 10570, rxT1 + 4220, 12050, 'TABLE', 7)
+  dxf.line(rxT1 + 2250, 10400, rxT1 + 2250, 10570, 'TABLE', 7)
   dxf.text(rxT1 + 190, 11885, 'SR.NO', 70, 'TEXT', { hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 1580, 11885, 'DESCRIPTION', 78, 'TEXT', { hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3600, 11885, 'SIZE (HT X W X D) ±3%', 68, 'TEXT', { hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 4580, 11885, 'QTY', 74, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 1690, 11885, 'DESCRIPTION', 78, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3610, 11885, 'SIZE (HT X W X D)%%p3%', 58, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 4560, 11885, 'QTY', 74, 'TEXT', { hAlign: 1, vAlign: 2 })
 
   const grouped = new Map<string, { sysTag: string; type: UnitType; depth: number; span: number; h: number; count: number }>()
   allPlanSystems.forEach((sCfg, sIdx) => {
@@ -3496,20 +3491,21 @@ export function buildCompactorDxfString(
     dxf.line(rxT1, ry - Math.round(rowPitch * 0.48), rxT2, ry - Math.round(rowPitch * 0.48), 'TABLE', 7)
     dxf.text(rxT1 + 190, ry, String(rIdx + 1), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
     dxf.text(rxT1 + 430, ry, `${g.sysTag}${descMap[g.type] || g.type}`, rowTextH, 'TEXT', { vAlign: 2 })
-    dxf.text(rxT1 + 3600, ry, `${g.h} X ${g.span} X ${g.depth}`, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 4580, ry, String(g.count), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 3610, ry, `${g.h} X ${g.span} X ${g.depth}`, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 4560, ry, String(g.count), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
     rIdx++
   })
   const sumFiles = allPlanSystems.reduce((a, s) => a + s.approxFiles, 0)
   const sumUnits = allPlanSystems.reduce((a, s) => a + s.units.length, 0)
   const sumBodies = allPlanSystems.reduce((a, s) => a + s.bodies, 0)
   const sumShelves = allPlanSystems.reduce((a, s) => a + s.totalShelves, 0)
-  dxf.text(rxT1 + 140, 10690, `${sumFiles} APPROX BOX FILES (85MM) IN SYSTEM`, 68, 'TEXT', { color: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3600, 10690, 'TOTAL', 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 4580, 10690, `${sumUnits} NOS`, 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.line(rxT1, 10810, rxT2, 10810, 'TABLE', 7)
+  dxf.text(rxT1 + 140, 10690, `${sumFiles} APPROX BOX FILE 85MM STORE IN SYSTEM`, 66, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3610, 10690, 'TOTAL', 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 4560, 10690, `${sumUnits} NOS`, 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(rxT1, 10570, rxT2, 10570, 'TABLE', 7)
-  dxf.text(rxT1 + 1050, 10475, `${sumBodies} BODIES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3550, 10475, `TOTAL ${sumShelves} SHELVES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 1125, 10475, `${sumBodies} BODIES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3575, 10475, `TOTAL ${sumShelves} SHELVES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
   dxf.rect(rxT1, 5750, rW, 4500, 'TABLE', 7)
   dxf.text((rxT1 + rxT2) / 2, 10070, 'TECHNICAL SPECIFICATION', 96, 'TEXT', { hAlign: 1, vAlign: 2 })
@@ -3521,11 +3517,11 @@ export function buildCompactorDxfString(
     'SHELVES & CHANNEL MINIMUM 0.8 MM THK C.R.C.A.',
     'BASE FRAME / TROLLEY MINIMUM 2.5 MM THK HR',
     'TRACK / GUIDE RAIL : MINIMUM 28 MM ROUND BAR',
-    `HANDLE: ${cfg.handleDepthMm} MM 3-ARM (+${cfg.handleAfterMm} MM CLEAR) · WHEEL: CAST IRON`,
+    `HANDLE: ${cfg.handleDepthMm} MM 3-ARM (+${cfg.handleAfterMm} MM CLEAR) - WHEEL: CAST IRON`,
     'FINAL FINISH :-',
-    'IN-HOUSE 7 TANK POWDER COATED · PHOSPHATING ANTIRUST PROCESS',
+    'IN-HOUSE 7 TANK POWDER COATED - PHOSPHATING ANTIRUST PROCESS',
     `LOAD LEVELS :- ${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES`,
-    'LOAD PER LEVELS :- 60 KG APPROX UDL PER SHELVES (± 3 %)',
+    'LOAD PER LEVELS :- 60 KG APPROX UDL PER SHELVES (%%p 3 %)',
   ].forEach((t, i) =>
     dxf.text(rxT1 + 140, 9760 - i * 340, t, 64, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 }),
   )
@@ -3540,21 +3536,23 @@ export function buildCompactorDxfString(
     3800,
     cfg.hasRoom
       ? cfg.clashes.length === 0
-        ? `ROOM: ${cfg.roomWidthX} X ${cfg.roomLengthY} X ${cfg.roomHeightH} MM · DOOR CLEAR`
+        ? `ROOM: ${cfg.roomWidthX} X ${cfg.roomLengthY} X ${cfg.roomHeightH} MM - DOOR CLEAR`
         : cfg.clashes[0]
-      : 'OPEN FLOOR (NO ROOM) · SYSTEM FOOTPRINT ONLY',
+      : 'OPEN FLOOR (NO ROOM) - SYSTEM FOOTPRINT ONLY',
     66,
     'TEXT',
     { color: cfg.clashes.length === 0 ? 3 : 1, vAlign: 2 },
   )
 
+  const clientTxt = cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:'
+  const clientH = clientTxt.length > 34 ? 105 : clientTxt.length > 26 ? 122 : 148
   dxf.rect(rxT1, 2280, rW, 920, 'TITLE_BLOCK', 7)
   if (cfg.drawingName) {
-    dxf.text((rxT1 + rxT2) / 2, 2960, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 140, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2960, clientTxt, Math.min(138, clientH), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
     dxf.text((rxT1 + rxT2) / 2, 2680, `DRAWING: ${cfg.drawingName}`, 115, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
     dxf.text((rxT1 + rxT2) / 2, 2430, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 100, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   } else {
-    dxf.text((rxT1 + rxT2) / 2, 2860, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 155, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2860, clientTxt, clientH, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
     dxf.text((rxT1 + rxT2) / 2, 2500, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   }
 

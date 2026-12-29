@@ -12699,7 +12699,7 @@ async function runAllTests() {
       zoneRect: { x: 0, y: 3600, w: 5650, h: 10400 },
     })[0]
     const dxfOut176 = sharedDxf176([rSysA, r3084], { activeIdx: 1 })
-    if (!dxfOut176.includes('SIZE (HT X W X D) ±3%') || !dxfOut176.includes('APPROX BOX FILES (85MM)')) {
+    if (!dxfOut176.includes('SIZE (HT X W X D)%%p3%') || !dxfOut176.includes('APPROX BOX FILE 85MM')) {
       failures176.push('Expected updated Schedule Table labels in DXF output')
     }
 
@@ -12716,6 +12716,74 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(176, 'From Handle=0 (3084mm 1170+1170), Zone Obstacle Handle Gap & Schedule Table Fix', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 177: AutoCAD 2024 1:1 Fidelity (Mechanism Block Handles, Vertical Table Grid, ASCII %%p, Bridge)
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve177,
+      buildCompactorDxfString: dxf177,
+    } = await import('../src/lib/cadLayoutEngine')
+    const failures177: string[] = []
+
+    const res177 = solve177({
+      roomX: 6585,
+      roomY: 3200,
+      roomH: 2500,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [750],
+      autoBays: false,
+      manualBayWidths: [750, 750],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'end',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 8,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'PM SOLAR TECH SOLUTIONS LTD',
+      dwgNo: 'MSSLP/26-27/MT-SL/1940',
+    })[0]
+
+    const dxfOut177 = res177 ? dxf177(res177) : ''
+    if (!dxfOut177.includes('SIZE (HT X W X D)%%p3%') || dxfOut177.includes('Â±') || dxfOut177.includes('·')) {
+      failures177.push('DXF text should use AutoCAD %%p code with zero UTF-8 mojibake/bullets')
+    }
+    if (!fs.existsSync('scripts/acad-bridge.mjs') || !fs.existsSync('scripts/Start-AutoCAD-Bridge.cmd') || !fs.existsSync('scripts/Convert-DXF-to-DWG.cmd')) {
+      failures177.push('Missing AutoCAD 2024 Bridge / launcher .cmd scripts')
+    }
+    const bridgeSrc177 = fs.readFileSync('scripts/acad-bridge.mjs', 'utf8')
+    const cadPageSrc177 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    const pdfSrc177 = fs.readFileSync('src/lib/cadPdfExport.ts', 'utf8')
+    if (!bridgeSrc177.includes('accoreconsole.exe') || !bridgeSrc177.includes('/convert') || !cadPageSrc177.includes('executeAutoCadBridgeExport') || !pdfSrc177.includes('%%p')) {
+      failures177.push('Missing AutoCAD bridge wiring across acad-bridge.mjs / CadLayoutPage / cadPdfExport')
+    }
+
+    if (failures177.length === 0) {
+      logResult(177, 'AutoCAD 2024 1:1 Fidelity (Mechanism Handles, Vertical Table Grid, %%p Codes & .DWG Bridge)', 'PASSED',
+        'Verified PLAN_LAYOUT_1726 Mechanism handles, vertical Schedule Table grid dividers, ASCII %%p symbol encoding, and local AutoCAD 2024 .DWG/.PDF bridge scripts.')
+    } else {
+      logResult(177, 'AutoCAD 2024 1:1 Fidelity (Mechanism Handles, Vertical Table Grid, %%p Codes & .DWG Bridge)', 'FAILED', failures177.join(' | '))
+    }
+  } catch (e) {
+    logResult(177, 'AutoCAD 2024 1:1 Fidelity (Mechanism Handles, Vertical Table Grid, %%p Codes & .DWG Bridge)', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

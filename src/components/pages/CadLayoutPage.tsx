@@ -294,9 +294,32 @@ export function CadLayoutPage({
   const [showZoneNumbers, setShowZoneNumbers] = useState<boolean>(false)
   const [bayCountDraft, setBayCountDraft] = useState<string | null>(null)
   const [zoneFieldDraft, setZoneFieldDraft] = useState<{ field: keyof RoomZoneRect; val: string } | null>(null)
+  const [acadBridgeOnline, setAcadBridgeOnline] = useState<boolean>(false)
+  const [acadConverting, setAcadConverting] = useState<'dwg' | 'pdf' | null>(null)
   const aiFileInputRef = useRef<HTMLInputElement | null>(null)
   const zoneMarqueeRef = useRef<{ active: boolean; x1: number; y1: number; x2: number; y2: number } | null>(null)
   const clickCheckRef = useRef<{ x: number; y: number } | null>(null)
+
+  const checkAcadBridge = useCallback(async () => {
+    try {
+      const res = await fetch('http://127.0.0.1:4242/health', { signal: AbortSignal.timeout(1200) })
+      if (!res.ok) {
+        setAcadBridgeOnline(false)
+        return false
+      }
+      const data = await res.json().catch(() => null)
+      const ok = Boolean(data?.autocad)
+      setAcadBridgeOnline(ok)
+      return ok
+    } catch {
+      setAcadBridgeOnline(false)
+      return false
+    }
+  }, [])
+
+  useEffect(() => {
+    void checkAcadBridge()
+  }, [checkAcadBridge])
 
   useEffect(() => {
     if (!dragSelectZoneMode) return
@@ -939,7 +962,8 @@ export function CadLayoutPage({
         ctx.font = `${pxSize}px Arial, Helvetica, sans-serif`
         ctx.textAlign = e.hAlign === 1 ? 'center' : e.hAlign === 2 ? 'right' : 'left'
         ctx.textBaseline = 'middle'
-        ctx.fillText(e.str, 0, 0)
+        const displayStr = e.str.replace(/%%p/gi, '±').replace(/%%d/gi, '°').replace(/%%c/gi, 'Ø')
+        ctx.fillText(displayStr, 0, 0)
         ctx.restore()
       }
     }
@@ -1910,6 +1934,60 @@ export function CadLayoutPage({
     setDownloadChoiceModal('dxf')
   }
 
+  const executeAutoCadBridgeExport = async (format: 'dwg' | 'pdf') => {
+    const dxfPayload = activeDxfStr || generatedDxfStr
+    if (!dxfPayload) {
+      toast('No CAD layout generated yet.', 'err')
+      return
+    }
+    const alive = await checkAcadBridge()
+    if (!alive) {
+      toast('Start AutoCAD 2024 Bridge first: double-click scripts\\Start-AutoCAD-Bridge.cmd (or download .DXF and drop onto Convert-DXF-to-DWG.cmd).', 'err')
+      return
+    }
+    setAcadConverting(format)
+    try {
+      const rawBase =
+        (drawingName.trim() || dwgNo || clientName || 'Compactor_Layout').replace(/[^a-zA-Z0-9_-]/g, '_') || 'Compactor_Layout'
+      const res = await fetch('http://127.0.0.1:4242/convert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dxf: dxfPayload, filename: rawBase, format }),
+      })
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => null)
+        throw new Error(errJson?.error || `AutoCAD Bridge error (${res.status})`)
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${rawBase}.${format}`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      toast(`Downloaded native AutoCAD 2024 .${format.toUpperCase()} (${rawBase}.${format}).`)
+      if (resolvedOrgId !== 'default') {
+        void api.logDownloadActivity(session.token, resolvedOrgId, {
+          kind: 'pdf',
+          what: format === 'pdf' ? 'CAD Layout AutoCAD PDF' : 'CAD Drawing (.DWG)',
+          fileName: `${rawBase}.${format}`,
+          projectId: importQtnId || undefined,
+          projectName: drawingName.trim() || dwgNo || clientName || rawBase,
+          buyerName: clientName || undefined,
+          qtnNo: dwgNo || undefined,
+          source: 'cad_studio',
+          logKind: 'cad_layout',
+        })
+      }
+    } catch (err) {
+      toast(`AutoCAD 2024 conversion failed: ${(err as Error).message}`, 'err')
+    } finally {
+      setAcadConverting(null)
+    }
+  }
+
   const handleClickDownloadPdf = () => {
     if (importedDxfStr || !isMultiSystem) {
       executePdfDownload('current')
@@ -2168,6 +2246,26 @@ export function CadLayoutPage({
           </button>
           <button type="button" className="btn primary sm" style={{ height: 30 }} onClick={handleClickDownloadDxf}>
             ⬇ Download .DXF
+          </button>
+          <button
+            type="button"
+            className="btn ghost sm"
+            disabled={acadConverting !== null}
+            style={{
+              height: 30,
+              borderColor: acadBridgeOnline ? '#059669' : '#94a3b8',
+              color: acadBridgeOnline ? '#047857' : '#475569',
+              background: acadBridgeOnline ? '#ecfdf5' : undefined,
+              fontWeight: 700,
+            }}
+            onClick={() => void executeAutoCadBridgeExport('dwg')}
+            title={
+              acadBridgeOnline
+                ? 'AutoCAD 2024 Bridge Online — click to export native R2018 .DWG'
+                : 'Click after starting scripts\\Start-AutoCAD-Bridge.cmd to export native .DWG via AutoCAD 2024'
+            }
+          >
+            {acadConverting === 'dwg' ? 'Converting…' : acadBridgeOnline ? '● ⬇ .DWG' : '⬇ .DWG'}
           </button>
         </div>
       </div>
@@ -4494,6 +4592,29 @@ export function CadLayoutPage({
                 </div>
                 <span className="font-mono" style={{ fontSize: 11, color: '#64748b' }}>1 SYS</span>
               </button>
+
+              {downloadChoiceModal === 'pdf' && acadBridgeOnline && (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  disabled={acadConverting !== null}
+                  style={{ justifyContent: 'space-between', padding: '10px 14px', textAlign: 'left', height: 'auto', borderColor: '#059669', background: '#ecfdf5' }}
+                  onClick={() => {
+                    setDownloadChoiceModal(null)
+                    void executeAutoCadBridgeExport('pdf')
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 12.5, color: '#047857' }}>
+                      ● AutoCAD 2024 Vector .PDF (DWG To PDF.pc3)
+                    </div>
+                    <div style={{ fontSize: 11, color: '#065f46' }}>
+                      Plotted natively on ISO A3 via local AutoCAD 2024 Bridge
+                    </div>
+                  </div>
+                  <span className="font-mono" style={{ fontSize: 11, color: '#047857' }}>A3 CAD</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

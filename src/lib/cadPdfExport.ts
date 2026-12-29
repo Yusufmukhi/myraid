@@ -182,7 +182,8 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
         const rawX = e.hAlign ? (e.x2 ?? e.x1 ?? 0) : (e.x1 ?? 0)
         const rawY = e.hAlign ? (e.y2 ?? e.y1 ?? 0) : (e.y1 ?? 0)
         pdf.setFontSize(ptSize)
-        pdf.text(e.str, tx(rawX), ty(rawY), {
+        const cleanStr = e.str.replace(/%%p/gi, '±').replace(/%%d/gi, '°').replace(/%%c/gi, 'Ø')
+        pdf.text(cleanStr, tx(rawX), ty(rawY), {
           align: e.hAlign === 1 ? 'center' : e.hAlign === 2 ? 'right' : 'left',
           baseline: 'middle',
           angle: e.a1 || 0,
