@@ -316,15 +316,14 @@ export function CadLayoutPage({
     [safeSysIdx, isFinalLocked],
   )
 
-  const applyBestMaxCapacityLayout = useCallback(
+  const optimizeSystemToMaxFiles = useCallback(
     (
-      overrideSys?: CadSystemState,
+      targetSys: CadSystemState,
       locks: { lockBays?: boolean; lockUnits?: boolean; lockDepths?: boolean } = {},
       cName?: string,
       dNo?: string,
       dName?: string,
     ) => {
-      const targetSys = overrideSys || activeSys
       const preparedSys: CadSystemState = {
         ...targetSys,
         autoBays: locks.lockBays ? targetSys.autoBays : true,
@@ -343,12 +342,9 @@ export function CadLayoutPage({
       )
       const bestCandidates = autoOptimizeBestMaxFiles(baseParams, locks)
       const best = bestCandidates[0]
-      if (!best) {
-        updateActiveSys(preparedSys)
-        return
-      }
+      if (!best) return { nextSys: preparedSys, best: null as CompactorCadResult | null }
       const bestDfmuDepth = best.units.find((u) => u.type.startsWith('DFMU'))?.depth
-      updateActiveSys({
+      const nextSys: CadSystemState = {
         ...preparedSys,
         autoBays: locks.lockBays ? preparedSys.autoBays : false,
         manualBayWidths: locks.lockBays ? preparedSys.manualBayWidths : best.bayWidths.map(String),
@@ -360,12 +356,29 @@ export function CadLayoutPage({
         handleSidePref: best.handleSide,
         endUnitPref: best.endTypeMode,
         selectedRankIdx: 0,
-      })
-      toast(
-        `★ Best Max-Files Layout: ${best.approxFiles} Files (${best.bayWidths.join('+')} mm, ${best.bodies} Body, Zero-Clash ${best.clashes.length === 0 ? '✓' : '⚠'})`,
-      )
+      }
+      return { nextSys, best }
     },
-    [activeSys, clientName, dwgNo, isMultiSystem, drawingName, updateActiveSys, toast],
+    [clientName, dwgNo, isMultiSystem, drawingName],
+  )
+
+  const applyBestMaxCapacityLayout = useCallback(
+    (
+      overrideSys?: CadSystemState,
+      locks: { lockBays?: boolean; lockUnits?: boolean; lockDepths?: boolean } = {},
+      cName?: string,
+      dNo?: string,
+      dName?: string,
+    ) => {
+      const { nextSys, best } = optimizeSystemToMaxFiles(overrideSys || activeSys, locks, cName, dNo, dName)
+      updateActiveSys(nextSys)
+      if (best) {
+        toast(
+          `★ Best Max-Files Layout: ${best.approxFiles} Files (${best.bayWidths.join('+')} mm, ${best.bodies} Body, Zero-Clash ${best.clashes.length === 0 ? '✓' : '⚠'})`,
+        )
+      }
+    },
+    [activeSys, optimizeSystemToMaxFiles, updateActiveSys, toast],
   )
 
   const handleAiFloorPlanUpload = async (file: File) => {
@@ -383,6 +396,51 @@ export function CadLayoutPage({
       const nextDwgName = extracted.drawingName && !drawingName.trim() ? extracted.drawingName : drawingName
       if (extracted.clientName && !clientName.trim()) setClientName(extracted.clientName)
       if (extracted.drawingName && !drawingName.trim()) setDrawingName(extracted.drawingName)
+
+      const plans = extracted.plans && extracted.plans.length > 0 ? extracted.plans : [extracted]
+      if (plans.length > 1) {
+        const solvedSystems: CadSystemState[] = []
+        const planNotes: string[] = []
+        plans.forEach((pl, idx) => {
+          const baseTemplate = createDefaultSystemState(idx, (pl as any).planName || `System ${String.fromCharCode(65 + idx)}`)
+          const seeded: CadSystemState = {
+            ...baseTemplate,
+            systemHeightMm: activeSys.systemHeightMm || '2200',
+            topClearMm: activeSys.topClearMm || '40',
+            baseTrackMm: activeSys.baseTrackMm || '160',
+            roomX: pl.roomX > 0 ? String(pl.roomX) : '',
+            roomY: pl.roomY > 0 ? String(pl.roomY) : '',
+            roomH: pl.roomH > 0 ? String(pl.roomH) : '',
+            doors: pl.doors.map((d) => ({
+              wall: d.wall,
+              swing: d.swing,
+              offset: String(d.offset),
+              width: String(d.width),
+              gap: String(d.gap),
+            })),
+            pillars: pl.pillars.map((p, pIdx) => ({
+              x: String(p.x),
+              y: String(p.y),
+              w: String(p.w),
+              h: String(p.h),
+              label: p.label || `P${pIdx + 1}`,
+            })),
+            totalWidthInput: '',
+            autoBays: true,
+            autoUnits: true,
+          }
+          const { nextSys, best } = optimizeSystemToMaxFiles(seeded, {}, nextClient, dwgNo, nextDwgName)
+          solvedSystems.push(nextSys)
+          planNotes.push(
+            `${nextSys.systemName}: ${pl.roomX}×${pl.roomY}${pl.roomH ? `×${pl.roomH}` : ''}mm (${pl.doors.length}D, ${pl.pillars.length}P${best ? `, ${best.approxFiles} Files` : ''})`,
+          )
+        })
+        setSystems(solvedSystems)
+        setActiveSysIdx(0)
+        setAiSummaryNote(`${plans.length} Plans Extracted → ${planNotes.join(' | ')}`)
+        toast(`✨ Extracted ${plans.length} Plans & auto-solved Max Files for each!`)
+        return
+      }
 
       const nextSys: CadSystemState = {
         ...activeSys,

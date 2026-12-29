@@ -11551,6 +11551,17 @@ async function runAllTests() {
     ) {
       failures165.push(`AI room JSON parse mismatch: ${JSON.stringify(parsedAi)}`)
     }
+    const parsedMulti = parseAiRoomJson(
+      JSON.stringify({
+        plans: [
+          { planName: 'Plan A', roomX: 6706, roomY: 14630, roomH: 3048, doors: [], pillars: [{ x: 6000, y: 4000, w: 450, h: 450, label: 'Pillar' }] },
+          { planName: 'Plan B', roomX: 6706, roomY: 10973, roomH: 2743, doors: [{ wall: 'bottom', offset: 0, width: 900, swing: 'inward', gap: 150 }], pillars: [] },
+        ],
+      }),
+    )
+    if (!parsedMulti.plans || parsedMulti.plans.length !== 2 || parsedMulti.plans[0].planName !== 'Plan A' || parsedMulti.plans[1].roomY !== 10973) {
+      failures165.push(`Multi-plan AI JSON parse mismatch: ${JSON.stringify(parsedMulti.plans)}`)
+    }
 
     // 2. Gemini API key storage per org
     const mem165: Record<string, string> = {}

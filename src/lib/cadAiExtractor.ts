@@ -36,12 +36,23 @@ export interface AiExtractedDoor {
   gap: number
 }
 
+export interface AiExtractedPlan {
+  planName?: string
+  roomX: number
+  roomY: number
+  roomH: number
+  doors: AiExtractedDoor[]
+  pillars: PillarSpec[]
+  notes?: string
+}
+
 export interface AiExtractedCadRoom {
   roomX: number
   roomY: number
   roomH: number
   doors: AiExtractedDoor[]
   pillars: PillarSpec[]
+  plans?: AiExtractedPlan[]
   clientName?: string
   drawingName?: string
   notes?: string
@@ -74,76 +85,108 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
     return Number.isFinite(n) && n >= 0 ? Math.round(n) : def
   }
 
-  const roomX = Math.max(0, toPosInt(parsed.roomX, 0))
-  const roomY = Math.max(0, toPosInt(parsed.roomY, 0))
-  const roomH = Math.max(0, toPosInt(parsed.roomH, 0))
+  const normalizePlan = (src: any, fallbackName?: string): AiExtractedPlan => {
+    const roomX = Math.max(0, toPosInt(src?.roomX, 0))
+    const roomY = Math.max(0, toPosInt(src?.roomY, 0))
+    const roomH = Math.max(0, toPosInt(src?.roomH, 0))
+    const rawDoors = Array.isArray(src?.doors) ? src.doors : []
+    const doors: AiExtractedDoor[] = rawDoors.map((d: any) => {
+      const wallRaw = String(d?.wall || 'left').toLowerCase()
+      const wall: DoorWall =
+        wallRaw === 'right' || wallRaw === 'top' || wallRaw === 'bottom' ? wallRaw : 'left'
+      const swingRaw = String(d?.swing || 'inward').toLowerCase()
+      const swing: DoorSwing =
+        swingRaw === 'outward' || swingRaw === 'double_inward' ? swingRaw : 'inward'
+      return {
+        wall,
+        offset: toPosInt(d?.offset, 0),
+        width: Math.max(450, Math.min(3000, toPosInt(d?.width, 900))),
+        swing,
+        gap: Math.min(1000, toPosInt(d?.gap, 150)),
+      }
+    })
+    const rawPillars = Array.isArray(src?.pillars) ? src.pillars : []
+    const pillars: PillarSpec[] = rawPillars
+      .map((p: any, idx: number) => ({
+        x: toPosInt(p?.x, 0),
+        y: toPosInt(p?.y, 0),
+        w: Math.max(100, Math.min(3000, toPosInt(p?.w, 300))),
+        h: Math.max(100, Math.min(3000, toPosInt(p?.h, 300))),
+        label: String(p?.label || `P${idx + 1}`).trim().slice(0, 16),
+      }))
+      .filter((p: PillarSpec) => p.w > 0 && p.h > 0)
 
-  const rawDoors = Array.isArray(parsed.doors) ? parsed.doors : []
-  const doors: AiExtractedDoor[] = rawDoors.map((d: any) => {
-    const wallRaw = String(d?.wall || 'left').toLowerCase()
-    const wall: DoorWall =
-      wallRaw === 'right' || wallRaw === 'top' || wallRaw === 'bottom' ? wallRaw : 'left'
-    const swingRaw = String(d?.swing || 'inward').toLowerCase()
-    const swing: DoorSwing =
-      swingRaw === 'outward' || swingRaw === 'double_inward' ? swingRaw : 'inward'
     return {
-      wall,
-      offset: toPosInt(d?.offset, 0),
-      width: Math.max(450, Math.min(3000, toPosInt(d?.width, 900))),
-      swing,
-      gap: Math.min(1000, toPosInt(d?.gap, 150)),
+      planName: typeof src?.planName === 'string' && src.planName.trim() ? src.planName.trim() : fallbackName,
+      roomX,
+      roomY,
+      roomH,
+      doors,
+      pillars,
+      notes: typeof src?.notes === 'string' ? src.notes.trim() : undefined,
     }
-  })
+  }
 
-  const rawPillars = Array.isArray(parsed.pillars) ? parsed.pillars : []
-  const pillars: PillarSpec[] = rawPillars
-    .map((p: any, idx: number) => ({
-      x: toPosInt(p?.x, 0),
-      y: toPosInt(p?.y, 0),
-      w: Math.max(100, Math.min(3000, toPosInt(p?.w, 300))),
-      h: Math.max(100, Math.min(3000, toPosInt(p?.h, 300))),
-      label: String(p?.label || `P${idx + 1}`).trim().slice(0, 16),
-    }))
-    .filter((p: PillarSpec) => p.w > 0 && p.h > 0)
+  const rawPlans = Array.isArray(parsed.plans) ? parsed.plans : []
+  const normalizedPlans = rawPlans
+    .map((pl: any, idx: number) => normalizePlan(pl, `Plan ${String.fromCharCode(65 + idx)}`))
+    .filter((pl: AiExtractedPlan) => pl.roomX > 0 && pl.roomY > 0)
+
+  const primary =
+    normalizedPlans.length > 0 && (!parsed.roomX || !parsed.roomY)
+      ? normalizedPlans[0]
+      : normalizePlan(parsed, normalizedPlans[0]?.planName)
+
+  const plans = normalizedPlans.length > 0 ? normalizedPlans : [primary]
 
   return {
-    roomX,
-    roomY,
-    roomH,
-    doors,
-    pillars,
+    roomX: primary.roomX,
+    roomY: primary.roomY,
+    roomH: primary.roomH,
+    doors: primary.doors,
+    pillars: primary.pillars,
+    plans,
     clientName: typeof parsed.clientName === 'string' ? parsed.clientName.trim() : undefined,
     drawingName: typeof parsed.drawingName === 'string' ? parsed.drawingName.trim() : undefined,
-    notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : undefined,
+    notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : primary.notes,
   }
 }
 
 const FLOOR_PLAN_EXTRACTION_PROMPT = `You are a senior architectural CAD drafting engineer specializing in mobile compactor storage rooms.
-Inspect this uploaded floor plan image or PDF carefully and convert ALL measurements strictly into MILLIMETERS (mm).
-(Conversions: 1 ft = 304.8 mm, 1 inch = 25.4 mm, 1 cm = 10 mm, 1 m = 1000 mm.)
+Inspect this uploaded floor plan image or PDF (which may be a hand-drawn sketch on paper, rotated 90° or 180°, or a multi-page PDF containing multiple options like Plan A and Plan B).
+First mentally orient each page upright so handwritten/printed dimensions read naturally. Convert ALL measurements strictly into MILLIMETERS (mm):
+- 1 ft = 304.8 mm (round cleanly to nearest integer mm, e.g. 22 ft = 6706 mm, 48 ft = 14630 mm, 15 ft = 4572 mm, 36 ft = 10973 mm, 10 ft = 3048 mm, 9 ft = 2743 mm)
+- 1 inch = 25.4 mm, 1 cm = 10 mm, 1 m = 1000 mm.
 
-Coordinate system (looking straight down at the room PLAN, inner clear walls):
+Coordinate system per plan (in the oriented upright PLAN view, inner clear walls):
 - Origin (0, 0) is the BOTTOM-LEFT inner corner of the room.
-- X runs horizontally Left (0) -> Right (roomX).
-- Y runs vertically Bottom (0) -> Top (roomY).
-- Walls: "left" (x=0, offset measured upward from y=0), "right" (x=roomX, offset measured upward from y=0), "bottom" (y=0, offset measured rightward from x=0), "top" (y=roomY, offset measured rightward from x=0).
-- Doors: swing is "inward", "double_inward", or "outward". Estimate opening width (e.g. 900 mm standard) and offset along its wall.
-- Pillars / Columns / Ducts / Obstructions inside or projecting into the room: output each as { x, y, w, h, label } where (x, y) is the bottom-left corner of the pillar inside the room (mm from origin 0,0), w is width along X, h is depth along Y.
+- X runs horizontally Left (0) -> Right (roomX). Y runs vertically Bottom (0) -> Top (roomY).
+- Walls: "left" (x=0), "right" (x=roomX), "bottom" (y=0), "top" (y=roomY). Offset is measured in mm from 0 along that wall.
+- Doors: any angled door leaf triangle, swing arc, or door gap on a perimeter wall -> swing "inward", "double_inward", or "outward" (default width 900 mm if unlabelled).
+- Pillars / Columns / Corridors / Obstructions: any drawn box/beam marked "pillar", "pil", "col", or structural obstruction inside the room -> { x, y, w, h, label }. Estimate realistic position (x, y, w, h in mm) using nearby dimension callouts (default ~450x450 mm if exact column size isn't written).
 
-Return STRICT JSON ONLY matching this schema (no extra commentary):
+If there are multiple pages or separate rooms/options (e.g. Plan A on page 1, Plan B on page 2), include ALL of them inside "plans" AND mirror Plan A at the top level.
+Return STRICT JSON ONLY:
 {
-  "roomX": <integer mm inner width>,
-  "roomY": <integer mm inner length>,
-  "roomH": <integer mm clear ceiling height, or 0 if not shown>,
-  "doors": [
-    { "wall": "left"|"right"|"top"|"bottom", "offset": <mm>, "width": <mm>, "swing": "inward"|"double_inward"|"outward", "gap": <recommended clear gap mm, e.g. 150> }
+  "roomX": <integer mm>,
+  "roomY": <integer mm>,
+  "roomH": <integer mm or 0>,
+  "doors": [{ "wall": "left"|"right"|"top"|"bottom", "offset": <mm>, "width": <mm>, "swing": "inward"|"double_inward"|"outward", "gap": 150 }],
+  "pillars": [{ "x": <mm>, "y": <mm>, "w": <mm>, "h": <mm>, "label": "P1" }],
+  "plans": [
+    {
+      "planName": "Plan A",
+      "roomX": <mm>,
+      "roomY": <mm>,
+      "roomH": <mm>,
+      "doors": [...],
+      "pillars": [...],
+      "notes": "<summary>"
+    }
   ],
-  "pillars": [
-    { "x": <mm>, "y": <mm>, "w": <mm>, "h": <mm>, "label": "P1" }
-  ],
-  "clientName": "<string if written on plan else empty>",
-  "drawingName": "<room name / title if written else empty>",
-  "notes": "<short summary of detected scale, doors, and pillars>"
+  "clientName": "<if shown else empty>",
+  "drawingName": "<title if shown else empty>",
+  "notes": "<short summary of detected pages, units, doors & pillars>"
 }`
 
 export const DEFAULT_GEMINI_MODELS = [
