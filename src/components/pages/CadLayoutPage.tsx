@@ -84,7 +84,7 @@ interface Props {
   onToggleSidebar?: () => void
 }
 
-type CamMode = 'full' | 'plan' | 'elev' | 'table'
+type CamMode = 'full' | 'plan' | 'elev' | 'iso' | 'table'
 
 const parseNum = (val: string, fallback: number): number => {
   const trimmed = String(val ?? '').trim()
@@ -237,6 +237,7 @@ export function CadLayoutPage({
   const { toast, confirm } = useUI()
   const resolvedOrgId = orgId || currentProject?.org_id || projects[0]?.org_id || 'default'
   const [controlsHidden, setControlsHidden] = useState(false)
+  const [fullViewOnly, setFullViewOnly] = useState(false)
 
   const initialRestoredSession: ActiveCadSessionState | null = useMemo(() => {
     // Only restore previous tab-session draft immediately when no fresh launchTarget overrides it
@@ -307,6 +308,24 @@ export function CadLayoutPage({
   const aiFileInputRef = useRef<HTMLInputElement | null>(null)
   const zoneMarqueeRef = useRef<{ active: boolean; x1: number; y1: number; x2: number; y2: number } | null>(null)
   const clickCheckRef = useRef<{ x: number; y: number } | null>(null)
+  const userPannedZoomedRef = useRef<boolean>(false)
+  const camInitializedRef = useRef<boolean>(false)
+  const prevCamSysIdxRef = useRef<number>(-1)
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const tag = (ev.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (ev.key === 'f' || ev.key === 'F') {
+        ev.preventDefault()
+        setFullViewOnly((v) => !v)
+      } else if (ev.key === 'Escape' && fullViewOnly) {
+        setFullViewOnly(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [fullViewOnly])
 
   const checkAcadBridge = useCallback(async (overrideUrl?: string): Promise<string | null> => {
     const custom = (overrideUrl ?? acadServerUrl).trim().replace(/\/+$/, '')
@@ -1099,6 +1118,7 @@ export function CadLayoutPage({
   const applyCameraPreset = useCallback(
     (mode: CamMode) => {
       setActiveCamMode(mode)
+      userPannedZoomedRef.current = false
       const canvas = canvasRef.current
       if (!canvas) return
       const cw = canvas.clientWidth
@@ -1110,9 +1130,11 @@ export function CadLayoutPage({
           ? new Set(['WALLS', 'DOORS', 'COMPACTOR_UNITS', 'AISLE'])
           : mode === 'elev'
             ? new Set(['ELEVATION'])
-            : mode === 'table'
-              ? new Set(['TABLE', 'TITLE_BLOCK'])
-              : null
+            : mode === 'iso'
+              ? new Set(['ISOMETRIC'])
+              : mode === 'table'
+                ? new Set(['TABLE', 'TITLE_BLOCK'])
+                : null
 
       let minX = Infinity
       let minY = Infinity
@@ -1149,10 +1171,10 @@ export function CadLayoutPage({
         maxX = 18500
         maxY = 12800
       } else {
-        const padL = mode === 'plan' ? 1250 : mode === 'elev' ? 950 : mode === 'table' ? 260 : 220
-        const padR = mode === 'plan' ? 950 : mode === 'elev' ? 950 : mode === 'table' ? 260 : 220
-        const padB = mode === 'plan' ? 1350 : mode === 'elev' ? 750 : mode === 'table' ? 260 : 220
-        const padT = mode === 'plan' ? 950 : mode === 'elev' ? 950 : mode === 'table' ? 260 : 220
+        const padL = mode === 'plan' ? 1250 : mode === 'elev' ? 900 : mode === 'iso' ? 650 : mode === 'table' ? 260 : 220
+        const padR = mode === 'plan' ? 950 : mode === 'elev' ? 950 : mode === 'iso' ? 1050 : mode === 'table' ? 260 : 220
+        const padB = mode === 'plan' ? 1350 : mode === 'elev' ? 800 : mode === 'iso' ? 850 : mode === 'table' ? 260 : 220
+        const padT = mode === 'plan' ? 950 : mode === 'elev' ? 950 : mode === 'iso' ? 500 : mode === 'table' ? 260 : 220
         minX -= padL
         minY -= padB
         maxX += padR
@@ -1173,20 +1195,30 @@ export function CadLayoutPage({
   useEffect(() => {
     setImportedDxfStr(null)
     setImportedFileName(null)
-    applyCameraPreset(activeCamMode)
+    const sysChanged = prevCamSysIdxRef.current !== safeSysIdx
+    prevCamSysIdxRef.current = safeSysIdx
+    // Never shift/jump the user's current view while editing fields! Only auto-frame on initial load or system switch.
+    if (!camInitializedRef.current || sysChanged) {
+      camInitializedRef.current = true
+      applyCameraPreset(activeCamMode)
+    }
   }, [generatedDxfStr, safeSysIdx]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    const t = setTimeout(() => applyCameraPreset(activeCamMode), 180)
+    const t = setTimeout(() => {
+      if (!userPannedZoomedRef.current) applyCameraPreset(activeCamMode)
+    }, 180)
     return () => clearTimeout(t)
-  }, [controlsHidden, sidebarHidden]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [controlsHidden, sidebarHidden, fullViewOnly]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     drawCanvas()
   }, [drawCanvas])
 
   useEffect(() => {
-    const onResize = () => applyCameraPreset(activeCamMode)
+    const onResize = () => {
+      if (!userPannedZoomedRef.current) applyCameraPreset(activeCamMode)
+    }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [activeCamMode, applyCameraPreset])
@@ -2091,6 +2123,15 @@ export function CadLayoutPage({
             <button type="button" className="btn ghost sm" style={{ height: 30 }} onClick={() => setControlsHidden((v) => !v)}>
               {controlsHidden ? '⚙ Show Inputs' : '◀ Hide Inputs'}
             </button>
+            <button
+              type="button"
+              className={fullViewOnly ? 'btn primary sm' : 'btn ghost sm'}
+              style={{ height: 30, fontWeight: 700 }}
+              onClick={() => setFullViewOnly((v) => !v)}
+              title="Toggle full-screen drawing view (Shortcut: F)"
+            >
+              {fullViewOnly ? '✕ Exit Full View' : '⛶ Full View (F)'}
+            </button>
           </div>
 
           <div
@@ -2481,12 +2522,12 @@ export function CadLayoutPage({
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(365px, 415px) minmax(0, 1fr)',
+          gridTemplateColumns: controlsHidden || fullViewOnly ? '1fr' : 'minmax(365px, 415px) minmax(0, 1fr)',
           gap: 12,
           alignItems: 'start',
         }}
       >
-        {!controlsHidden && (
+        {!controlsHidden && !fullViewOnly && (
           <div className="cad-left-panel" style={{ display: 'flex', flexDirection: 'column', gap: 9, maxHeight: 'calc(100vh - 175px)', overflowY: 'auto', paddingRight: 4 }}>
             <fieldset disabled={isFinalLocked} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 9, opacity: isFinalLocked ? 0.85 : 1 }}>
             {/* 0. Pinned Gemini AI Floor Plan -> Room + Doors + Pillars + Max Files Auto-Solver */}
@@ -3954,13 +3995,14 @@ export function CadLayoutPage({
         <div className="card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Camera:</span>
+              <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>View:</span>
               {(
                 [
                   ['full', 'Full Sheet'],
-                  ['plan', 'Zoom: Plan'],
-                  ['elev', 'Zoom: Elevation'],
-                  ['table', 'Zoom: Table & Specs'],
+                  ['plan', 'Plan'],
+                  ['elev', 'Front Elev'],
+                  ['iso', 'Isometric'],
+                  ['table', 'Table & Specs'],
                 ] as Array<[CamMode, string]>
               ).map(([mode, label]) => (
                 <button
@@ -3972,7 +4014,20 @@ export function CadLayoutPage({
                   {label}
                 </button>
               ))}
-              {!isFinalLocked && (
+              <button
+                type="button"
+                className={fullViewOnly ? 'btn primary xs' : 'btn ghost xs'}
+                style={{ fontWeight: 700, borderColor: '#0284c7', color: fullViewOnly ? '#ffffff' : '#0369a1' }}
+                onClick={() => {
+                  const next = !fullViewOnly
+                  setFullViewOnly(next)
+                  setTimeout(() => applyCameraPreset(activeCamMode), 60)
+                }}
+                title="Show only the selected drawing part full screen (Shortcut: F)"
+              >
+                {fullViewOnly ? '✕ Exit Full View (F)' : '⛶ Full View (F)'}
+              </button>
+              {!isFinalLocked && !fullViewOnly && (
                 <>
                   <button
                     type="button"
@@ -4081,7 +4136,7 @@ export function CadLayoutPage({
             )}
           </div>
 
-          {topProductivityOptions.length > 0 && !isFinalLocked && (
+          {topProductivityOptions.length > 0 && !isFinalLocked && !fullViewOnly && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed #e2e8f0' }}>
               <span style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>Best Productivity:</span>
               {topProductivityOptions.map(({ tag, result: opt }, idx) => {
@@ -4119,7 +4174,7 @@ export function CadLayoutPage({
           )}
 
           {/* Real-World Engineering Validation Strip (every rule checked live) */}
-          {chosen && (
+          {chosen && !fullViewOnly && (
             <div
               style={{
                 display: 'flex',
@@ -4203,7 +4258,7 @@ export function CadLayoutPage({
 
           <div
             style={{
-              height: 'calc(100vh - 205px)',
+              height: fullViewOnly ? 'calc(100vh - 135px)' : 'calc(100vh - 205px)',
               minHeight: 560,
               width: '100%',
               borderRadius: 10,
@@ -4359,6 +4414,7 @@ export function CadLayoutPage({
                   return
                 }
                 if (!dragRef.current.active) return
+                userPannedZoomedRef.current = true
                 camRef.current.ox += e.clientX - dragRef.current.lastX
                 camRef.current.oy += e.clientY - dragRef.current.lastY
                 dragRef.current.lastX = e.clientX
@@ -4367,6 +4423,7 @@ export function CadLayoutPage({
               }}
               onWheel={(e) => {
                 e.preventDefault()
+                userPannedZoomedRef.current = true
                 const canvas = canvasRef.current
                 if (!canvas) return
                 const rect = canvas.getBoundingClientRect()

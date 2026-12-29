@@ -12784,8 +12784,15 @@ async function runAllTests() {
     const bridgeSrc177 = fs.readFileSync('scripts/acad-bridge.mjs', 'utf8')
     const cadPageSrc177 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
     const pdfSrc177 = fs.readFileSync('src/lib/cadPdfExport.ts', 'utf8')
-    if (!bridgeSrc177.includes('accoreconsole.exe') || !bridgeSrc177.includes('/convert') || !cadPageSrc177.includes('executeAutoCadBridgeExport') || !pdfSrc177.includes('%%p')) {
-      failures177.push('Missing AutoCAD bridge wiring across acad-bridge.mjs / CadLayoutPage / cadPdfExport')
+    if (
+      !bridgeSrc177.includes('accoreconsole.exe') ||
+      !bridgeSrc177.includes('/convert') ||
+      !cadPageSrc177.includes('executeAutoCadBridgeExport') ||
+      !cadPageSrc177.includes('userPannedZoomedRef') ||
+      !cadPageSrc177.includes('fullViewOnly') ||
+      !pdfSrc177.includes('%%p')
+    ) {
+      failures177.push('Missing AutoCAD bridge or camera-lock/Full-View wiring across acad-bridge.mjs / CadLayoutPage / cadPdfExport')
     }
 
     if (failures177.length === 0) {
