@@ -38,7 +38,9 @@ export interface CadSystemState {
   aisleSidePref: SidePref
   aisleGapMode?: 'auto' | 'end' | 'before_last'
   splitParts?: string
+  splitAtPillarAsDffu?: boolean
   usePostPillarSpace?: boolean
+  maxBaysPref?: string
   handleSidePref: SidePref
   handleDepthMm: string
   handleGapMm: string

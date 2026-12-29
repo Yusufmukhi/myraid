@@ -11861,6 +11861,120 @@ async function runAllTests() {
     logResult(167, 'CAD Plan Rotation (90deg Clockwise x4 Round-Trip & 180deg Downward<->Upward Flip)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 168: Max 6-Bay Realistic Manufacturing Limit & Pillar-Aligned DFFU + Dual-Side Walking Aisle
+  // -------------------------------------------------------------------------
+  try {
+    const { autoOptimizeBestMaxFiles: opt168, solveCompactorCadLayouts: solve168 } = await import('../src/lib/cadLayoutEngine')
+    const failures168: string[] = []
+
+    const room22x48Params = {
+      roomX: 6706,
+      roomY: 14630,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'right' as const, offset: 12900, width: 900, swing: 'inward' as const, gap: 0 }],
+      pillars: [{ x: 4500, y: 4572, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'auto' as const,
+      aisleSidePref: 'auto' as const,
+      handleSidePref: 'auto' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'auto' as const,
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: '22x48ft Client',
+      dwgNo: 'MSSLP/26-27/168',
+    }
+
+    // 1. Auto-optimize must NOT choose unrealistic 13-bay vertical layout; picks horizontal <= 6 bays with right handle & 0 clashes
+    const optList = opt168(room22x48Params)
+    const best = optList[0]
+    if (!best) {
+      failures168.push('autoOptimizeBestMaxFiles returned no candidates')
+    } else {
+      if (best.orientation !== 'horizontal' || best.bayWidths.length > 6 || best.bayWidths.length < 2) {
+        failures168.push(`Expected horizontal <=6 bays, got ${best.orientation} with ${best.bayWidths.length} bays (${best.bayWidths.join('+')})`)
+      }
+      if (best.handleSide !== 'end') {
+        failures168.push(`Expected Right handleSide=end facing corridor/door, got ${best.handleSide}`)
+      }
+      if (best.clashes.length > 0) {
+        failures168.push(`Unexpected clashes in auto layout: ${best.clashes.join('; ')}`)
+      }
+    }
+
+    // 2. Passing >6 manual bays (e.g. 13 bays along 14630mm) must trigger realistic manufacturing bay limit error
+    const thirteenBayRes = solve168({
+      ...room22x48Params,
+      orientationPref: 'vertical',
+      autoBays: false,
+      manualBayWidths: [750, 750, 750, 915, 1170, 1170, 1170, 1170, 1170, 1170, 1170, 1170, 1170],
+    })[0]
+    const bayVal13 = thirteenBayRes?.validations.find((v) => v.key === 'bays')
+    if (!bayVal13 || bayVal13.status !== 'error' || !bayVal13.message.includes('6-bay')) {
+      failures168.push(`Expected bays error for 13 bays, got: ${JSON.stringify(bayVal13)}`)
+    }
+
+    // 3. Make Pillar as DFFU: places fixed DFFU 01 (FIX) aligned across Pillar P1 (y=4572..5022), 2 aisles on both sides, <=6 bays, Right handle & 0 clashes
+    const pillarDffuRes = solve168({
+      ...room22x48Params,
+      orientationPref: 'horizontal',
+      handleSidePref: 'end',
+      splitAtPillarAsDffu: true,
+    })[0]
+    if (!pillarDffuRes) {
+      failures168.push('splitAtPillarAsDffu produced no layout')
+    } else {
+      const dffuBox = pillarDffuRes.positionedUnits.find((u) => u.type === 'DFFU')
+      if (!dffuBox) {
+        failures168.push('splitAtPillarAsDffu did not place DFFU unit')
+      } else {
+        // DFFU depth band (y1..y2 in horizontal) should align closely around Pillar P1 y=4572..5022
+        if (dffuBox.y1 > 4600 || dffuBox.y2 < 4950) {
+          failures168.push(`Expected DFFU aligned across P1 y=4572..5022, got ${dffuBox.y1}..${dffuBox.y2}`)
+        }
+        const leftAisle = pillarDffuRes.aisleBoxes.some((a) => Math.abs(a.y2 - dffuBox.y1) <= 5 && a.width >= 750)
+        const rightAisle = pillarDffuRes.aisleBoxes.some((a) => Math.abs(a.y1 - dffuBox.y2) <= 5 && a.width >= 750)
+        if (!leftAisle || !rightAisle) {
+          failures168.push(`Expected walkable aisles directly on BOTH sides of DFFU (${dffuBox.y1}..${dffuBox.y2}), got ${JSON.stringify(pillarDffuRes.aisleBoxes)}`)
+        }
+      }
+      if (pillarDffuRes.bayWidths.length > 6 || pillarDffuRes.handleSide !== 'end' || pillarDffuRes.clashes.length > 0) {
+        failures168.push(`Unexpected pillar-DFFU bays/handles/clashes: bays=${pillarDffuRes.bayWidths.length}, h=${pillarDffuRes.handleSide}, clashes=${pillarDffuRes.clashes.join('; ')}`)
+      }
+    }
+
+    const cadSrc168 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc168.includes('splitAtPillarAsDffu') || !cadSrc168.includes('Make Pillar as DFFU') || !cadSrc168.includes('maxBaysPref')) {
+      failures168.push('CadLayoutPage missing Make Pillar as DFFU / maxBaysPref UI controls')
+    }
+
+    if (failures168.length === 0) {
+      logResult(168, 'Max 6-Bay Manufacturing Limit & Pillar-Aligned DFFU + Dual-Side Walking Aisle', 'PASSED',
+        'Verified 22x48ft room picks <=6 horizontal bays with Right handles (blocking 13-bay vertical), >6 bays flags error, and splitAtPillarAsDffu aligns DFFU across P1 with aisles on both sides.')
+    } else {
+      logResult(168, 'Max 6-Bay Manufacturing Limit & Pillar-Aligned DFFU + Dual-Side Walking Aisle', 'FAILED', failures168.join(' | '))
+    }
+  } catch (e) {
+    logResult(168, 'Max 6-Bay Manufacturing Limit & Pillar-Aligned DFFU + Dual-Side Walking Aisle', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

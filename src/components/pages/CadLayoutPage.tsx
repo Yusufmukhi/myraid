@@ -108,7 +108,9 @@ function createDefaultSystemState(index = 0, name?: string): CadSystemState {
     aisleSidePref: 'start',
     aisleGapMode: 'auto',
     splitParts: '1',
+    splitAtPillarAsDffu: false,
     usePostPillarSpace: false,
+    maxBaysPref: '6',
     handleSidePref: 'auto',
     handleDepthMm: '200',
     handleGapMm: '600',
@@ -180,7 +182,9 @@ function buildParamsForSystem(
     aisleSidePref: sys.aisleSidePref,
     aisleGapMode: sys.aisleGapMode || 'auto',
     splitParts: Math.max(1, Math.min(8, Math.round(parseNum(sys.splitParts || '1', 1)))),
+    splitAtPillarAsDffu: Boolean(sys.splitAtPillarAsDffu),
     usePostPillarSpace: Boolean(sys.usePostPillarSpace),
+    maxBaysPref: Math.max(1, Math.min(16, Math.round(parseNum(sys.maxBaysPref || '6', 6)))),
     handleSidePref: sys.handleSidePref,
     handleDepthMm: Math.max(0, parseNum(sys.handleDepthMm, 200)),
     handleAfterMm: Math.max(0, parseNum(sys.handleGapMm, 600)),
@@ -367,7 +371,9 @@ export function CadLayoutPage({
         aisleSidePref: best.aisleSide,
         aisleGapMode: preparedSys.aisleGapMode || best.aisleGapMode,
         splitParts: String(best.splitParts || 1),
+        splitAtPillarAsDffu: best.splitAtPillarAsDffu,
         usePostPillarSpace: best.usePostPillarSpace,
+        maxBaysPref: preparedSys.maxBaysPref || '6',
         handleSidePref: best.handleSide,
         endUnitPref: best.endTypeMode,
         selectedRankIdx: 0,
@@ -581,6 +587,15 @@ export function CadLayoutPage({
 
     if (bayLimitMm <= 0) {
       return { error: null as string | null, canAutoRefit: false, refitWidths: [] as number[] }
+    }
+
+    const maxBaysCap = Math.max(1, Math.min(16, Math.round(parseNum(activeSys.maxBaysPref || '6', 6))))
+    if (hasRoom && activeCount > maxBaysCap) {
+      return {
+        error: `${activeCount} bays exceeds standard ${maxBaysCap}-bay limit — switch Bay Direction or reduce bays to ≤${maxBaysCap}.`,
+        canAutoRefit: false,
+        refitWidths: [] as number[],
+      }
     }
 
     const fitCheck = solveBaysForCountAndWidth(activeCount, bayLimitMm, allowed)
@@ -2529,62 +2544,76 @@ export function CadLayoutPage({
                     </label>
                   ))}
                 </div>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ color: '#475569', fontWeight: 600 }}>Bays:</span>
-                  <input
-                    className="cad-input font-mono"
-                    type="number"
-                    min={1}
-                    max={15}
-                    style={{
-                      width: 58,
-                      textAlign: 'center',
-                      borderColor: bayFitStatus.error ? '#dc2626' : undefined,
-                      color: bayFitStatus.error ? '#b91c1c' : undefined,
-                      fontWeight: 700,
-                    }}
-                    value={activeSys.autoBays && hasRoom && chosen ? chosen.bayWidths.length : activeSys.manualBayWidths.length}
-                    onFocus={(e) => e.currentTarget.select()}
-                    onChange={(e) => {
-                      const raw = e.target.value.trim()
-                      if (raw === '') return
-                      const cnt = Math.max(1, Math.min(15, Math.round(Number(raw) || 1)))
-                      const allowed = activeSys.allowedBays.length > 0 ? activeSys.allowedBays : [1170, 915, 750]
-                      const minAllowed = Math.min(...allowed)
-                      const targetW = parseNonNeg(activeSys.totalWidthInput, 0)
-                      const roomMaxW = hasRoom && chosen?.maxAvailableBaySpanMm ? chosen.maxAvailableBaySpanMm : 0
-                      const limitW =
-                        targetW > 0 && roomMaxW > 0 ? Math.min(targetW, roomMaxW) : targetW > 0 ? targetW : roomMaxW
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span style={{ color: '#475569', fontWeight: 600 }}>Bays:</span>
+                    <input
+                      className="cad-input font-mono"
+                      type="number"
+                      min={1}
+                      max={15}
+                      style={{
+                        width: 54,
+                        textAlign: 'center',
+                        borderColor: bayFitStatus.error ? '#dc2626' : undefined,
+                        color: bayFitStatus.error ? '#b91c1c' : undefined,
+                        fontWeight: 700,
+                      }}
+                      value={activeSys.autoBays && hasRoom && chosen ? chosen.bayWidths.length : activeSys.manualBayWidths.length}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) => {
+                        const raw = e.target.value.trim()
+                        if (raw === '') return
+                        const cnt = Math.max(1, Math.min(15, Math.round(Number(raw) || 1)))
+                        const allowed = activeSys.allowedBays.length > 0 ? activeSys.allowedBays : [1170, 915, 750]
+                        const minAllowed = Math.min(...allowed)
+                        const targetW = parseNonNeg(activeSys.totalWidthInput, 0)
+                        const roomMaxW = hasRoom && chosen?.maxAvailableBaySpanMm ? chosen.maxAvailableBaySpanMm : 0
+                        const limitW =
+                          targetW > 0 && roomMaxW > 0 ? Math.min(targetW, roomMaxW) : targetW > 0 ? targetW : roomMaxW
 
-                      if (limitW > 0) {
-                        const fit = solveBaysForCountAndWidth(cnt, limitW, allowed)
-                        if (fit.ok && fit.bayWidths.length === cnt) {
+                        if (limitW > 0) {
+                          const fit = solveBaysForCountAndWidth(cnt, limitW, allowed)
+                          if (fit.ok && fit.bayWidths.length === cnt) {
+                            updateActiveSys({
+                              autoBays: false,
+                              manualBayWidths: fit.bayWidths.map(String),
+                              selectedRankIdx: 0,
+                            })
+                            return
+                          }
+                          if (fit.error) {
+                            toast(fit.error, 'err')
+                          }
                           updateActiveSys({
                             autoBays: false,
-                            manualBayWidths: fit.bayWidths.map(String),
+                            manualBayWidths: Array.from({ length: cnt }, () => String(minAllowed)),
                             selectedRankIdx: 0,
                           })
                           return
                         }
-                        if (fit.error) {
-                          toast(fit.error, 'err')
-                        }
-                        updateActiveSys({
-                          autoBays: false,
-                          manualBayWidths: Array.from({ length: cnt }, () => String(minAllowed)),
-                          selectedRankIdx: 0,
-                        })
-                        return
-                      }
 
-                      updateActiveSys((prev) => {
-                        const base = prev.autoBays && hasRoom && chosen ? chosen.bayWidths.map(String) : prev.manualBayWidths
-                        const nextBays = Array.from({ length: cnt }, (_, i) => base[i] ?? '915')
-                        return { ...prev, autoBays: false, manualBayWidths: nextBays }
-                      })
-                    }}
-                  />
-                </label>
+                        updateActiveSys((prev) => {
+                          const base = prev.autoBays && hasRoom && chosen ? chosen.bayWidths.map(String) : prev.manualBayWidths
+                          const nextBays = Array.from({ length: cnt }, (_, i) => base[i] ?? '915')
+                          return { ...prev, autoBays: false, manualBayWidths: nextBays }
+                        })
+                      }}
+                    />
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }} title="Max auto-generated bays limit (standard 6 bays)">
+                    <span style={{ color: '#64748b', fontSize: 10, fontWeight: 600 }}>Max:</span>
+                    <input
+                      className="cad-input font-mono"
+                      type="number"
+                      min={1}
+                      max={16}
+                      style={{ width: 42, textAlign: 'center', fontWeight: 700 }}
+                      value={activeSys.maxBaysPref || '6'}
+                      onChange={(e) => updateActiveSys({ selectedRankIdx: 0, maxBaysPref: e.target.value })}
+                    />
+                  </label>
+                </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 {(activeSys.autoBays && hasRoom && chosen ? chosen.bayWidths.map(String) : activeSys.manualBayWidths).map((bw, idx) => (
@@ -2851,7 +2880,7 @@ export function CadLayoutPage({
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
                 <label style={fieldLabelStyle}>
                   <span style={{ ...captionStyle, color: '#1d4ed8' }}>Aisle Position</span>
                   <select
@@ -2873,17 +2902,37 @@ export function CadLayoutPage({
                     max={8}
                     placeholder="1"
                     title="Split long room into 2+ parts with fixed DFFU between and aisle space on BOTH sides"
-                    value={activeSys.splitParts || '1'}
+                    value={activeSys.splitAtPillarAsDffu ? '2' : (activeSys.splitParts || '1')}
+                    disabled={Boolean(activeSys.splitAtPillarAsDffu)}
                     onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoUnits: true, splitParts: e.target.value })}
                   />
                 </label>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Post-Pillar Space</span>
-                  <div style={{ display: 'flex', alignItems: 'center', height: 30, gap: 5, fontSize: 11, fontWeight: 600, color: '#0f172a' }}>
+                  <span style={{ ...captionStyle, color: '#1d4ed8' }}>Make Pillar as DFFU</span>
+                  <div style={{ display: 'flex', alignItems: 'center', height: 28, gap: 5, fontSize: 11, fontWeight: 600, color: '#0f172a' }}>
                     <input
                       type="checkbox"
-                      checked={Boolean(activeSys.usePostPillarSpace)}
+                      checked={Boolean(activeSys.splitAtPillarAsDffu)}
                       disabled={!(activeSys.pillars && activeSys.pillars.length > 0)}
+                      onChange={(e) =>
+                        updateActiveSys({
+                          selectedRankIdx: 0,
+                          autoUnits: true,
+                          splitAtPillarAsDffu: e.target.checked,
+                          usePostPillarSpace: e.target.checked ? false : activeSys.usePostPillarSpace,
+                        })
+                      }
+                    />
+                    <span>DFFU @ Pillar + 2 Aisles</span>
+                  </div>
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Post-Pillar Space</span>
+                  <div style={{ display: 'flex', alignItems: 'center', height: 28, gap: 5, fontSize: 11, fontWeight: 600, color: '#0f172a' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(activeSys.usePostPillarSpace) && !activeSys.splitAtPillarAsDffu}
+                      disabled={!(activeSys.pillars && activeSys.pillars.length > 0) || Boolean(activeSys.splitAtPillarAsDffu)}
                       onChange={(e) => updateActiveSys({ selectedRankIdx: 0, usePostPillarSpace: e.target.checked })}
                     />
                     <span>Fill After Pillar</span>
