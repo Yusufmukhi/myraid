@@ -193,6 +193,7 @@ function buildParamsForSystem(
     sffuDepth: Math.max(150, parseNum(sys.sffuDepth, 330)),
     dfmuDepth: Math.max(200, parseNum(sys.dfmuDepth, 610)),
     sfmuDepth: Math.max(150, parseNum(sys.sfmuDepth, 475)),
+    unitFaceDepths: sys.unitFaceDepths,
     endUnitPref: sys.endUnitPref,
     manualDfmuQty: Math.max(0, Math.round(parseNum(sys.manualDfmuQty, 3))),
     compartmentsPref,
@@ -277,6 +278,7 @@ export function CadLayoutPage({
   const [aiExtracting, setAiExtracting] = useState(false)
   const [aiSummaryNote, setAiSummaryNote] = useState<string | null>(null)
   const [inspectorTab, setInspectorTab] = useState<'room' | 'layout' | 'layers'>('room')
+  const [showFaceDepthEditor, setShowFaceDepthEditor] = useState<boolean>(false)
   const aiFileInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -372,6 +374,7 @@ export function CadLayoutPage({
         autoUnits: locks.lockUnits ? preparedSys.autoUnits : false,
         manualDfmuQty: locks.lockUnits ? preparedSys.manualDfmuQty : String(best.dfmuCount),
         dfmuDepth: locks.lockDepths ? preparedSys.dfmuDepth : String(bestDfmuDepth || preparedSys.dfmuDepth || '610'),
+        unitFaceDepths: locks.lockDepths ? preparedSys.unitFaceDepths : undefined,
         orientationPref: best.orientation,
         aisleSidePref: best.aisleSide,
         aisleGapMode: preparedSys.aisleGapMode || best.aisleGapMode,
@@ -2942,6 +2945,123 @@ export function CadLayoutPage({
                   style={{ width: '100%' }}
                 />
               </div>
+
+              {/* Per-Face / Per-Unit Custom Depths */}
+              {chosen && chosen.units.length > 0 && (() => {
+                const ovCount = Object.keys(activeSys.unitFaceDepths || {}).length
+                return (
+                  <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 11, fontWeight: 700, color: '#1e40af', padding: '2px 8px', borderColor: '#bfdbfe' }}
+                        onClick={() => setShowFaceDepthEditor((v) => !v)}
+                      >
+                        {showFaceDepthEditor ? '▾ Hide Face Depths' : '▸ Custom Depth Per Face'}
+                        {ovCount > 0 ? ` (${ovCount} custom)` : ''}
+                      </button>
+                      {ovCount > 0 && (
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10.5, color: '#b91c1c', padding: '2px 6px' }}
+                          onClick={() => updateActiveSys({ unitFaceDepths: undefined })}
+                        >
+                          Reset All
+                        </button>
+                      )}
+                    </div>
+                    {showFaceDepthEditor && (
+                      <div
+                        style={{
+                          maxHeight: 200,
+                          overflowY: 'auto',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 5,
+                          padding: 6,
+                          borderRadius: 6,
+                          background: '#f8fafc',
+                          border: '1px solid #e2e8f0',
+                        }}
+                      >
+                        {chosen.units.map((u, uIdx) => {
+                          const ov = activeSys.unitFaceDepths?.[u.label]
+                          const defaultHalf1 = Math.round(u.depth / 2)
+                          const valF1 = ov?.f1 !== undefined ? String(ov.f1) : String(u.faces >= 2 ? (u.faceDepths?.[0] ?? defaultHalf1) : u.depth)
+                          const valF2 = ov?.f2 !== undefined ? String(ov.f2) : String(u.faceDepths?.[1] ?? (u.depth - (u.faceDepths?.[0] ?? defaultHalf1)))
+                          const updateFace = (field: 'f1' | 'f2', rawStr: string) => {
+                            const n = Math.round(Number(rawStr))
+                            updateActiveSys((prev) => {
+                              const cur = { ...(prev.unitFaceDepths || {}) }
+                              const prevEntry = { ...(cur[u.label] || {}) }
+                              if (!rawStr.trim() || !Number.isFinite(n) || n <= 0) {
+                                delete prevEntry[field]
+                              } else {
+                                prevEntry[field] = n
+                              }
+                              if (prevEntry.f1 === undefined && prevEntry.f2 === undefined) {
+                                delete cur[u.label]
+                              } else {
+                                cur[u.label] = prevEntry
+                              }
+                              return { ...prev, unitFaceDepths: Object.keys(cur).length > 0 ? cur : undefined }
+                            })
+                          }
+                          return (
+                            <div
+                              key={`${u.label}_${uIdx}`}
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: u.faces >= 2 ? 'minmax(0, 1.3fr) 62px 62px 54px' : 'minmax(0, 1.3fr) 62px 1fr',
+                                alignItems: 'center',
+                                gap: 5,
+                                fontSize: 11,
+                              }}
+                            >
+                              <span className="font-mono" style={{ fontWeight: 700, color: ov ? '#1d4ed8' : '#334155', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={u.label}>
+                                {u.label}
+                              </span>
+                              <input
+                                className="cad-input font-mono"
+                                type="number"
+                                min={150}
+                                max={1500}
+                                title={`${u.label} Face 1 depth (mm)`}
+                                style={{ height: 24, padding: '2px 4px', textAlign: 'center', fontSize: 11 }}
+                                value={valF1}
+                                onChange={(e) => updateFace('f1', e.target.value)}
+                              />
+                              {u.faces >= 2 ? (
+                                <>
+                                  <input
+                                    className="cad-input font-mono"
+                                    type="number"
+                                    min={150}
+                                    max={1500}
+                                    title={`${u.label} Face 2 depth (mm)`}
+                                    style={{ height: 24, padding: '2px 4px', textAlign: 'center', fontSize: 11 }}
+                                    value={valF2}
+                                    onChange={(e) => updateFace('f2', e.target.value)}
+                                  />
+                                  <span className="font-mono" style={{ fontSize: 10, color: '#64748b', textAlign: 'right' }}>
+                                    ={u.depth}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="font-mono" style={{ fontSize: 10, color: '#64748b' }}>
+                                  1 Face ({u.depth} mm)
+                                </span>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
                 <label style={fieldLabelStyle}>

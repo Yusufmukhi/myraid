@@ -48,6 +48,7 @@ export interface CadSystemState {
   sffuDepth: string
   dfmuDepth: string
   sfmuDepth: string
+  unitFaceDepths?: Record<string, { f1?: number; f2?: number }>
   endUnitPref: EndUnitPref
   manualDfmuQty: string
   compartmentsPref: string

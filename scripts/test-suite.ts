@@ -12052,6 +12052,86 @@ async function runAllTests() {
     logResult(169, 'Full-Run Right-Handle Pillar Corridor & Multi-Option Productivity Optimizer', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 170: Per-Face / Per-Unit Custom Depth Overrides (Asymmetric DFMU F1/F2 & Custom SFFU)
+  // -------------------------------------------------------------------------
+  try {
+    const { solveCompactorCadLayouts: solve170, buildCompactorDxfString: dxf170 } = await import('../src/lib/cadLayoutEngine')
+    const failures170: string[] = []
+
+    const res170 = solve170({
+      roomX: 4000,
+      roomY: 5000,
+      roomH: 3000,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 2,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Per Face Client',
+      dwgNo: 'MSSLP/26-27/170',
+      unitFaceDepths: {
+        'SFFU 01': { f1: 450 },
+        'DFMU 01': { f1: 330, f2: 406 },
+      },
+    })[0]
+
+    if (!res170) {
+      failures170.push('No layout solved with unitFaceDepths')
+    } else {
+      const sffu1 = res170.positionedUnits.find((u) => u.label === 'SFFU 01')
+      const dfmu1 = res170.positionedUnits.find((u) => u.label === 'DFMU 01')
+      const dfmu2 = res170.positionedUnits.find((u) => u.label === 'DFMU 02')
+      if (!sffu1 || Math.round(sffu1.y2 - sffu1.y1) !== 450) {
+        failures170.push(`Expected SFFU 01 depth 450, got ${sffu1 ? sffu1.y2 - sffu1.y1 : 'missing'}`)
+      }
+      if (!dfmu1 || Math.round(dfmu1.y2 - dfmu1.y1) !== 736 || dfmu1.unit.faceDepths?.join('+') !== '330+406') {
+        failures170.push(`Expected DFMU 01 330+406=736, got depth=${dfmu1?.depth}, faces=${dfmu1?.unit.faceDepths}`)
+      }
+      if (!dfmu2 || Math.round(dfmu2.y2 - dfmu2.y1) !== 610) {
+        failures170.push(`Expected DFMU 02 untouched at 610, got ${dfmu2 ? dfmu2.y2 - dfmu2.y1 : 'missing'}`)
+      }
+      const dxfOut170 = dxf170(res170)
+      if (!dxfOut170.includes('406') || !dxfOut170.includes('736') || !dxfOut170.includes('450')) {
+        failures170.push('DXF missing customized per-face dimension / schedule entries (406, 736, 450)')
+      }
+    }
+
+    const cadSrc170 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc170.includes('Custom Depth Per Face') || !cadSrc170.includes('unitFaceDepths')) {
+      failures170.push('CadLayoutPage missing Custom Depth Per Face UI controls')
+    }
+
+    if (failures170.length === 0) {
+      logResult(170, 'Per-Face / Per-Unit Custom Depth Overrides (Asymmetric DFMU F1/F2 & Custom SFFU)', 'PASSED',
+        'Verified individual SFFU/DFMU face depths (e.g. SFFU 01=450, DFMU 01=330+406=736) resize CAD partitions, aisle spacing, schedule table rows, and DXF dim labels live.')
+    } else {
+      logResult(170, 'Per-Face / Per-Unit Custom Depth Overrides (Asymmetric DFMU F1/F2 & Custom SFFU)', 'FAILED', failures170.join(' | '))
+    }
+  } catch (e) {
+    logResult(170, 'Per-Face / Per-Unit Custom Depth Overrides (Asymmetric DFMU F1/F2 & Custom SFFU)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

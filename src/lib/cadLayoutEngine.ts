@@ -37,6 +37,7 @@ export interface CompactorUnitSpec {
   type: UnitType
   depth: number
   faces: number
+  faceDepths?: number[]
 }
 
 export interface PositionedUnitBox {
@@ -81,6 +82,7 @@ export interface CompactorCadParams {
   sffuDepth: number
   dfmuDepth: number
   sfmuDepth?: number
+  unitFaceDepths?: Record<string, { f1?: number; f2?: number }>
   includeStartSffu?: boolean
   endUnitPref: EndUnitPref
   manualDfmuQty: number
@@ -610,6 +612,22 @@ function packDepthSegments(
   return { segs, aisleIntervals: [aisleInterval], aisleInterval, unitMinD, unitMaxD }
 }
 
+function applyFaceOverrides(
+  u: CompactorUnitSpec,
+  overrides?: Record<string, { f1?: number; f2?: number }>,
+): CompactorUnitSpec {
+  const ov = overrides?.[u.label]
+  if (u.faces <= 1) {
+    const f1 = ov?.f1 && Number.isFinite(ov.f1) && ov.f1 >= 150 && ov.f1 <= 1500 ? Math.round(ov.f1) : u.depth
+    return { ...u, depth: f1, faceDepths: [f1] }
+  }
+  const half1 = Math.round(u.depth / 2)
+  const half2 = u.depth - half1
+  const f1 = ov?.f1 && Number.isFinite(ov.f1) && ov.f1 >= 150 && ov.f1 <= 1500 ? Math.round(ov.f1) : half1
+  const f2 = ov?.f2 && Number.isFinite(ov.f2) && ov.f2 >= 150 && ov.f2 <= 1500 ? Math.round(ov.f2) : half2
+  return { ...u, depth: f1 + f2, faceDepths: [f1, f2] }
+}
+
 /**
  * Splits a long depth run into `partCount` (>= 2) compactor sub-trains separated by fixed
  * Double-Face Fixed Units (`DFFU`) in the middle, with walking aisle space on BOTH sides of every DFFU.
@@ -627,6 +645,7 @@ function packMultiPartSegments(
   manualDfmuPerTotal: number | null,
   flipAisle: boolean,
   offsetStart = 0,
+  unitFaceDepths?: Record<string, { f1?: number; f2?: number }>,
 ) {
   const k = Math.max(2, Math.min(8, Math.round(partCount)))
   const dffuCount = k - 1
@@ -647,66 +666,59 @@ function packMultiPartSegments(
   })
 
   const units: CompactorUnitSpec[] = []
-  const spareDepth = Math.max(0, depthLen - fixedConsume - totalDfmu * dfmuDepth)
-  const perAisle = Math.max(200, Math.round(spareDepth / aisleCount))
-  const segs: Array<{ unit: CompactorUnitSpec; d1: number; d2: number }> = []
-  const aisleIntervals: Array<[number, number]> = []
-
-  let cursor = offsetStart
   let dfmuIdx = 1
+  const preTokens: Array<{ kind: 'unit'; u: CompactorUnitSpec } | { kind: 'aisle' }> = []
 
   if (hasStartSffu) {
-    const u: CompactorUnitSpec = { label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }
+    const u = applyFaceOverrides({ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }, unitFaceDepths)
     units.push(u)
-    segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
-    cursor += u.depth
+    preTokens.push({ kind: 'unit', u })
   }
 
   for (let pIdx = 0; pIdx < k; pIdx++) {
     const countP = partDfmus[pIdx]
-    // For parts after the 1st DFFU, place the right-hand aisle immediately after that DFFU so BOTH sides of every DFFU have aisle space
-    if (pIdx > 0) {
-      aisleIntervals.push([cursor, cursor + perAisle])
-      cursor += perAisle
-    }
+    if (pIdx > 0) preTokens.push({ kind: 'aisle' })
     for (let m = 0; m < countP; m++) {
-      const u: CompactorUnitSpec = { label: `DFMU ${dfmuIdx < 10 ? `0${dfmuIdx}` : dfmuIdx}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }
+      const u = applyFaceOverrides({ label: `DFMU ${dfmuIdx < 10 ? `0${dfmuIdx}` : dfmuIdx}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }, unitFaceDepths)
       dfmuIdx++
       units.push(u)
-      segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
-      cursor += u.depth
+      preTokens.push({ kind: 'unit', u })
     }
     if (pIdx < k - 1) {
-      // Left-hand aisle immediately before this DFFU
-      aisleIntervals.push([cursor, cursor + perAisle])
-      cursor += perAisle
-      const dffuU: CompactorUnitSpec = {
-        label: `DFFU 0${pIdx + 1} (FIX)`,
-        type: 'DFFU',
-        depth: dfmuDepth,
-        faces: 2,
-      }
+      preTokens.push({ kind: 'aisle' })
+      const dffuU = applyFaceOverrides({ label: `DFFU 0${pIdx + 1} (FIX)`, type: 'DFFU', depth: dfmuDepth, faces: 2 }, unitFaceDepths)
       units.push(dffuU)
-      segs.push({ unit: dffuU, d1: cursor, d2: cursor + dffuU.depth })
-      cursor += dffuU.depth
+      preTokens.push({ kind: 'unit', u: dffuU })
     }
   }
 
   if (endMode === 'sfmu') {
-    const u: CompactorUnitSpec = { label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }
+    const u = applyFaceOverrides({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }, unitFaceDepths)
     units.push(u)
-    segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
-    cursor += u.depth
+    preTokens.push({ kind: 'unit', u })
   } else if (endMode === 'dfmu_door') {
-    const u: CompactorUnitSpec = { label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 }
+    const u = applyFaceOverrides({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 }, unitFaceDepths)
     units.push(u)
-    segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
-    cursor += u.depth
+    preTokens.push({ kind: 'unit', u })
   } else if (endMode === 'dual_sffu') {
-    const u: CompactorUnitSpec = { label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 }
+    const u = applyFaceOverrides({ label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 }, unitFaceDepths)
     units.push(u)
-    segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
-    cursor += u.depth
+    preTokens.push({ kind: 'unit', u })
+  }
+
+  const spareDepth = Math.max(0, depthLen - units.reduce((a, u) => a + u.depth, 0))
+  const perAisle = Math.max(200, Math.round(spareDepth / aisleCount))
+  const segs: Array<{ unit: CompactorUnitSpec; d1: number; d2: number }> = []
+  const aisleIntervals: Array<[number, number]> = []
+  let cursor = offsetStart
+  for (const tk of preTokens) {
+    if (tk.kind === 'aisle') {
+      aisleIntervals.push([cursor, cursor + perAisle])
+      cursor += perAisle
+    } else {
+      segs.push({ unit: tk.u, d1: cursor, d2: cursor + tk.u.depth })
+      cursor += tk.u.depth
+    }
   }
 
   if (flipAisle) {
@@ -754,19 +766,21 @@ function packPillarAsDffuSegments(
   walkingMm: number,
   manualTotalDfmu: number | null,
   flipOrder: boolean,
+  unitFaceDepths?: Record<string, { f1?: number; f2?: number }>,
 ) {
   const startUnitSpec: CompactorUnitSpec | null = hasStartSffu
-    ? { label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }
+    ? applyFaceOverrides({ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }, unitFaceDepths)
     : null
   const endUnitSpec: CompactorUnitSpec | null =
     endMode === 'sfmu'
-      ? { label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }
+      ? applyFaceOverrides({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }, unitFaceDepths)
       : endMode === 'dfmu_door'
-        ? { label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 }
+        ? applyFaceOverrides({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 }, unitFaceDepths)
         : endMode === 'dual_sffu'
-          ? { label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 }
+          ? applyFaceOverrides({ label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 }, unitFaceDepths)
           : null
 
+  const rawDffuSpec = applyFaceOverrides({ label: 'DFFU 01 (FIX)', type: 'DFFU', depth: dfmuDepth, faces: 2 }, unitFaceDepths)
   const firstFixedSpec = flipOrder ? endUnitSpec : startUnitSpec
   const lastFixedSpec = flipOrder ? startUnitSpec : endUnitSpec
   const firstFixedD = firstFixedSpec ? firstFixedSpec.depth : 0
@@ -775,10 +789,11 @@ function packPillarAsDffuSegments(
   const zStart = offsetStart
   const zEnd = offsetStart + depthLen
   const minDffu1 = zStart + firstFixedD + Math.min(walkingMm, 400)
-  const maxDffu1 = Math.max(minDffu1, zEnd - dfmuDepth - Math.min(walkingMm, 400) - lastFixedD)
-  const rawCenterDffu1 = Math.round((pilD1 + pilD2 - dfmuDepth) * 0.5)
+  const maxDffu1 = Math.max(minDffu1, zEnd - rawDffuSpec.depth - Math.min(walkingMm, 400) - lastFixedD)
+  const rawCenterDffu1 = Math.round((pilD1 + pilD2 - rawDffuSpec.depth) * 0.5)
   const dDffu1 = Math.max(minDffu1, Math.min(maxDffu1, rawCenterDffu1))
-  const dDffu2 = Math.min(zEnd - lastFixedD, dDffu1 + dfmuDepth)
+  const dDffu2 = Math.min(zEnd - lastFixedD, dDffu1 + rawDffuSpec.depth)
+  const dffuUnit: CompactorUnitSpec = { ...rawDffuSpec, depth: Math.max(200, dDffu2 - dDffu1) }
 
   const part1Avail = Math.max(0, dDffu1 - zStart - firstFixedD)
   const part2Avail = Math.max(0, zEnd - lastFixedD - dDffu2)
@@ -806,9 +821,6 @@ function packPillarAsDffuSegments(
     dfmu2 = Math.max(0, Math.floor(Math.max(0, part2Avail - walkingMm) / dfmuDepth))
   }
 
-  const aisle1W = Math.max(200, part1Avail - dfmu1 * dfmuDepth)
-  const aisle2W = Math.max(200, part2Avail - dfmu2 * dfmuDepth)
-
   const units: CompactorUnitSpec[] = []
   const segs: Array<{ unit: CompactorUnitSpec; d1: number; d2: number }> = []
   const aisleIntervals: Array<[number, number]> = []
@@ -821,28 +833,39 @@ function packPillarAsDffuSegments(
     segs.push({ unit: firstFixedSpec, d1: cursor, d2: cursor + firstFixedSpec.depth })
     cursor += firstFixedSpec.depth
   }
+  const part1Specs: CompactorUnitSpec[] = []
   for (let i = 0; i < dfmu1; i++) {
-    const u: CompactorUnitSpec = { label: `DFMU ${dfmuIdx < 10 ? `0${dfmuIdx}` : dfmuIdx}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }
+    const u = applyFaceOverrides({ label: `DFMU ${dfmuIdx < 10 ? `0${dfmuIdx}` : dfmuIdx}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }, unitFaceDepths)
     dfmuIdx++
+    part1Specs.push(u)
+  }
+  const part2Specs: CompactorUnitSpec[] = []
+  for (let i = 0; i < dfmu2; i++) {
+    const u = applyFaceOverrides({ label: `DFMU ${dfmuIdx < 10 ? `0${dfmuIdx}` : dfmuIdx}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }, unitFaceDepths)
+    dfmuIdx++
+    part2Specs.push(u)
+  }
+
+  for (const u of part1Specs) {
     units.push(u)
     segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
     cursor += u.depth
   }
-  aisleIntervals.push([cursor, dDffu1])
+  aisleIntervals.push([cursor, Math.max(cursor + 200, dDffu1)])
 
-  const dffuUnit: CompactorUnitSpec = { label: 'DFFU 01 (FIX)', type: 'DFFU', depth: Math.max(200, dDffu2 - dDffu1), faces: 2 }
   units.push(dffuUnit)
   segs.push({ unit: dffuUnit, d1: dDffu1, d2: dDffu2 })
 
+  const part2DfmuSum = part2Specs.reduce((a, u) => a + u.depth, 0)
+  const aisle2W = Math.max(200, part2Avail - part2DfmuSum)
   aisleIntervals.push([dDffu2, dDffu2 + aisle2W])
   cursor = dDffu2 + aisle2W
-  for (let i = 0; i < dfmu2; i++) {
-    const u: CompactorUnitSpec = { label: `DFMU ${dfmuIdx < 10 ? `0${dfmuIdx}` : dfmuIdx}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }
-    dfmuIdx++
+  for (const u of part2Specs) {
     units.push(u)
     segs.push({ unit: u, d1: cursor, d2: cursor + u.depth })
     cursor += u.depth
   }
+  const aisle1W = Math.max(200, dDffu1 - (firstFixedD + part1Specs.reduce((a, u) => a + u.depth, 0) + zStart))
   if (lastFixedSpec) {
     units.push(lastFixedSpec)
     segs.push({ unit: lastFixedSpec, d1: cursor, d2: cursor + lastFixedSpec.depth })
@@ -987,6 +1010,7 @@ function solveCandidate(
       walkingMm,
       effectiveAutoUnits ? null : manualDfmuQty,
       aisleSide === 'end',
+      params.unitFaceDepths,
     )
     units = pd.units
     dfmuCount = pd.dfmuCount
@@ -1005,6 +1029,7 @@ function solveCandidate(
       effectiveAutoUnits ? null : manualDfmuQty,
       aisleSide === 'end',
       z1Start,
+      params.unitFaceDepths,
     )
     units = mp.units
     dfmuCount = mp.dfmuCount
@@ -1019,11 +1044,23 @@ function solveCandidate(
       else dfmuCount = Math.max(0, Math.floor((avail - startConsume) / dfmuDepth))
     }
 
-    if (hasStartSffu) units.push({ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 })
-    for (let i = 1; i <= dfmuCount; i++) units.push({ label: `DFMU ${i < 10 ? `0${i}` : i}`, type: 'DFMU', depth: dfmuDepth, faces: 2 })
-    if (endTypeMode === 'sfmu') units.push({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 })
-    else if (endTypeMode === 'dfmu_door') units.push({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 })
-    else if (endTypeMode === 'dual_sffu') units.push({ label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 })
+    if (hasStartSffu) units.push(applyFaceOverrides({ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }, params.unitFaceDepths))
+    for (let i = 1; i <= dfmuCount; i++) {
+      units.push(applyFaceOverrides({ label: `DFMU ${i < 10 ? `0${i}` : i}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }, params.unitFaceDepths))
+    }
+    if (endTypeMode === 'sfmu') units.push(applyFaceOverrides({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }, params.unitFaceDepths))
+    else if (endTypeMode === 'dfmu_door') units.push(applyFaceOverrides({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 }, params.unitFaceDepths))
+    else if (endTypeMode === 'dual_sffu') units.push(applyFaceOverrides({ label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 }, params.unitFaceDepths))
+
+    // If autoUnits is active and customized deeper faces exceeded the room length, trim trailing DFMUs gracefully to keep walking aisle clear
+    if (effectiveAutoUnits && params.unitFaceDepths) {
+      while (dfmuCount > 0 && units.reduce((a, u) => a + u.depth, 0) > z1DepthLen - walkingMm) {
+        const lastDfmuIdx = units.map((u) => u.type).lastIndexOf('DFMU')
+        if (lastDfmuIdx < 0) break
+        units.splice(lastDfmuIdx, 1)
+        dfmuCount--
+      }
+    }
 
     const unitsDepthSumZ1 = units.reduce((a, u) => a + u.depth, 0)
     const actualAisleZ1 = effectiveAutoUnits ? Math.max(walkingMm, z1DepthLen - unitsDepthSumZ1) : Math.max(0, z1DepthLen - unitsDepthSumZ1)
@@ -1140,14 +1177,16 @@ function solveCandidate(
       const z2Avail = Math.max(0, z2Len - walkingMm - sffuDepth - sfmuDepth)
       const z2Dfmus = Math.max(1, Math.floor(z2Avail / dfmuDepth))
       const z2Units: CompactorUnitSpec[] = [
-        { label: 'Z2-SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 },
-        ...Array.from({ length: z2Dfmus }, (_, idx) => ({
-          label: `Z2-DFMU 0${idx + 1}`,
-          type: 'DFMU' as UnitType,
-          depth: dfmuDepth,
-          faces: 2,
-        })),
-        { label: 'Z2-SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 },
+        applyFaceOverrides({ label: 'Z2-SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }, params.unitFaceDepths),
+        ...Array.from({ length: z2Dfmus }, (_, idx) =>
+          applyFaceOverrides({
+            label: `Z2-DFMU 0${idx + 1}`,
+            type: 'DFMU' as UnitType,
+            depth: dfmuDepth,
+            faces: 2,
+          }, params.unitFaceDepths),
+        ),
+        applyFaceOverrides({ label: 'Z2-SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }, params.unitFaceDepths),
       ]
       const z2Used = z2Units.reduce((a, u) => a + u.depth, 0)
       const z2Aisle = Math.max(walkingMm, z2Len - z2Used)
@@ -2250,17 +2289,12 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       const uH = pu.y2 - pu.y1
       dxf.rect(bx0, uY1, systemSpan, uH, 'COMPACTOR_UNITS', 5)
       for (let b = 1; b < numBays; b++) dxf.line(bx0 + bayCum[b], uY1, bx0 + bayCum[b], uY2, 'COMPACTOR_UNITS', 5)
-      if (pu.type === 'DFMU' || pu.type === 'DFMU-D') {
-        const halfD = Math.round(uH / 2)
+      if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
+        const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uH / 2)
         dxf.line(bx0, uY1 + halfD, bx1, uY1 + halfD, 'COMPACTOR_UNITS', 5)
-        drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0)
-        if (cfg.hasRoom) {
-          dxf.dimV(bx1, bx1 + 210, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 72, 5)
-          dxf.dimV(bx1, bx1 + 210, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 72, 5)
-        } else {
-          dxf.dimV(bx1, bx1 + 210, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 72, 5)
-          dxf.dimV(bx1, bx1 + 210, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 72, 5)
-        }
+        if (pu.type !== 'DFFU') drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0)
+        dxf.dimV(bx1, bx1 + 210, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 72, 5)
+        dxf.dimV(bx1, bx1 + 210, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 72, 5)
       } else if (pu.type === 'SFMU') {
         drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0)
       }
@@ -2343,10 +2377,10 @@ export function buildCompactorDxfString(cfg: CompactorCadResult): string {
       const uW = pu.x2 - pu.x1
       dxf.rect(uX1, by0, uW, systemSpan, 'COMPACTOR_UNITS', 5)
       for (let b = 1; b < numBays; b++) dxf.line(uX1, by0 + bayCum[b], uX2, by0 + bayCum[b], 'COMPACTOR_UNITS', 5)
-      if (pu.type === 'DFMU' || pu.type === 'DFMU-D') {
-        const halfD = Math.round(uW / 2)
+      if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
+        const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uW / 2)
         dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5)
-        drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
+        if (pu.type !== 'DFFU') drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
         const halfDimOriginY = cfg.hasRoom ? ry1 - wallT : by0
         const halfDimLineY = cfg.hasRoom ? ry1 - wallT - 210 : by0 - 200
         dxf.dimH(uX1, uX1 + halfD, halfDimOriginY, halfDimLineY, String(halfD), 'DIMENSIONS', 54, 5)
