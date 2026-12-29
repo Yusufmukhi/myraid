@@ -10974,6 +10974,49 @@ async function runAllTests() {
     logResult(157, 'Minimal CAD Top Menu, Auto-Final on QTN Create, Combined/Multi PDF/DXF & Workspace CAD Drawings', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 158: Resilient Page Chunk Loading After Deploy & Malformed Local CAD Guard
+  // -------------------------------------------------------------------------
+  try {
+    const { isChunkLoadError } = await import('../src/lib/lazyRetry')
+    const failures158: string[] = []
+
+    if (
+      !isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: https://example.com/assets/ProjectsPage-123.js')) ||
+      !isChunkLoadError(new Error('ChunkLoadError: Loading chunk 12 failed')) ||
+      isChunkLoadError(new Error('Invalid quotation total'))
+    ) {
+      failures158.push('isChunkLoadError failed to classify chunk load errors vs app errors')
+    }
+
+    const vercelSrc158 = fs.readFileSync('vercel.json', 'utf8')
+    const wsSrc158 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
+    const ebSrc158 = fs.readFileSync('src/components/ErrorBoundary.tsx', 'utf8')
+    const mainSrc158 = fs.readFileSync('src/main.tsx', 'utf8')
+    const cadStorSrc158 = fs.readFileSync('src/lib/cadStorage.ts', 'utf8')
+
+    if (
+      !vercelSrc158.includes('no-cache, no-store, must-revalidate') ||
+      !vercelSrc158.includes('/assets/(.*)') ||
+      !wsSrc158.includes('lazyWithRetry as lazy') ||
+      !wsSrc158.includes("'cad_drawings'") ||
+      !ebSrc158.includes('isChunkLoadError') ||
+      !mainSrc158.includes('examcalc.chunk_reload_at') ||
+      !cadStorSrc158.includes('Array.isArray(item.systems)')
+    ) {
+      failures158.push('Missing stale-chunk auto-recovery, Vercel no-cache index.html rule, or cadStorage array guard')
+    }
+
+    if (failures158.length === 0) {
+      logResult(158, 'Resilient Page Chunk Loading After Deploy & Malformed Local CAD Guard', 'PASSED',
+        'Verified lazyWithRetry, ErrorBoundary & vite:preloadError chunk-mismatch auto-reload, Vercel no-cache index.html headers, and defensive CAD storage guards.')
+    } else {
+      logResult(158, 'Resilient Page Chunk Loading After Deploy & Malformed Local CAD Guard', 'FAILED', failures158.join(' | '))
+    }
+  } catch (e) {
+    logResult(158, 'Resilient Page Chunk Loading After Deploy & Malformed Local CAD Guard', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

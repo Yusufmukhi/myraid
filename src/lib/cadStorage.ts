@@ -70,7 +70,13 @@ export function loadLocalSavedCad(orgKey: string): SavedCadSnapshot[] {
   try {
     const raw = localStorage.getItem(`${CAD_STORE_PREFIX}${orgKey}`)
     const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed) ? parsed : []
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item): item is SavedCadSnapshot => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        ...item,
+        systems: Array.isArray(item.systems) ? item.systems : [],
+      }))
   } catch {
     return []
   }

@@ -302,7 +302,8 @@ export function CadDrawingsPage({
               <tbody>
                 {filteredDrawings.map((d) => {
                   const mainName = d.drawingName || d.title || 'Untitled Drawing'
-                  const sysNames = d.systems.map((s) => s.systemName).filter(Boolean).join(', ')
+                  const sysList = Array.isArray(d.systems) ? d.systems : []
+                  const sysNames = sysList.map((s) => s.systemName).filter(Boolean).join(', ')
                   const showSeparateRef =
                     Boolean(d.dwgNo) && d.dwgNo !== mainName && d.dwgNo !== d.qtnNo
                   return (

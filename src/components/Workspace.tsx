@@ -11,7 +11,8 @@ function validateMixedPassword(pwd: string): { valid: boolean; error?: string } 
   return { valid: true }
 }
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazyWithRetry as lazy } from '../lib/lazyRetry'
 import data from '../lib/clientWorkbook.json'
 import c2cData from '../lib/clientWorkbook_c2c.json'
 import { api, invalidateProjectListCache, Member, mergeProjectLocks, Org, OrgNotificationItem, Project, Session, Template } from '../lib/api'
@@ -164,7 +165,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
-  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics', 'cad_studio']
+  const ADMIN_ONLY_TABS: NavTab[] = ['details', 'approvals', 'settings', 'members', 'activity', 'business', 'staff_analytics', 'order_analytics', 'cad_drawings', 'cad_studio']
 
   useEffect(() => {
     if (isRestrictedPortalRole) {
@@ -2805,7 +2806,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               onOpenProject={handleOpenProject}
               onCreateQuotationFromCad={handleCreateQuotationFromCad}
               onNavigateDrawings={() => handleTabSwitch('cad_drawings')}
-              onActiveCadChange={(nm) => setCurrentCadName(nm)}
+              onActiveCadChange={setCurrentCadName}
               onDrawingsChanged={() => setCadRefreshSeq((v) => v + 1)}
               sidebarHidden={sidebarCollapsedDesktop}
               onToggleSidebar={() => {

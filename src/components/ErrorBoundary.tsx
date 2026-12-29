@@ -1,5 +1,6 @@
 import { Component, ErrorInfo, ReactNode } from 'react'
 import { explainErrorWithFix } from '../lib/errorHelp'
+import { isChunkLoadError } from '../lib/lazyRetry'
 
 interface Props {
   children: ReactNode
@@ -22,6 +23,17 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Unhandled app error:', error, errorInfo)
+    if (typeof window !== 'undefined' && isChunkLoadError(error)) {
+      try {
+        const last = Number(sessionStorage.getItem('examcalc.chunk_reload_at') || '0')
+        if (Date.now() - last > 10_000) {
+          sessionStorage.setItem('examcalc.chunk_reload_at', String(Date.now()))
+          window.location.reload()
+        }
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   handleReload = () => {
