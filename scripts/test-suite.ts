@@ -10949,6 +10949,10 @@ async function runAllTests() {
       !cadDrawingsSrc157.includes('New CAD Drawing') ||
       !cadDrawingsSrc157.includes('Search saved client or type client name...') ||
       !cadDrawingsSrc157.includes('Create &amp; Open CAD Studio') ||
+      cadDrawingsSrc157.includes('Linked Quotation') ||
+      cadDrawingsSrc157.includes('qtn_linked') ||
+      !cadDrawingsSrc157.includes('tbl full-table') ||
+      !cadDrawingsSrc157.includes('QTN: {d.qtnNo') ||
       !navSrc157.includes("onSelectTab('cad_drawings')") ||
       !navSrc157.includes('CAD Drawings') ||
       !wsSrc157.includes("tab === 'cad_drawings'") ||

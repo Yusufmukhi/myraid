@@ -1124,48 +1124,57 @@ export function CadLayoutPage({
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 10,
+          gap: 12,
           padding: '10px 14px',
           background: '#ffffff',
           border: '1px solid #e2e8f0',
           boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-          {onToggleSidebar && (
-            <button type="button" className="btn ghost sm" onClick={onToggleSidebar}>
-              {sidebarHidden ? '☰ Menu' : '◀ Hide Menu'}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            {onToggleSidebar && (
+              <button type="button" className="btn ghost sm" style={{ height: 30 }} onClick={onToggleSidebar}>
+                {sidebarHidden ? '☰ Menu' : '◀ Hide Menu'}
+              </button>
+            )}
+            <button type="button" className="btn ghost sm" style={{ height: 30 }} onClick={() => setControlsHidden((v) => !v)}>
+              {controlsHidden ? '⚙ Show Inputs' : '◀ Hide Inputs'}
             </button>
-          )}
-          <button type="button" className="btn ghost sm" onClick={() => setControlsHidden((v) => !v)}>
-            {controlsHidden ? '⚙ Show Inputs' : '◀ Hide Inputs'}
-          </button>
+          </div>
 
           <div
             style={{
-              borderLeft: '1px solid #cbd5e1',
-              paddingLeft: 10,
               display: 'flex',
               alignItems: 'center',
               gap: 14,
               flexWrap: 'wrap',
+              padding: '5px 12px',
+              borderRadius: 8,
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
             }}
           >
             <div>
-              <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#64748b' }}>
-                Drawing Name
+              <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#64748b' }}>
+                Drawing Name &amp; Ref
               </div>
-              <div style={{ fontWeight: 700, fontSize: 13.5, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ fontWeight: 700, fontSize: 13.5, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span>{drawingName.trim() || dwgNo.trim() || 'Untitled Drawing'}</span>
+                {dwgNo.trim() && drawingName.trim() && dwgNo.trim() !== drawingName.trim() && dwgNo.trim() !== linkedQtnLabel && (
+                  <span className="font-mono" style={{ fontSize: 11, fontWeight: 600, color: '#64748b' }}>
+                    · {dwgNo.trim()}
+                  </span>
+                )}
                 <span
                   className="font-mono"
                   style={{
                     fontSize: 10,
                     padding: '1px 7px',
                     borderRadius: 999,
-                    background: isFinalLocked ? '#fef2f2' : '#f1f5f9',
-                    color: isFinalLocked ? '#991b1b' : '#475569',
-                    border: `1px solid ${isFinalLocked ? '#fecaca' : '#cbd5e1'}`,
+                    background: isFinalLocked ? '#fef2f2' : '#eff6ff',
+                    color: isFinalLocked ? '#991b1b' : '#1d4ed8',
+                    border: `1px solid ${isFinalLocked ? '#fecaca' : '#bfdbfe'}`,
                     fontWeight: 700,
                   }}
                 >
@@ -1174,15 +1183,15 @@ export function CadLayoutPage({
               </div>
             </div>
 
-            <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: 12 }}>
-              <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#64748b' }}>
+            <div style={{ borderLeft: '1px solid #cbd5e1', paddingLeft: 12 }}>
+              <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#64748b' }}>
                 QTN Name / No
               </div>
               {linkedProj && onOpenProject ? (
                 <button
                   type="button"
                   onClick={() => onOpenProject(linkedProj.id)}
-                  title="Open linked Quotation in Calculator"
+                  title="Open Quotation in Calculator"
                   style={{
                     background: 'none',
                     border: 'none',
@@ -1198,12 +1207,12 @@ export function CadLayoutPage({
                   ↗ {linkedQtnLabel}
                 </button>
               ) : (
-                <div style={{ fontSize: 12.5, color: '#64748b', fontWeight: 600 }}>Not linked</div>
+                <div style={{ fontSize: 12.5, color: '#94a3b8', fontWeight: 600 }}>—</div>
               )}
             </div>
 
-            <div style={{ borderLeft: '1px solid #e2e8f0', paddingLeft: 12 }}>
-              <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#64748b' }}>
+            <div style={{ borderLeft: '1px solid #cbd5e1', paddingLeft: 12 }}>
+              <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#64748b' }}>
                 Client Name
               </div>
               <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>
@@ -1230,13 +1239,14 @@ export function CadLayoutPage({
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
           {onNavigateDrawings && (
-            <button type="button" className="btn ghost sm" onClick={onNavigateDrawings} title="Back to CAD Drawings directory">
+            <button type="button" className="btn ghost sm" style={{ height: 30 }} onClick={onNavigateDrawings} title="Back to CAD Drawings directory">
               ← Drawings
             </button>
           )}
           <button
             type="button"
             className="btn ghost sm"
+            style={{ height: 30 }}
             onClick={() => setShowLoadQtnModal(true)}
             title="Load specs from Quotation, import .DXF, or start a new drawing"
           >
@@ -1264,7 +1274,7 @@ export function CadLayoutPage({
               <button
                 type="button"
                 className="btn ghost sm"
-                style={{ borderColor: '#16a34a', color: '#15803d', fontWeight: 700 }}
+                style={{ height: 30, borderColor: '#16a34a', color: '#15803d', fontWeight: 700 }}
                 disabled={savingLayout}
                 onClick={() => handleSaveCadLayout(false)}
               >
@@ -1273,7 +1283,7 @@ export function CadLayoutPage({
               <button
                 type="button"
                 className="btn ghost sm"
-                style={{ borderColor: '#b91c1c', color: '#991b1b', background: '#fef2f2', fontWeight: 700 }}
+                style={{ height: 30, borderColor: '#b91c1c', color: '#991b1b', background: '#fef2f2', fontWeight: 700 }}
                 disabled={savingLayout}
                 onClick={() => handleSaveCadLayout(true)}
                 title="Final Save locks this drawing so it can never be edited"
@@ -1286,7 +1296,7 @@ export function CadLayoutPage({
             <button
               type="button"
               className="btn primary sm"
-              style={{ background: '#0f766e', borderColor: '#0f766e', fontWeight: 700 }}
+              style={{ height: 30, background: '#0f766e', borderColor: '#0f766e', fontWeight: 700 }}
               onClick={openCreateQtnModal}
               title="Create a new Quotation directly from this CAD drawing (auto-locks as Final Save)"
             >
@@ -1296,23 +1306,24 @@ export function CadLayoutPage({
           <button
             type="button"
             className="btn ghost sm"
+            style={{ height: 30 }}
             onClick={() => setDarkCad((v) => !v)}
             title="Switch PDF & Canvas theme between AutoCAD Dark and Paper White"
           >
             {darkCad ? '☾ Dark' : '☀ White'}
           </button>
-          <button type="button" className="btn ghost sm" onClick={() => setShowActivityModal(true)}>
+          <button type="button" className="btn ghost sm" style={{ height: 30 }} onClick={() => setShowActivityModal(true)}>
             📜 Activity Log
           </button>
           <button
             type="button"
             className="btn ghost sm"
-            style={{ borderColor: '#dc2626', color: '#b91c1c', fontWeight: 700 }}
+            style={{ height: 30, borderColor: '#dc2626', color: '#b91c1c', fontWeight: 700 }}
             onClick={handleClickDownloadPdf}
           >
             ⬇ Download PDF
           </button>
-          <button type="button" className="btn primary sm" onClick={handleClickDownloadDxf}>
+          <button type="button" className="btn primary sm" style={{ height: 30 }} onClick={handleClickDownloadDxf}>
             ⬇ Download .DXF
           </button>
         </div>

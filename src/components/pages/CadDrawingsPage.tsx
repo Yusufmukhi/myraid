@@ -77,7 +77,7 @@ export function CadDrawingsPage({
 }: Props) {
   const { toast, confirm } = useUI()
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'all' | 'final' | 'draft' | 'qtn_linked'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'final' | 'draft'>('all')
   const [localVersion, setLocalVersion] = useState(0)
 
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -108,7 +108,6 @@ export function CadDrawingsPage({
     return drawings.filter((d) => {
       if (statusFilter === 'final' && !d.isFinal) return false
       if (statusFilter === 'draft' && d.isFinal) return false
-      if (statusFilter === 'qtn_linked' && !d.qtnId) return false
       if (!q) return true
       return (
         (d.drawingName || d.title || '').toLowerCase().includes(q) ||
@@ -226,175 +225,247 @@ export function CadDrawingsPage({
 
   return (
     <div className="projects-page minimal-projects-page">
+      {/* Header */}
       <div className="row between" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <h2 style={{ fontSize: '16px', fontWeight: 700, margin: 0, color: '#0f172a' }}>
             CAD Drawings
           </h2>
-          <span className="chip sm font-mono" style={{ background: '#f8fafc', color: '#334155', border: '1px solid #cbd5e1' }}>
-            {drawings.length} Total · {finalCount} Final 🔒 · {draftCount} Draft
+          <span
+            className="font-mono"
+            style={{
+              fontSize: 11,
+              fontWeight: 700,
+              padding: '3px 9px',
+              borderRadius: 999,
+              background: '#f8fafc',
+              color: '#334155',
+              border: '1px solid #e2e8f0',
+            }}
+          >
+            {drawings.length} Total · {finalCount} Final · {draftCount} Draft
           </span>
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <button type="button" className="btn ghost sm" onClick={onOpenNewBlankEditor}>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={onOpenNewBlankEditor}
+            style={{ height: 32, padding: '0 10px', fontSize: 12 }}
+          >
             Open Blank CAD Studio
           </button>
-          <button type="button" className="btn primary sm" onClick={openNewDrawingModal}>
+          <button
+            type="button"
+            className="btn primary sm"
+            onClick={openNewDrawingModal}
+            style={{ height: 32, padding: '0 12px', fontSize: 12.5 }}
+          >
             {Icon.plus} New CAD Drawing
           </button>
         </div>
       </div>
 
-      {/* Clean Search & Filter Bar */}
-      <div className="card" style={{ padding: '10px 14px', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 260px', maxWidth: 420 }}>
-          <input
-            type="text"
-            className="cad-input"
-            placeholder="Search drawing name, client, ref, or QTN..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ width: '100%' }}
-          />
-        </div>
-        <div className="status-tabs">
-          {(
-            [
-              ['all', `All (${drawings.length})`],
-              ['final', `🔒 Final (${finalCount})`],
-              ['draft', `📝 Drafts (${draftCount})`],
-              ['qtn_linked', '📄 Linked to QTN'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`status-tab ${statusFilter === id ? 'active' : ''}`}
-              onClick={() => setStatusFilter(id)}
-            >
-              {label}
-            </button>
-          ))}
+      {/* Slim Toolbar matching Projects & Estimates */}
+      <div className="card minimal-toolbar-card">
+        <div className="minimal-toolbar-row" style={{ justifyContent: 'space-between' }}>
+          <div className="search-wrap minimal-search-wrap" style={{ maxWidth: 440 }}>
+            <span className="search-icon">{Icon.search}</span>
+            <input
+              type="text"
+              className="search-input"
+              placeholder="Search drawing name, QTN, client, or ref..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search && (
+              <button
+                type="button"
+                className="icon-btn xs"
+                onClick={() => setSearch('')}
+                title="Clear search"
+                style={{ fontSize: 12, color: '#64748b' }}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div className="status-tabs">
+            {(
+              [
+                ['all', `All (${drawings.length})`],
+                ['final', `🔒 Final (${finalCount})`],
+                ['draft', `📝 Drafts (${draftCount})`],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`status-tab ${statusFilter === id ? 'active' : ''}`}
+                onClick={() => setStatusFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {/* Drawings Table */}
-      <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
+      <div className="card table-card">
         {filteredDrawings.length === 0 ? (
-          <div style={{ padding: '42px 20px', textAlign: 'center', color: '#64748b' }}>
+          <div style={{ padding: '44px 20px', textAlign: 'center', color: '#64748b' }}>
             <div style={{ fontSize: 14, fontWeight: 700, color: '#0f172a', marginBottom: 4 }}>
               No CAD Drawings Found
             </div>
             <div className="tiny muted" style={{ marginBottom: 14 }}>
-              Create a new CAD drawing with a Client &amp; Drawing Name first, then Final Save and generate a Quotation from it.
+              {search || statusFilter !== 'all'
+                ? 'Try clearing your search or switching status filter.'
+                : 'Create a new CAD drawing with a Client & Drawing Name first, then Final Save and generate a Quotation from it.'}
             </div>
             <button type="button" className="btn primary sm" onClick={openNewDrawingModal}>
               {Icon.plus} New CAD Drawing
             </button>
           </div>
         ) : (
-          <table className="proj-table">
-            <thead>
-              <tr>
-                <th>Drawing Name &amp; Ref</th>
-                <th>Client Name</th>
-                <th>Linked Quotation</th>
-                <th>Systems / Specs</th>
-                <th>Status</th>
-                <th>Saved</th>
-                <th className="r">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredDrawings.map((d) => {
-                const sysNames = d.systems.map((s) => s.systemName).filter(Boolean).join(', ')
-                return (
-                  <tr key={d.id}>
-                    <td>
-                      <button
-                        type="button"
-                        className="proj-title-btn"
-                        onClick={() => onOpenDrawing(d.id, d.qtnId)}
-                      >
-                        <strong>{d.drawingName || d.title}</strong>
-                      </button>
-                      {d.dwgNo && d.dwgNo !== d.drawingName && (
-                        <div className="tiny font-mono muted">{d.dwgNo}</div>
-                      )}
-                    </td>
-                    <td>
-                      <strong style={{ fontSize: 12.5, color: '#0f172a' }}>
-                        {d.clientName || '—'}
-                      </strong>
-                    </td>
-                    <td>
-                      {d.qtnId ? (
-                        <button
-                          type="button"
-                          className="btn ghost xs font-mono"
-                          style={{ color: '#0f766e', borderColor: '#99f6e4', background: '#f0fdfa', fontWeight: 700 }}
-                          onClick={() => onOpenProject(d.qtnId!)}
-                          title="Open linked Quotation in Calculator"
-                        >
-                          ↗ {d.qtnNo || 'Open QTN'}
-                        </button>
-                      ) : (
-                        <span className="tiny muted">Not linked yet</span>
-                      )}
-                    </td>
-                    <td>
-                      <div className="font-mono tiny" style={{ fontWeight: 600, color: '#1e40af' }}>
-                        {d.systemCount} {d.systemCount === 1 ? 'System' : 'Systems'}
-                        {d.totalBodies > 0 ? ` · ${d.totalBodies} Body` : ''}
-                      </div>
-                      {sysNames && (
-                        <div className="tiny muted" style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {sysNames}
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      {d.isFinal ? (
-                        <span className="chip sm" style={{ background: '#fef2f2', color: '#991b1b', border: '1px solid #fecaca', fontWeight: 700 }}>
-                          🔒 Final Locked
-                        </span>
-                      ) : (
-                        <span className="chip sm" style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', fontWeight: 600 }}>
-                          📝 Editable Draft
-                        </span>
-                      )}
-                    </td>
-                    <td className="tiny muted">
-                      <div>@{d.savedBy}</div>
-                      <div>{timeAgo(d.savedAt)}</div>
-                    </td>
-                    <td className="r">
-                      <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                        <button
-                          type="button"
-                          className="btn primary sm"
-                          onClick={() => onOpenDrawing(d.id, d.qtnId)}
-                        >
-                          {d.isFinal ? 'View CAD' : 'Open CAD'}
-                        </button>
-                        {!d.isFinal && (
+          <div className="table-scroll-wrap">
+            <table className="tbl full-table">
+              <thead>
+                <tr>
+                  <th>Drawing Name &amp; Ref</th>
+                  <th>Client Name</th>
+                  <th>Systems / Specs</th>
+                  <th>Status</th>
+                  <th>Updated</th>
+                  <th className="r">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredDrawings.map((d) => {
+                  const mainName = d.drawingName || d.title || 'Untitled Drawing'
+                  const sysNames = d.systems.map((s) => s.systemName).filter(Boolean).join(', ')
+                  const showSeparateRef =
+                    Boolean(d.dwgNo) && d.dwgNo !== mainName && d.dwgNo !== d.qtnNo
+                  return (
+                    <tr key={d.id}>
+                      <td>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                           <button
                             type="button"
-                            className="icon-btn sm del"
-                            title="Delete Draft Drawing"
-                            onClick={() => void handleDeleteDraft(d)}
+                            className="proj-title-btn"
+                            onClick={() => onOpenDrawing(d.id, d.qtnId)}
+                            style={{ fontSize: 13.5, fontWeight: 700 }}
                           >
-                            {Icon.trash}
+                            {mainName}
                           </button>
+                          {(d.qtnId || showSeparateRef) && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              {d.qtnId && (
+                                <button
+                                  type="button"
+                                  className="font-mono"
+                                  onClick={() => onOpenProject(d.qtnId!)}
+                                  title="Open Quotation in Calculator"
+                                  style={{
+                                    border: '1px solid #99f6e4',
+                                    background: '#f0fdfa',
+                                    color: '#0f766e',
+                                    borderRadius: 5,
+                                    padding: '1px 7px',
+                                    fontSize: 11,
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  QTN: {d.qtnNo || 'Open'} ↗
+                                </button>
+                              )}
+                              {showSeparateRef && (
+                                <span className="tiny font-mono muted">
+                                  Ref: {d.dwgNo}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        <strong style={{ fontSize: 12.5, color: '#0f172a' }}>
+                          {d.clientName || '—'}
+                        </strong>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span
+                            className="font-mono"
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              padding: '1px 7px',
+                              borderRadius: 5,
+                              background: '#eff6ff',
+                              color: '#1e40af',
+                              border: '1px solid #dbeafe',
+                            }}
+                          >
+                            {d.systemCount} {d.systemCount === 1 ? 'Sys' : 'Sys'}
+                            {d.totalBodies > 0 ? ` · ${d.totalBodies} Body` : ''}
+                          </span>
+                          {sysNames && (
+                            <span
+                              className="tiny muted"
+                              style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                              title={sysNames}
+                            >
+                              {sysNames}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        {d.isFinal ? (
+                          <span className="status-pill status-lost">
+                            🔒 Final
+                          </span>
+                        ) : (
+                          <span className="status-pill status-negotiating">
+                            📝 Draft
+                          </span>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+                      </td>
+                      <td className="tiny muted">
+                        <div style={{ fontWeight: 600, color: '#475569' }}>@{d.savedBy}</div>
+                        <div>{timeAgo(d.savedAt)}</div>
+                      </td>
+                      <td className="r">
+                        <div className="row-actions" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                          <button
+                            type="button"
+                            className={d.isFinal ? 'btn ghost sm' : 'btn primary sm'}
+                            onClick={() => onOpenDrawing(d.id, d.qtnId)}
+                          >
+                            {d.isFinal ? 'View CAD' : 'Open CAD'}
+                          </button>
+                          {!d.isFinal && (
+                            <button
+                              type="button"
+                              className="icon-btn sm del"
+                              title="Delete Draft Drawing"
+                              onClick={() => void handleDeleteDraft(d)}
+                            >
+                              {Icon.trash}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 
