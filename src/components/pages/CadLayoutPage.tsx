@@ -2097,8 +2097,9 @@ export function CadLayoutPage({
   const captionStyle = { color: '#475569', fontWeight: 600, fontSize: 11, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {/* Minimal Top Header */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: fullViewOnly ? 6 : 10 }}>
+      {/* Minimal Top Header (hidden in Focus/Full View mode F so form + view fill the screen) */}
+      {!fullViewOnly && (
       <div
         className="card"
         style={{
@@ -2337,8 +2338,8 @@ export function CadLayoutPage({
           )}
         </div>
       </div>
-
-      {isFinalLocked && (
+      )}
+      {isFinalLocked && !fullViewOnly && (
         <div
           className="card"
           style={{
@@ -2370,7 +2371,8 @@ export function CadLayoutPage({
         </div>
       )}
 
-      {/* Multi-System Top Tabs Bar */}
+      {/* Multi-System Top Tabs Bar (hidden in Focus View F — moved compactly into the Form below) */}
+      {!fullViewOnly && (
       <div
         className="card"
         style={{
@@ -2517,18 +2519,100 @@ export function CadLayoutPage({
           )}
         </div>
       </div>
+      )}
 
       {/* Main Split Workspace */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: controlsHidden || fullViewOnly ? '1fr' : 'minmax(365px, 415px) minmax(0, 1fr)',
+          gridTemplateColumns: controlsHidden ? '1fr' : 'minmax(365px, 415px) minmax(0, 1fr)',
           gap: 12,
           alignItems: 'start',
         }}
       >
-        {!controlsHidden && !fullViewOnly && (
-          <div className="cad-left-panel" style={{ display: 'flex', flexDirection: 'column', gap: 9, maxHeight: 'calc(100vh - 175px)', overflowY: 'auto', paddingRight: 4 }}>
+        {!controlsHidden && (
+          <div className="cad-left-panel" style={{ display: 'flex', flexDirection: 'column', gap: 9, maxHeight: fullViewOnly ? 'calc(100vh - 76px)' : 'calc(100vh - 175px)', overflowY: 'auto', paddingRight: 4 }}>
+            {fullViewOnly && (
+              <div className="cad-card" style={{ padding: 8, display: 'flex', flexDirection: 'column', gap: 6, background: '#f8fafc' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 11, color: '#0f172a' }}>SYSTEMS</strong>
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {isMultiSystem && hasRoom && (
+                      <button
+                        type="button"
+                        className={sameRoomMode ? 'btn primary xs' : 'btn ghost xs'}
+                        style={{ fontSize: 10, padding: '1px 6px' }}
+                        onClick={() => setSameRoomMode((v) => !v)}
+                      >
+                        ⊞ Same Room: {sameRoomMode ? 'ON' : 'OFF'}
+                      </button>
+                    )}
+                    {!isFinalLocked && hasRoom && (
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10, padding: '1px 6px', borderColor: '#2563eb', color: '#1d4ed8', fontWeight: 700 }}
+                        onClick={handleAddSystemInSameRoom}
+                      >
+                        + System
+                      </button>
+                    )}
+                    {!isFinalLocked && (
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10, padding: '1px 6px', borderColor: '#16a34a', color: '#15803d', fontWeight: 700 }}
+                        disabled={savingLayout}
+                        onClick={() => handleSaveCadLayout(false)}
+                      >
+                        💾 Save
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn primary xs"
+                      style={{ fontSize: 10, padding: '1px 6px', background: '#dc2626', borderColor: '#dc2626' }}
+                      onClick={handleClickDownloadPdf}
+                    >
+                      ⬇ PDF
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      style={{ fontSize: 10, padding: '1px 6px' }}
+                      onClick={handleClickDownloadDxf}
+                    >
+                      .DXF
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  {allSystemLayouts.map((bundle, idx) => {
+                    const isActive = idx === safeSysIdx
+                    return (
+                      <div key={idx} style={{ display: 'inline-flex', alignItems: 'center', borderRadius: 6, border: isActive ? '1.5px solid #2563eb' : '1px solid #cbd5e1', background: isActive ? '#eff6ff' : '#fff', overflow: 'hidden' }}>
+                        <button
+                          type="button"
+                          onClick={() => setActiveSysIdx(idx)}
+                          style={{ border: 'none', background: 'transparent', padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer', color: isActive ? '#1d4ed8' : '#334155' }}
+                        >
+                          {bundle.sys.systemName}
+                        </button>
+                        {!isFinalLocked && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSystem(idx)}
+                            style={{ border: 'none', borderLeft: '1px solid #e2e8f0', background: 'transparent', padding: '3px 5px', fontSize: 10, cursor: 'pointer', color: '#94a3b8' }}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
             <fieldset disabled={isFinalLocked} style={{ border: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 9, opacity: isFinalLocked ? 0.85 : 1 }}>
             {/* 0. Pinned Gemini AI Floor Plan -> Room + Doors + Pillars + Max Files Auto-Solver */}
             <div
@@ -4020,13 +4104,23 @@ export function CadLayoutPage({
                 style={{ fontWeight: 700, borderColor: '#0284c7', color: fullViewOnly ? '#ffffff' : '#0369a1' }}
                 onClick={() => {
                   const next = !fullViewOnly
+                  userPannedZoomedRef.current = false
                   setFullViewOnly(next)
-                  setTimeout(() => applyCameraPreset(activeCamMode), 60)
                 }}
-                title="Show only the selected drawing part full screen (Shortcut: F)"
+                title="Hide upper header & keep Form + Systems + Drawing (Shortcut: F)"
               >
                 {fullViewOnly ? '✕ Exit Full View (F)' : '⛶ Full View (F)'}
               </button>
+              {fullViewOnly && (
+                <>
+                  <button type="button" className="btn ghost xs" onClick={() => setControlsHidden((v) => !v)}>
+                    {controlsHidden ? '⚙ Show Form' : '◀ Hide Form'}
+                  </button>
+                  <button type="button" className="btn ghost xs" onClick={() => setDarkCad((v) => !v)}>
+                    {darkCad ? '☾ Dark' : '☀ White'}
+                  </button>
+                </>
+              )}
               {!isFinalLocked && !fullViewOnly && (
                 <>
                   <button
@@ -4258,7 +4352,7 @@ export function CadLayoutPage({
 
           <div
             style={{
-              height: fullViewOnly ? 'calc(100vh - 135px)' : 'calc(100vh - 205px)',
+              height: fullViewOnly ? 'calc(100vh - 120px)' : 'calc(100vh - 205px)',
               minHeight: 560,
               width: '100%',
               borderRadius: 10,
