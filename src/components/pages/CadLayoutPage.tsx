@@ -10,6 +10,7 @@ import {
   buildMultiSystemCompactorDxfString,
   buildSharedRoomCompactorDxfString,
   buildQtnSystemOverridesFromCad,
+  checkSharedRoomSystemOverlaps,
   CompactorCadParams,
   CompactorCadResult,
   computePillarZonePresets,
@@ -29,6 +30,7 @@ import {
   RoomZoneRect,
   SidePref,
   solveCompactorCadLayouts,
+  trimZoneClearOfObstacles,
 } from '../../lib/cadLayoutEngine'
 import { extractRoomLayoutWithGemini, loadCadGeminiKey, saveCadGeminiKey } from '../../lib/cadAiExtractor'
 import { downloadCadPdf } from '../../lib/cadPdfExport'
@@ -608,13 +610,52 @@ export function CadLayoutPage({
   )
 
   const allSystemLayouts = useMemo(() => {
-    return systems.map((sys) => {
-      const p = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem, drawingName)
+    const bundles: Array<{ sys: CadSystemState; ranked: CompactorCadResult[]; chosen: CompactorCadResult }> = []
+    const priorBoxes: PillarSpec[] = []
+    for (let sIdx = 0; sIdx < systems.length; sIdx++) {
+      const sys = systems[sIdx]
+      const baseP = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem, drawingName)
+      const p: CompactorCadParams = sameRoomMode && isMultiSystem && priorBoxes.length > 0
+        ? { ...baseP, otherSystemBoxes: [...priorBoxes] }
+        : baseP
       const ranked = solveCompactorCadLayouts(p)
-      const chosen = ranked[Math.min(sys.selectedRankIdx, Math.max(0, ranked.length - 1))] || ranked[0]
-      return { sys, ranked, chosen }
-    })
-  }, [systems, clientName, dwgNo, isMultiSystem, drawingName])
+      const chosenRes = ranked[Math.min(sys.selectedRankIdx, Math.max(0, ranked.length - 1))] || ranked[0]
+      bundles.push({ sys, ranked, chosen: chosenRes })
+      if (sameRoomMode && !sys.zoneUnplaced && chosenRes && chosenRes.positionedUnits.length > 0) {
+        const x1 = Math.min(...chosenRes.positionedUnits.map((u) => u.x1))
+        const y1 = Math.min(...chosenRes.positionedUnits.map((u) => u.y1))
+        const x2 = Math.max(...chosenRes.positionedUnits.map((u) => u.x2))
+        const y2 = Math.max(...chosenRes.positionedUnits.map((u) => u.y2))
+        priorBoxes.push({ x: x1, y: y1, w: Math.max(50, x2 - x1), h: Math.max(50, y2 - y1), label: sys.systemName })
+      }
+    }
+    if (sameRoomMode && bundles.length > 1) {
+      const overlaps = checkSharedRoomSystemOverlaps(bundles.map((b) => ({ label: b.sys.systemName, result: b.chosen })))
+      for (let i = 0; i < bundles.length; i++) {
+        const ovMsgs = overlaps[i]
+        if (ovMsgs && ovMsgs.length > 0 && bundles[i].chosen) {
+          const cur = bundles[i].chosen
+          const hasOvVal = cur.validations.some((v) => v.key === 'system_overlap')
+          bundles[i].chosen = {
+            ...cur,
+            clashes: Array.from(new Set([...cur.clashes, ...ovMsgs])),
+            validations: hasOvVal
+              ? cur.validations.map((v) => (v.key === 'system_overlap' ? { ...v, status: 'error', message: ovMsgs[0] } : v))
+              : [...cur.validations, { key: 'system_overlap', label: 'System Spacing', status: 'error', message: ovMsgs[0] }],
+          }
+        }
+      }
+    }
+    return bundles
+  }, [systems, clientName, dwgNo, isMultiSystem, sameRoomMode, drawingName])
+
+  const pairwiseSystemOverlaps = useMemo(
+    () =>
+      sameRoomMode && isMultiSystem
+        ? checkSharedRoomSystemOverlaps(allSystemLayouts.map((b) => ({ label: b.sys.systemName, result: b.chosen })))
+        : ({} as Record<number, string[]>),
+    [sameRoomMode, isMultiSystem, allSystemLayouts],
+  )
 
   const activeBundle = allSystemLayouts[safeSysIdx] || allSystemLayouts[0]
   const rankedLayouts = activeBundle?.ranked || []
@@ -867,19 +908,23 @@ export function CadLayoutPage({
           const sy = ty(ry1 + by2)
           const sw = Math.max(4, tx(rx1 + bx2) - sx)
           const sh = Math.max(4, ty(ry1 + by1) - sy)
+          const hasOv = Boolean(pairwiseSystemOverlaps[sIdx]?.length)
           ctx.save()
           ctx.setLineDash(sIdx === safeSysIdx ? [6, 4] : [3, 4])
-          ctx.lineWidth = sIdx === safeSysIdx ? 2 : 1.25
-          ctx.strokeStyle = sIdx === safeSysIdx ? '#38bdf8' : 'rgba(52, 211, 153, 0.7)'
+          ctx.lineWidth = hasOv ? 2.5 : sIdx === safeSysIdx ? 2 : 1.25
+          ctx.strokeStyle = hasOv ? '#ef4444' : sIdx === safeSysIdx ? '#38bdf8' : 'rgba(52, 211, 153, 0.7)'
           ctx.strokeRect(sx, sy, sw, sh)
-          if (sIdx === safeSysIdx) {
+          if (hasOv) {
+            ctx.fillStyle = 'rgba(239, 68, 68, 0.10)'
+            ctx.fillRect(sx, sy, sw, sh)
+          } else if (sIdx === safeSysIdx) {
             ctx.fillStyle = 'rgba(56, 189, 248, 0.06)'
             ctx.fillRect(sx, sy, sw, sh)
           }
-          const badge = `${b.sys.systemName}: ${Math.round(bx2 - bx1)}×${Math.round(by2 - by1)}`
+          const badge = `${hasOv ? '⚠ OVERLAP · ' : ''}${b.sys.systemName}: ${Math.round(bx2 - bx1)}×${Math.round(by2 - by1)}`
           ctx.font = 'bold 10px sans-serif'
           const bw = ctx.measureText(badge).width + 10
-          ctx.fillStyle = sIdx === safeSysIdx ? '#0284c7' : '#334155'
+          ctx.fillStyle = hasOv ? '#dc2626' : sIdx === safeSysIdx ? '#0284c7' : '#334155'
           ctx.fillRect(sx, Math.max(4, sy - 16), bw, 15)
           ctx.fillStyle = '#ffffff'
           ctx.textAlign = 'left'
@@ -926,7 +971,7 @@ export function CadLayoutPage({
         ctx.restore()
       }
     }
-  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, dragSelectZoneMode])
+  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, dragSelectZoneMode, pairwiseSystemOverlaps])
 
   const applyCameraPreset = useCallback(
     (mode: CamMode) => {
@@ -3940,13 +3985,40 @@ export function CadLayoutPage({
                   const zh = zy2 - zy1
                   setDragSelectZoneMode(false)
                   if (zw >= 800 && zh >= 800) {
-                    const zr: RoomZoneRect = { x: zx1, y: zy1, w: zw, h: zh }
+                    const rawZr: RoomZoneRect = { x: zx1, y: zy1, w: zw, h: zh }
+                    const otherOccupied: RoomZoneRect[] = sameRoomMode
+                      ? allSystemLayouts
+                          .filter((_, oIdx) => oIdx !== safeSysIdx && !allSystemLayouts[oIdx]?.sys.zoneUnplaced)
+                          .map((b) => {
+                            if (b.sys.zoneRect && b.sys.zoneRect.w > 0 && b.sys.zoneRect.h > 0) return b.sys.zoneRect
+                            const us = b.chosen?.positionedUnits || []
+                            if (!us.length) return null
+                            const ux1 = Math.min(...us.map((u) => u.x1))
+                            const uy1 = Math.min(...us.map((u) => u.y1))
+                            return { x: ux1, y: uy1, w: Math.max(...us.map((u) => u.x2)) - ux1, h: Math.max(...us.map((u) => u.y2)) - uy1 }
+                          })
+                          .filter((z): z is RoomZoneRect => Boolean(z))
+                      : []
+                    const trimmedZr =
+                      otherOccupied.length > 0
+                        ? trimZoneClearOfObstacles(rawZr, chosen.roomWidthX, chosen.roomLengthY, otherOccupied, 100)
+                        : rawZr
+                    if (!trimmedZr) {
+                      drawCanvas()
+                      toast('That dragged box completely overlaps another system — drag inside an open area of the room!', 'err')
+                      return
+                    }
+                    const wasTrimmed = trimmedZr.w !== rawZr.w || trimmedZr.h !== rawZr.h || trimmedZr.x !== rawZr.x || trimmedZr.y !== rawZr.y
                     updateActiveSys((prev) => {
-                      const seeded: CadSystemState = { ...prev, zoneUnplaced: false, zoneRect: zr, autoBays: true, autoUnits: true, orientationPref: 'auto', handleSidePref: 'auto' }
+                      const seeded: CadSystemState = { ...prev, zoneUnplaced: false, zoneRect: trimmedZr, autoBays: true, autoUnits: true, orientationPref: 'auto', handleSidePref: 'auto' }
                       const { nextSys } = optimizeSystemToMaxFiles(seeded, { lockDepths: true }, clientName, dwgNo, drawingName)
                       return nextSys
                     })
-                    toast(`Placed ${activeSys.systemName} in ${zw} × ${zh} mm zone (X=${zx1}, Y=${zy1}).`)
+                    toast(
+                      wasTrimmed
+                        ? `Trimmed clear of other system: placed ${activeSys.systemName} in ${trimmedZr.w} × ${trimmedZr.h} mm (${trimmedZr.x}, ${trimmedZr.y}).`
+                        : `Placed ${activeSys.systemName} in ${trimmedZr.w} × ${trimmedZr.h} mm zone (X=${trimmedZr.x}, Y=${trimmedZr.y}).`,
+                    )
                   } else {
                     drawCanvas()
                     toast('Dragged area too small — drag at least 800 × 800 mm inside room.', 'err')

@@ -140,6 +140,89 @@ export function findLargestRemainingRoomRect(
   return null
 }
 
+/**
+ * Slices a dragged/entered RoomZoneRect cleanly clear of already-placed peer systems inside
+ * the same room so two compactor systems never overlap each other.
+ */
+export function trimZoneClearOfObstacles(
+  draft: RoomZoneRect,
+  roomX: number,
+  roomY: number,
+  occupiedZones: RoomZoneRect[],
+  gapMm = 50,
+): RoomZoneRect | null {
+  const dx1 = Math.max(0, Math.min(roomX, Math.round(draft.x)))
+  const dy1 = Math.max(0, Math.min(roomY, Math.round(draft.y)))
+  const dx2 = Math.max(0, Math.min(roomX, Math.round(draft.x + draft.w)))
+  const dy2 = Math.max(0, Math.min(roomY, Math.round(draft.y + draft.h)))
+  if (dx2 - dx1 < 800 || dy2 - dy1 < 800) return null
+
+  let candidates: RoomZoneRect[] = [{ x: dx1, y: dy1, w: dx2 - dx1, h: dy2 - dy1 }]
+  for (const oz of occupiedZones) {
+    if (oz.w <= 0 || oz.h <= 0) continue
+    const ox1 = Math.max(0, oz.x - gapMm)
+    const oy1 = Math.max(0, oz.y - gapMm)
+    const ox2 = Math.min(roomX, oz.x + oz.w + gapMm)
+    const oy2 = Math.min(roomY, oz.y + oz.h + gapMm)
+    const nextCands: RoomZoneRect[] = []
+    for (const c of candidates) {
+      const cx2 = c.x + c.w
+      const cy2 = c.y + c.h
+      const overlaps = c.x < ox2 - 2 && cx2 > ox1 + 2 && c.y < oy2 - 2 && cy2 > oy1 + 2
+      if (!overlaps) {
+        nextCands.push(c)
+        continue
+      }
+      if (ox1 - c.x >= 800) nextCands.push({ x: c.x, y: c.y, w: Math.round(ox1 - c.x), h: c.h })
+      if (cx2 - ox2 >= 800) nextCands.push({ x: Math.round(ox2), y: c.y, w: Math.round(cx2 - ox2), h: c.h })
+      if (oy1 - c.y >= 800) nextCands.push({ x: c.x, y: c.y, w: c.w, h: Math.round(oy1 - c.y) })
+      if (cy2 - oy2 >= 800) nextCands.push({ x: c.x, y: Math.round(oy2), w: c.w, h: Math.round(cy2 - oy2) })
+    }
+    candidates = nextCands
+  }
+  candidates.sort((a, b) => b.w * b.h - a.w * a.h)
+  return candidates[0] || null
+}
+
+/**
+ * Checks pairwise bounding-box intersections across ALL placed compactor systems sharing the same room.
+ * Guarantees two systems are flagged immediately if units or handles ever overlap each other.
+ */
+export function checkSharedRoomSystemOverlaps(
+  results: Array<{ label: string; result?: CompactorCadResult | null }>,
+): Record<number, string[]> {
+  const out: Record<number, string[]> = {}
+  const boxes = results.map((item, idx) => {
+    const r = item.result
+    if (!r || r.zoneUnplaced || r.positionedUnits.length === 0) return null
+    const ux1 = Math.min(...r.positionedUnits.map((u) => u.x1))
+    const uy1 = Math.min(...r.positionedUnits.map((u) => u.y1))
+    const ux2 = Math.max(...r.positionedUnits.map((u) => u.x2))
+    const uy2 = Math.max(...r.positionedUnits.map((u) => u.y2))
+    return { idx, label: item.label || r.systemLabel || `System ${String.fromCharCode(65 + idx)}`, x1: ux1, y1: uy1, x2: ux2, y2: uy2 }
+  })
+
+  for (let i = 0; i < boxes.length; i++) {
+    const a = boxes[i]
+    if (!a) continue
+    for (let j = i + 1; j < boxes.length; j++) {
+      const b = boxes[j]
+      if (!b) continue
+      const ix1 = Math.max(a.x1, b.x1)
+      const iy1 = Math.max(a.y1, b.y1)
+      const ix2 = Math.min(a.x2, b.x2)
+      const iy2 = Math.min(a.y2, b.y2)
+      if (ix2 - ix1 > 5 && iy2 - iy1 > 5) {
+        const msgA = `Overlaps ${b.label} (${Math.round(ix2 - ix1)}×${Math.round(iy2 - iy1)} mm)`
+        const msgB = `Overlaps ${a.label} (${Math.round(ix2 - ix1)}×${Math.round(iy2 - iy1)} mm)`
+        out[i] = [...(out[i] || []), msgA]
+        out[j] = [...(out[j] || []), msgB]
+      }
+    }
+  }
+  return out
+}
+
 export interface CompactorUnitSpec {
   label: string
   type: UnitType
@@ -175,6 +258,7 @@ export interface CompactorCadParams {
   zoneUnplaced?: boolean
   doors: DoorSpec[]
   pillars?: PillarSpec[]
+  otherSystemBoxes?: PillarSpec[]
   allowedBays: number[]
   autoBays: boolean
   manualBayWidths: number[]
@@ -212,7 +296,7 @@ export interface CompactorCadParams {
 }
 
 export interface CadValidationItem {
-  key: 'room_width' | 'room_length' | 'room_height' | 'doors' | 'pillars' | 'handle_side' | 'aisle' | 'bays' | 'compartments' | 'tracks'
+  key: 'room_width' | 'room_length' | 'room_height' | 'doors' | 'pillars' | 'system_overlap' | 'handle_side' | 'aisle' | 'bays' | 'compartments' | 'tracks'
   label: string
   status: 'ok' | 'warn' | 'error'
   message: string
@@ -1031,6 +1115,16 @@ function solveCandidate(
         return { x: lx1, y: ly1, w: Math.max(10, lx2 - lx1), h: Math.max(10, ly2 - ly1), label: p.label }
       })
 
+    const localOtherSys: PillarSpec[] = (params.otherSystemBoxes || [])
+      .filter((p) => p.w > 0 && p.h > 0 && p.x + p.w > zx1 + 5 && p.x < zx2 - 5 && p.y + p.h > zy1 + 5 && p.y < zy2 - 5)
+      .map((p) => {
+        const lx1 = Math.max(0, p.x - zx1)
+        const ly1 = Math.max(0, p.y - zy1)
+        const lx2 = Math.min(zw, p.x + p.w - zx1)
+        const ly2 = Math.min(zh, p.y + p.h - zy1)
+        return { x: lx1, y: ly1, w: Math.max(10, lx2 - lx1), h: Math.max(10, ly2 - ly1), label: p.label || 'Other System' }
+      })
+
     const localDoors: DoorSpec[] = []
     for (const d of params.doors || []) {
       const z = getDoorSwingZone(d, masterX, masterY)
@@ -1077,6 +1171,7 @@ function solveCandidate(
         zoneRect: undefined,
         doors: localDoors,
         pillars: localPillars,
+        otherSystemBoxes: localOtherSys,
         handleDepthMm: localHandleDepth,
         handleAfterMm: Math.max(0, localHandleGap - localHandleDepth),
         handleGapMm: localHandleGap,
@@ -1131,7 +1226,7 @@ function solveCandidate(
       masterY,
       [...shiftedUnits, masterHandleBox],
       params.doors || [],
-      (params.pillars || []).filter((p) => p.w > 0 && p.h > 0),
+      [...(params.pillars || []), ...(params.otherSystemBoxes || [])].filter((p) => p.w > 0 && p.h > 0),
     )
 
     const masterClearMm = outsideHandleGap >= 200 ? Math.round(localRes.handleClearMm + outsideHandleGap) : localRes.handleClearMm
@@ -1212,6 +1307,8 @@ function solveCandidate(
   const maxRealisticBays = Math.max(1, Math.min(16, Math.round(Number(params.maxBaysPref ?? 6))))
   const splitParts = hasRoom ? Math.max(1, Math.min(8, Math.round(Number(params.splitParts) || 1))) : 1
   const activePillars = (params.pillars || []).filter((p) => p.w > 0 && p.h > 0)
+  const peerSysObstacles = (params.otherSystemBoxes || []).filter((p) => p.w > 0 && p.h > 0)
+  const allLayoutObstacles = [...activePillars, ...peerSysObstacles]
   if (params.zoneUnplaced && hasRoom) {
     const heightMmEmpty = directSysH > 0 ? Math.max(600, Math.round(directSysH)) : Math.max(1200, safeRoomH - topClearMm)
     const trackHEmpty = Math.round(baseTrackMm * (25 / 60))
@@ -1457,7 +1554,7 @@ function solveCandidate(
   const mainMinD = !hasRoom ? packed.unitMinD : (mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD)
   const mainMaxD = !hasRoom ? packed.unitMaxD : (mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD)
 
-  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors, handleDepthMm, activePillars)
+  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors, handleDepthMm, allLayoutObstacles)
   const safeBaySpan = Math.max(750, env.bayEndLimit - env.bayStartOffset)
   const bayWidths = effectiveAutoBays
     ? (enumerateBayCombinations(safeBaySpan, allowedBays, maxRealisticBays)[0]?.bayWidths || [allowedBays[0] || 915])
@@ -1607,8 +1704,8 @@ function solveCandidate(
   }
 
   const clashes =
-    hasRoom || activeDoors.length > 0 || activePillars.length > 0
-      ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors, activePillars, trackObstructionRects)
+    hasRoom || activeDoors.length > 0 || activePillars.length > 0 || peerSysObstacles.length > 0
+      ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors, allLayoutObstacles, trackObstructionRects)
       : []
   if (hasRoom) {
     const neededAisles = Math.max(1, aisleBoxes.length)
@@ -1737,6 +1834,18 @@ function solveCandidate(
             message:
               clashes.find((c) => c.startsWith('Pillar')) ||
               `All ${activePillars.length} ${activePillars.length === 1 ? 'pillar' : 'pillars'} clear — zero unit clash.`,
+          },
+        ]
+      : []),
+    ...(peerSysObstacles.length > 0
+      ? [
+          {
+            key: 'system_overlap' as const,
+            label: 'System Spacing',
+            status: clashes.some((c) => c.toLowerCase().includes('system')) ? ('error' as const) : ('ok' as const),
+            message:
+              clashes.find((c) => c.toLowerCase().includes('system')) ||
+              `Clear of all ${peerSysObstacles.length} other placed system(s) — zero overlap.`,
           },
         ]
       : []),

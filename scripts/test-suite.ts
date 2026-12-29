@@ -12327,6 +12327,96 @@ async function runAllTests() {
     logResult(172, 'Empty Room (Delete All Systems Keeping Room, Doors & Pillars) + Canvas Area Select Flow', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 173: Non-Overlapping Multi-System Guard (otherSystemBoxes Avoidance, Drag Trim & Pairwise Overlap Alert)
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve173,
+      trimZoneClearOfObstacles: trim173,
+      checkSharedRoomSystemOverlaps: overlap173,
+    } = await import('../src/lib/cadLayoutEngine')
+    const failures173: string[] = []
+
+    const sharedRoom173 = {
+      roomX: 14630,
+      roomY: 6706,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'bottom' as const, offset: 13500, width: 900, swing: 'inward' as const, gap: 0 }],
+      pillars: [{ x: 3050, y: 1200, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [915],
+      autoUnits: true,
+      orientationPref: 'auto' as const,
+      aisleSidePref: 'auto' as const,
+      handleSidePref: 'auto' as const,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'auto' as const,
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Overlap Guard',
+      dwgNo: 'MSSLP/26-27/173',
+    }
+
+    // 1. System A occupies [3850..14630, 1881..6706]. Solving System B with otherSystemBoxes avoids System A!
+    const sysA = solve173({ ...sharedRoom173, systemLabel: 'System A', zoneRect: { x: 3850, y: 1881, w: 10780, h: 4825 } })[0]
+    const sysAUnitBox = {
+      x: Math.min(...sysA.positionedUnits.map((u) => u.x1)),
+      y: Math.min(...sysA.positionedUnits.map((u) => u.y1)),
+      w: Math.max(...sysA.positionedUnits.map((u) => u.x2)) - Math.min(...sysA.positionedUnits.map((u) => u.x1)),
+      h: Math.max(...sysA.positionedUnits.map((u) => u.y2)) - Math.min(...sysA.positionedUnits.map((u) => u.y1)),
+      label: 'System A',
+    }
+    const sysB = solve173({ ...sharedRoom173, systemLabel: 'System B', otherSystemBoxes: [sysAUnitBox] })[0]
+    const nonOverlapMap = overlap173([
+      { label: 'System A', result: sysA },
+      { label: 'System B', result: sysB },
+    ])
+    if (!sysB || sysB.clashes.length > 0 || Object.keys(nonOverlapMap).length > 0) {
+      failures173.push(`Expected System B auto-placed clear of System A, got clashes=${sysB?.clashes.join('; ')}, ov=${JSON.stringify(nonOverlapMap)}`)
+    }
+
+    // 2. trimZoneClearOfObstacles trims a dragged box overlapping System A cleanly
+    const trimmed = trim173({ x: 0, y: 0, w: 4500, h: 6706 }, 14630, 6706, [{ x: 3850, y: 1881, w: 10780, h: 4825 }], 100)
+    if (!trimmed || trimmed.x + trimmed.w > 3755) {
+      failures173.push(`Expected trimmed drag box to stop clear of System A (<3750), got ${JSON.stringify(trimmed)}`)
+    }
+
+    // 3. Pairwise overlap detector catches forced manual overlap immediately
+    const forcedOverlapB = solve173({ ...sharedRoom173, systemLabel: 'System B', zoneRect: { x: 4200, y: 2000, w: 4000, h: 3500 } })[0]
+    const caughtOv = overlap173([
+      { label: 'System A', result: sysA },
+      { label: 'System B', result: forcedOverlapB },
+    ])
+    if (!caughtOv[0] || !caughtOv[1]) {
+      failures173.push(`Expected pairwise overlap flagged on both systems when manually overlapped, got ${JSON.stringify(caughtOv)}`)
+    }
+
+    const cadSrc173 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc173.includes('checkSharedRoomSystemOverlaps') || !cadSrc173.includes('trimZoneClearOfObstacles') || !cadSrc173.includes('otherSystemBoxes')) {
+      failures173.push('CadLayoutPage missing non-overlapping guard helpers')
+    }
+
+    if (failures173.length === 0) {
+      logResult(173, 'Non-Overlapping Multi-System Guard (otherSystemBoxes, Drag Trim & Pairwise Overlap Alert)', 'PASSED',
+        `Verified System B avoids System A cleanly (0 clashes, 0 overlap), dragged zone trims at x=${trimmed ? trimmed.x + trimmed.w : '?'} < 3850, and pairwise detector catches forced overlaps.`)
+    } else {
+      logResult(173, 'Non-Overlapping Multi-System Guard (otherSystemBoxes, Drag Trim & Pairwise Overlap Alert)', 'FAILED', failures173.join(' | '))
+    }
+  } catch (e) {
+    logResult(173, 'Non-Overlapping Multi-System Guard (otherSystemBoxes, Drag Trim & Pairwise Overlap Alert)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
