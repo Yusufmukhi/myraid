@@ -903,14 +903,14 @@ export function CadLayoutPage({
       canvas.height = Math.round(ch * dpr)
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    ctx.fillStyle = darkCad ? '#0b1017' : '#ffffff'
+    ctx.fillStyle = darkCad ? '#000000' : '#ffffff'
     ctx.fillRect(0, 0, cw, ch)
 
     const pal = darkCad ? ACI_DARK : ACI_LIGHT
     const cam = camRef.current
     const tx = (x: number) => x * cam.scale + cam.ox
     const ty = (y: number) => cam.oy - y * cam.scale
-    ctx.lineWidth = 1.35
+    ctx.lineWidth = 1.15
 
     for (const e of parsed.entities) {
       if (hiddenLayers.has(e.layer)) continue
@@ -968,10 +968,11 @@ export function CadLayoutPage({
       }
     }
 
-    // Highlight active/all system zones in Shared Room mode + draw live Drag-Select marquee
+    // Highlight system zone outlines ONLY while dragging/editing zones or when systems overlap — keep clean AutoCAD sheet otherwise
+    const hasZoneOverlapAlert = Object.keys(pairwiseSystemOverlaps).length > 0
     if (chosen && chosen.hasRoom) {
       const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY)
-      if ((sameRoomMode || activeSys.zoneRect) && allSystemLayouts.some((b) => !b.sys.zoneUnplaced)) {
+      if ((dragSelectZoneMode || showZoneNumbers || hasZoneOverlapAlert) && (sameRoomMode || activeSys.zoneRect) && allSystemLayouts.some((b) => !b.sys.zoneUnplaced)) {
         allSystemLayouts.forEach((b, sIdx) => {
           if (b.sys.zoneUnplaced) return
           if (!sameRoomMode && sIdx !== safeSysIdx) return
@@ -1071,7 +1072,7 @@ export function CadLayoutPage({
         ctx.restore()
       }
     }
-  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, dragSelectZoneMode, pairwiseSystemOverlaps])
+  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, dragSelectZoneMode, showZoneNumbers, pairwiseSystemOverlaps])
 
   const applyCameraPreset = useCallback(
     (mode: CamMode) => {
