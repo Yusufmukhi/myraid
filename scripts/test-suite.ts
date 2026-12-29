@@ -10989,27 +10989,27 @@ async function runAllTests() {
       failures158.push('isChunkLoadError failed to classify chunk load errors vs app errors')
     }
 
-    const vercelSrc158 = fs.readFileSync('vercel.json', 'utf8')
+    const cfHeadersSrc158 = fs.readFileSync('public/_headers', 'utf8')
     const wsSrc158 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
     const ebSrc158 = fs.readFileSync('src/components/ErrorBoundary.tsx', 'utf8')
     const mainSrc158 = fs.readFileSync('src/main.tsx', 'utf8')
     const cadStorSrc158 = fs.readFileSync('src/lib/cadStorage.ts', 'utf8')
 
     if (
-      !vercelSrc158.includes('no-cache, no-store, must-revalidate') ||
-      !vercelSrc158.includes('/assets/(.*)') ||
+      !cfHeadersSrc158.includes('no-cache, no-store, must-revalidate') ||
+      !cfHeadersSrc158.includes('/assets/*') ||
       !wsSrc158.includes('lazyWithRetry as lazy') ||
       !wsSrc158.includes("'cad_drawings'") ||
       !ebSrc158.includes('isChunkLoadError') ||
       !mainSrc158.includes('examcalc.chunk_reload_at') ||
       !cadStorSrc158.includes('Array.isArray(item.systems)')
     ) {
-      failures158.push('Missing stale-chunk auto-recovery, Vercel no-cache index.html rule, or cadStorage array guard')
+      failures158.push('Missing stale-chunk auto-recovery, Cloudflare _headers no-cache index.html rule, or cadStorage array guard')
     }
 
     if (failures158.length === 0) {
       logResult(158, 'Resilient Page Chunk Loading After Deploy & Malformed Local CAD Guard', 'PASSED',
-        'Verified lazyWithRetry, ErrorBoundary & vite:preloadError chunk-mismatch auto-reload, Vercel no-cache index.html headers, and defensive CAD storage guards.')
+        'Verified lazyWithRetry, ErrorBoundary & vite:preloadError chunk-mismatch auto-reload, Cloudflare Pages no-cache index.html headers, and defensive CAD storage guards.')
     } else {
       logResult(158, 'Resilient Page Chunk Loading After Deploy & Malformed Local CAD Guard', 'FAILED', failures158.join(' | '))
     }
@@ -11635,7 +11635,6 @@ async function runAllTests() {
     }
 
     const cadSrc165 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
-    const vercelSrc165 = fs.readFileSync('vercel.json', 'utf8')
     const htmlSrc165 = fs.readFileSync('index.html', 'utf8')
     const cfHeadersSrc165 = fs.readFileSync('public/_headers', 'utf8')
     if (
@@ -11647,11 +11646,10 @@ async function runAllTests() {
       failures165.push('CadLayoutPage missing AI upload, Add Pillar, Auto Max Files, or Auto-Solve UI controls')
     }
     if (
-      !vercelSrc165.includes('https://generativelanguage.googleapis.com') ||
       !htmlSrc165.includes('https://generativelanguage.googleapis.com') ||
       !cfHeadersSrc165.includes('https://generativelanguage.googleapis.com')
     ) {
-      failures165.push('CSP connect-src in vercel.json, index.html, or public/_headers missing https://generativelanguage.googleapis.com')
+      failures165.push('CSP connect-src in index.html or public/_headers missing https://generativelanguage.googleapis.com')
     }
 
     if (failures165.length === 0) {
