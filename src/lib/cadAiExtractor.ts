@@ -146,10 +146,17 @@ Return STRICT JSON ONLY matching this schema (no extra commentary):
   "notes": "<short summary of detected scale, doors, and pillars>"
 }`
 
+export const DEFAULT_GEMINI_MODELS = [
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-2.5-flash',
+]
+
 export async function extractRoomLayoutWithGemini(
   file: File,
   apiKey: string,
-  model = 'gemini-2.5-flash',
+  preferredModel?: string,
 ): Promise<AiExtractedCadRoom> {
   const cleanKey = apiKey.trim()
   if (!cleanKey) {
@@ -164,29 +171,53 @@ export async function extractRoomLayoutWithGemini(
         : 'image/png'
 
   const base64Data = await fileToBase64(file)
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`
+  const modelsToTry = preferredModel
+    ? [preferredModel, ...DEFAULT_GEMINI_MODELS.filter((m) => m !== preferredModel)]
+    : DEFAULT_GEMINI_MODELS
 
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { text: FLOOR_PLAN_EXTRACTION_PROMPT },
-            { inlineData: { mimeType, data: base64Data } },
+  let lastErr = ''
+  for (const model of modelsToTry) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`
+    let resp: Response
+    try {
+      resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: FLOOR_PLAN_EXTRACTION_PROMPT },
+                { inlineData: { mimeType, data: base64Data } },
+              ],
+            },
           ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json',
-      },
-    }),
-  })
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+          },
+        }),
+      })
+    } catch (netErr) {
+      throw new Error(
+        `Network/CORS error calling Gemini API (${(netErr as Error)?.message || 'Failed to fetch'}). Refresh the app (Ctrl+Shift+R) and check internet access.`,
+      )
+    }
 
-  if (!resp.ok) {
+    if (resp.ok) {
+      const json = await resp.json()
+      const rawText =
+        json?.candidates?.[0]?.content?.parts
+          ?.map((p: any) => p?.text || '')
+          .join('\n') || ''
+      if (!rawText) {
+        lastErr = `Model ${model} returned an empty response.`
+        continue
+      }
+      return parseAiRoomJson(rawText)
+    }
+
     let errMsg = `Gemini API error (${resp.status})`
     try {
       const errJson = await resp.json()
@@ -194,16 +225,13 @@ export async function extractRoomLayoutWithGemini(
     } catch {
       /* ignore parse failure */
     }
+    lastErr = errMsg
+    // Retry next model automatically if model unavailable / 404 / deprecated
+    if (resp.status === 404 || /no longer available|not found|not supported/i.test(errMsg)) {
+      continue
+    }
     throw new Error(errMsg)
   }
 
-  const json = await resp.json()
-  const rawText =
-    json?.candidates?.[0]?.content?.parts
-      ?.map((p: any) => p?.text || '')
-      .join('\n') || ''
-  if (!rawText) {
-    throw new Error('Gemini returned an empty response. Try a clearer image or PDF.')
-  }
-  return parseAiRoomJson(rawText)
+  throw new Error(lastErr || 'No compatible Gemini vision model responded cleanly.')
 }

@@ -1835,7 +1835,7 @@ export function CadLayoutPage({
                 <input
                   className="cad-input font-mono"
                   type={showGeminiKey ? 'text' : 'password'}
-                  placeholder="Paste Gemini API Key (AIza...)"
+                  placeholder="Paste Gemini API Key (AQ.... or AIza...)"
                   value={geminiKeyInput}
                   style={{ flex: 1, fontSize: 11, background: '#fff' }}
                   onChange={(e) => {

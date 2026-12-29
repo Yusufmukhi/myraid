@@ -11624,6 +11624,8 @@ async function runAllTests() {
     }
 
     const cadSrc165 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    const vercelSrc165 = fs.readFileSync('vercel.json', 'utf8')
+    const htmlSrc165 = fs.readFileSync('index.html', 'utf8')
     if (
       !cadSrc165.includes('Upload Plan') ||
       !cadSrc165.includes('+ Add Pillar') ||
@@ -11631,6 +11633,12 @@ async function runAllTests() {
       !cadSrc165.includes('Auto-Solve Best Fit')
     ) {
       failures165.push('CadLayoutPage missing AI upload, Add Pillar, Auto Max Files, or Auto-Solve UI controls')
+    }
+    if (
+      !vercelSrc165.includes('https://generativelanguage.googleapis.com') ||
+      !htmlSrc165.includes('https://generativelanguage.googleapis.com')
+    ) {
+      failures165.push('CSP connect-src in vercel.json or index.html missing https://generativelanguage.googleapis.com')
     }
 
     if (failures165.length === 0) {
