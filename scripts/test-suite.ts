@@ -12132,6 +12132,124 @@ async function runAllTests() {
     logResult(170, 'Per-Face / Per-Unit Custom Depth Overrides (Asymmetric DFMU F1/F2 & Custom SFFU)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 171: Shared-Room Multi-System Zone Placement, Pillar Quick-Splits & Combined Shared-Room DXF
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve171,
+      buildSharedRoomCompactorDxfString: sharedDxf171,
+      computePillarZonePresets: pilPresets171,
+      findLargestRemainingRoomRect: remRect171,
+    } = await import('../src/lib/cadLayoutEngine')
+    const failures171: string[] = []
+
+    const masterRoom = {
+      roomX: 14630,
+      roomY: 6706,
+      roomH: 3048,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'bottom' as const, offset: 13500, width: 900, swing: 'inward' as const, gap: 0 }],
+      pillars: [{ x: 3050, y: 1200, w: 450, h: 450, label: 'P1' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'auto' as const,
+      aisleSidePref: 'auto' as const,
+      handleSidePref: 'auto' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'auto' as const,
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Multi-Zone Room Client',
+      dwgNo: 'MSSLP/26-27/171',
+    }
+
+    // 1. Place System B on the left (adjacent to Pillar) & System A above bottom corridor
+    const sysBZone = { x: 0, y: 0, w: 2800, h: 6706 }
+    const sysB = solve171({
+      ...masterRoom,
+      systemLabel: 'System B',
+      zoneRect: sysBZone,
+      orientationPref: 'horizontal',
+      handleSidePref: 'end',
+      allowedBays: [1170],
+      autoBays: false,
+      manualBayWidths: [1170, 1170],
+    })[0]
+
+    const sysAZone = { x: 3850, y: 1881, w: 10780, h: 4825 }
+    const sysA = solve171({
+      ...masterRoom,
+      systemLabel: 'System A',
+      zoneRect: sysAZone,
+      orientationPref: 'vertical',
+      handleSidePref: 'start',
+      splitParts: 2,
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915, 915, 915],
+    })[0]
+
+    if (!sysB || sysB.clashes.length > 0 || sysB.bayWidths.length !== 2 || sysB.positionedUnits.some((u) => u.x2 > 2805)) {
+      failures171.push(`System B zone placement failed: clashes=${sysB?.clashes.join('; ')}, maxX=${Math.max(...(sysB?.positionedUnits.map((u) => u.x2) || [0]))}`)
+    }
+    if (!sysA || sysA.clashes.length > 0 || sysA.bayWidths.length !== 5 || sysA.positionedUnits.some((u) => u.x1 < 3845 || u.y1 < 1880)) {
+      failures171.push(`System A zone placement failed: clashes=${sysA?.clashes.join('; ')}, minX=${Math.min(...(sysA?.positionedUnits.map((u) => u.x1) || [0]))}`)
+    }
+
+    // 2. Pillar quick-splits & Remaining Space finder
+    const pp = pilPresets171(14630, 6706, masterRoom.pillars[0])
+    if (!pp || pp.left.w >= masterRoom.pillars[0].x || pp.right.x <= masterRoom.pillars[0].x + masterRoom.pillars[0].w) {
+      failures171.push(`computePillarZonePresets invalid: ${JSON.stringify(pp)}`)
+    }
+    const rem = remRect171(14630, 6706, [sysBZone], masterRoom.pillars, masterRoom.doors)
+    if (!rem || rem.x < 3400 || rem.w < 8000 || rem.h < 4000) {
+      failures171.push(`findLargestRemainingRoomRect should find main open right space after System B & P1, got ${JSON.stringify(rem)}`)
+    }
+
+    // 3. Combined Shared-Room DXF renders both System A & B inside 1 room with summed BODIES
+    if (sysA && sysB) {
+      const combinedDxf = sharedDxf171([sysA, sysB], { activeIdx: 0 })
+      const sumBodies = sysA.bodies + sysB.bodies
+      if (!combinedDxf.includes('SYS A:') || !combinedDxf.includes('SYS B:') || !combinedDxf.includes(`${sumBodies} BODIES`)) {
+        failures171.push(`Shared-room DXF missing multi-system table or total ${sumBodies} BODIES`)
+      }
+    }
+
+    const cadSrc171 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (
+      !cadSrc171.includes('+ Add Area in Room') ||
+      !cadSrc171.includes('Drag Area on Room') ||
+      !cadSrc171.includes('buildSharedRoomCompactorDxfString') ||
+      !cadSrc171.includes('sameRoomMode')
+    ) {
+      failures171.push('CadLayoutPage missing Shared-Room Multi-System Zone Placement controls')
+    }
+
+    if (failures171.length === 0) {
+      logResult(171, 'Shared-Room Multi-System Zone Placement, Pillar Splits & Combined Shared-Room DXF', 'PASSED',
+        `Verified System A (${sysA?.bodies} bodies) & System B (${sysB?.bodies} bodies) coexist cleanly in 14630x6706 room around Pillar P1 + Door, Remaining Space finder works, and shared-room DXF sums ${((sysA?.bodies || 0) + (sysB?.bodies || 0))} BODIES.`)
+    } else {
+      logResult(171, 'Shared-Room Multi-System Zone Placement, Pillar Splits & Combined Shared-Room DXF', 'FAILED', failures171.join(' | '))
+    }
+  } catch (e) {
+    logResult(171, 'Shared-Room Multi-System Zone Placement, Pillar Splits & Combined Shared-Room DXF', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

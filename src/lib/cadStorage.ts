@@ -18,11 +18,19 @@ export interface EditablePillarSpec {
   label?: string
 }
 
+export interface RoomZoneRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 export interface CadSystemState {
   systemName: string
   roomX: string
   roomY: string
   roomH: string
+  zoneRect?: RoomZoneRect
   systemHeightMm: string
   topClearMm: string
   baseTrackMm: string
@@ -71,6 +79,7 @@ export interface SavedCadSnapshot {
   systemCount: number
   totalBodies: number
   systems: CadSystemState[]
+  sameRoomMode?: boolean
   isFinal?: boolean
   finalizedAt?: string
   finalizedBy?: string
@@ -91,6 +100,7 @@ export interface ActiveCadSessionState {
   isFinalLocked: boolean
   systems: CadSystemState[]
   activeSysIdx: number
+  sameRoomMode?: boolean
   darkCad?: boolean
   updatedAt: string
 }
