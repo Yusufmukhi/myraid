@@ -2,9 +2,6 @@ import { useMemo, useState } from 'react'
 import { Project, Session } from '../../lib/api'
 import { SavedClient } from '../../lib/clientDirectory'
 import {
-  extractQtnSpecsForCad,
-} from '../../lib/cadLayoutEngine'
-import {
   CadSystemState,
   getMergedCadDrawings,
   loadLocalSavedCad,
@@ -66,7 +63,6 @@ function makeFreshCadSystem(index = 0, name?: string): CadSystemState {
 export function CadDrawingsPage({
   session,
   orgId,
-  wb,
   projects,
   savedClients = [],
   refreshSeq = 0,
@@ -87,7 +83,6 @@ export function CadDrawingsPage({
   const [selectedClientId, setSelectedClientId] = useState('')
   const [selectedClientName, setSelectedClientName] = useState('')
   const [clientDropdownOpen, setClientDropdownOpen] = useState(false)
-  const [sourceQtnId, setSourceQtnId] = useState('')
 
   const drawings = useMemo(() => {
     void localVersion
@@ -97,7 +92,7 @@ export function CadDrawingsPage({
 
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLowerCase()
-    if (!q) return savedClients.slice(0, 25)
+    if (!q) return []
     return savedClients
       .filter((c) => c.name.toLowerCase().includes(q) || (c.gst || '').toLowerCase().includes(q))
       .slice(0, 25)
@@ -127,7 +122,6 @@ export function CadDrawingsPage({
     setClientSearch('')
     setSelectedClientId('')
     setSelectedClientName('')
-    setSourceQtnId('')
     setClientDropdownOpen(false)
     setShowCreateModal(true)
   }
@@ -141,53 +135,16 @@ export function CadDrawingsPage({
       return
     }
 
-    let systems: CadSystemState[] = [makeFreshCadSystem(0, 'System A')]
-    let resolvedClient = cName
-    let resolvedDwgNo = dNo
-    let linkedQtnId: string | undefined
-    let linkedQtnNo: string | undefined
-
-    if (sourceQtnId) {
-      const srcProj = projects.find((p) => p.id === sourceQtnId)
-      if (srcProj) {
-        const rawSysList: any[] = Array.isArray(srcProj.summary?.systems) ? srcProj.summary.systems : []
-        const count = Math.max(1, rawSysList.length)
-        systems = []
-        for (let i = 0; i < count; i++) {
-          const specs = extractQtnSpecsForCad(srcProj, wb || null, i, cName)
-          if (i === 0 && !resolvedClient && specs.clientName) resolvedClient = specs.clientName
-          if (i === 0 && !resolvedDwgNo && specs.dwgNo) resolvedDwgNo = specs.dwgNo
-          systems.push({
-            ...makeFreshCadSystem(i, String(rawSysList[i]?.name || `System ${String.fromCharCode(65 + i)}`)),
-            systemHeightMm: specs.hasExplicitHeight ? String(specs.systemHeightMm) : '',
-            totalWidthInput: specs.hasExplicitBays && specs.totalWidthMm > 0 ? String(specs.totalWidthMm) : '',
-            manualBayWidths: specs.hasExplicitBays ? specs.bayWidths.map(String) : ['915', '915', '915'],
-            includeStartSffu: specs.includeStartSffu,
-            sffuDepth: specs.hasExplicitSffuDepth ? String(specs.sffuDepth) : '',
-            dfmuDepth: specs.hasExplicitDfmuDepth ? String(specs.dfmuDepth) : '',
-            sfmuDepth: specs.hasExplicitSfmuDepth ? String(specs.sfmuDepth) : '',
-            endUnitPref: specs.endUnitPref,
-            manualDfmuQty: specs.hasExplicitDfmuQty ? String(specs.dfmuQty) : '',
-            compartmentsPref: specs.hasExplicitCompartments ? String(specs.compartments) : '',
-            trackCount: specs.hasExplicitTracks ? String(specs.trackCount) : '',
-          })
-        }
-        linkedQtnId = srcProj.id
-        linkedQtnNo = srcProj.summary?.client_info?.qtn_no || srcProj.name
-      }
-    }
-
+    const systems: CadSystemState[] = [makeFreshCadSystem(0, 'System A')]
     const nowIso = new Date().toISOString()
-    const snapId = linkedQtnId ? `qtn_${linkedQtnId}` : `cad_${Date.now()}`
+    const snapId = `cad_${Date.now()}`
     const snap: SavedCadSnapshot = {
       id: snapId,
       title: dName,
       drawingName: dName,
-      qtnId: linkedQtnId,
-      qtnNo: linkedQtnNo,
       clientId: selectedClientId || undefined,
-      clientName: resolvedClient,
-      dwgNo: resolvedDwgNo || dName,
+      clientName: cName,
+      dwgNo: dNo || dName,
       systemCount: systems.length,
       totalBodies: 0,
       systems,
@@ -201,7 +158,7 @@ export function CadDrawingsPage({
     setLocalVersion((v) => v + 1)
     onDrawingsChanged?.()
     setShowCreateModal(false)
-    onOpenDrawing(snapId, linkedQtnId)
+    onOpenDrawing(snapId)
   }
 
   const handleDeleteDraft = async (snap: SavedCadSnapshot) => {
@@ -500,15 +457,21 @@ export function CadDrawingsPage({
                   className="cad-input"
                   placeholder="Search saved client or type client name..."
                   value={clientSearch}
-                  onFocus={() => setClientDropdownOpen(true)}
+                  onFocus={() => {
+                    if (clientSearch.trim().length > 0) setClientDropdownOpen(true)
+                  }}
+                  onBlur={() => {
+                    setTimeout(() => setClientDropdownOpen(false), 150)
+                  }}
                   onChange={(e) => {
-                    setClientSearch(e.target.value)
-                    setSelectedClientName(e.target.value)
+                    const val = e.target.value
+                    setClientSearch(val)
+                    setSelectedClientName(val)
                     setSelectedClientId('')
-                    setClientDropdownOpen(true)
+                    setClientDropdownOpen(val.trim().length > 0)
                   }}
                 />
-                {clientDropdownOpen && filteredClients.length > 0 && (
+                {clientDropdownOpen && clientSearch.trim().length > 0 && filteredClients.length > 0 && (
                   <div
                     style={{
                       position: 'absolute',
@@ -529,7 +492,8 @@ export function CadDrawingsPage({
                       <button
                         key={c.id}
                         type="button"
-                        onClick={() => {
+                        onMouseDown={(e) => {
+                          e.preventDefault()
                           setSelectedClientId(c.id)
                           setSelectedClientName(c.name)
                           setClientSearch(c.name)
@@ -564,25 +528,6 @@ export function CadDrawingsPage({
                   onChange={(e) => setNewDrawingNo(e.target.value)}
                 />
               </label>
-
-              {projects.length > 0 && (
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-                  <span style={{ fontWeight: 600, color: '#334155' }}>Start From Existing Quotation (Optional)</span>
-                  <select
-                    className="cad-select"
-                    value={sourceQtnId}
-                    onChange={(e) => setSourceQtnId(e.target.value)}
-                  >
-                    <option value="">Blank Editable CAD Drawing</option>
-                    {projects.slice(0, 60).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.summary?.client_info?.qtn_no || p.name}
-                        {p.summary?.client_info?.buyer_name ? ` (${p.summary.client_info.buyer_name})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
             </div>
             <div className="dialog-actions" style={{ padding: '8px 16px 14px', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button type="button" className="btn ghost" onClick={() => setShowCreateModal(false)}>Cancel</button>

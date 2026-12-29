@@ -10951,6 +10951,8 @@ async function runAllTests() {
       !cadDrawingsSrc157.includes('Create &amp; Open CAD Studio') ||
       cadDrawingsSrc157.includes('Linked Quotation') ||
       cadDrawingsSrc157.includes('qtn_linked') ||
+      cadDrawingsSrc157.includes('Start From Existing Quotation') ||
+      !cadDrawingsSrc157.includes('val.trim().length > 0') ||
       !cadDrawingsSrc157.includes('tbl full-table') ||
       !cadDrawingsSrc157.includes('QTN: {d.qtnNo') ||
       !navSrc157.includes("onSelectTab('cad_drawings')") ||
