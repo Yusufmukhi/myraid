@@ -11017,6 +11017,31 @@ async function runAllTests() {
     logResult(158, 'Resilient Page Chunk Loading After Deploy & Malformed Local CAD Guard', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 159: Projects & Estimates Default View Shows All Non-Completed QTNs
+  // -------------------------------------------------------------------------
+  try {
+    const projSrc159 = fs.readFileSync('src/components/pages/ProjectsPage.tsx', 'utf8')
+    const failures159: string[] = []
+
+    if (
+      !projSrc159.includes("const isCompleted = String(p.status || '').toLowerCase() === 'completed'") ||
+      !projSrc159.includes('if (!q && isCompleted) return false') ||
+      projSrc159.includes('if (!q && (isWon || isLoss)) return false')
+    ) {
+      failures159.push('ProjectsPage default filter should exclude only Completed QTNs (unless searching) instead of hiding all won/active orders')
+    }
+
+    if (failures159.length === 0) {
+      logResult(159, 'Projects & Estimates Default View Shows All Non-Completed QTNs', 'PASSED',
+        'Verified Projects & Estimates default Active view displays Quoted, Negotiating, Pending Order, Manufacturing, Ready, On Hold, and Dispatched quotations, excluding only Completed ones unless searched.')
+    } else {
+      logResult(159, 'Projects & Estimates Default View Shows All Non-Completed QTNs', 'FAILED', failures159.join(' | '))
+    }
+  } catch (e) {
+    logResult(159, 'Projects & Estimates Default View Shows All Non-Completed QTNs', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -424,6 +424,7 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
         if (!showArchived && p.is_archived && statusFilter !== 'lost' && statusFilter !== 'loss') return false
         const isLoss = p.is_archived || p.status === 'loss' || p.status === 'archived' || p.status === 'lost'
         const isWon = !p.is_archived && isWonOrderStatus(p.status)
+        const isCompleted = String(p.status || '').toLowerCase() === 'completed'
         const isNegotiating = p.status === 'negotiating'
         const isQuoted = p.status === 'quoted' || (!isLoss && !isWon && !isNegotiating)
 
@@ -433,9 +434,8 @@ export function ProjectsPage({ session, org, currentProjectId, initialProjects, 
           return true
         }
         if (statusFilter === 'all') {
-          // When actively searching, search across ALL projects regardless of status!
-          // Only filter out won/loss if NOT actively searching (clean pipeline view)
-          if (!q && (isWon || isLoss)) return false
+          // By default, show all non-archived quotations & active orders except Completed ones (search still finds Completed)
+          if (!q && isCompleted) return false
         } else {
           if ((statusFilter === 'won' || statusFilter === 'approved') && !isWon) return false
           if ((statusFilter === 'loss' || statusFilter === 'lost') && !isLoss) return false
