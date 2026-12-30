@@ -3227,8 +3227,11 @@ export function buildCompactorDxfString(
           } else {
             drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0)
           }
-          dxf.dimV(bx1, bx1 + 145, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 42, 5)
-          dxf.dimV(bx1, bx1 + 145, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 42, 5)
+          // Clean 305 | 305 face-depth split labels inside the NON-handle edge (matches reference PLAN)
+          const nonHdlEdgeX = sCfg.handleSide === 'start' ? bx1 : bx0
+          const halfDimInX = sCfg.handleSide === 'start' ? bx1 - 75 : bx0 + 75
+          dxf.dimV(nonHdlEdgeX, halfDimInX, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 58, 7)
+          dxf.dimV(nonHdlEdgeX, halfDimInX, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 58, 7)
         } else if (pu.type === 'SFMU') {
           drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0)
         }
@@ -3284,20 +3287,24 @@ export function buildCompactorDxfString(
             dxf.dimH(hcX1, hcX2, ry2, ry2 + 230, String(Math.round(hcX2 - hcX1)), 'DIMENSIONS', 90, 1)
           }
           dxf.dimV(rx1, rx1 - 760, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 125, 1)
-          dxf.dimH(rx1, rx2, ry1, ry1 - 880, String(sCfg.roomWidthX), 'DIMENSIONS', 125, 1)
+          dxf.dimH(rx1, rx2, ry1, ry1 - 1120, String(sCfg.roomWidthX), 'DIMENSIONS', 125, 1)
         } else {
           dxf.dimV(bx0, bx0 - 650, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 120, 1)
         }
+        const bayLabelY = sCfg.hasRoom ? ry1 - 325 : ry1 - 125
+        const bayDimY = sCfg.hasRoom ? ry1 - 505 : ry1 - 305
+        const spanDimY = sCfg.hasRoom ? ry1 - 715 : ry1 - 515
+        const trackDimY = sCfg.hasRoom ? ry1 - 915 : ry1 - 715
         for (let b = 0; b < sNumBays; b++) {
           const x1 = bx0 + sBayCum[b]
           const x2 = bx0 + sBayCum[b + 1]
-          dxf.dimH(x1, x2, ry1, ry1 - 240, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
-          dxf.text((x1 + x2) / 2, ry1 - (sCfg.hasRoom ? 1140 : 940), `BAY 0${b + 1}`, 95, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+          dxf.text((x1 + x2) / 2, bayLabelY, `BAY 0${b + 1}`, 92, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+          dxf.dimH(x1, x2, ry1, bayDimY, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
         }
-        dxf.dimH(bx0, bx1, ry1, ry1 - 460, String(sSpan), 'DIMENSIONS', 110, 1)
-        dxf.dimH(trStart, trEnd, ry1, ry1 - 680, String(sTrackTotal), 'DIMENSIONS', 115, 1)
+        dxf.dimH(bx0, bx1, ry1, spanDimY, String(sSpan), 'DIMENSIONS', 110, 1)
+        dxf.dimH(trStart, trEnd, ry1, trackDimY, String(sTrackTotal), 'DIMENSIONS', 115, 1)
         planCenterX = bx0 + sSpan / 2
-        planTitleY = ry1 - (sCfg.hasRoom ? 1440 : 1240)
+        planTitleY = ry1 - (sCfg.hasRoom ? 1560 : 1240)
       }
     } else {
       const by0 = ry1 + sCfg.bayStartOffset
@@ -3344,10 +3351,11 @@ export function buildCompactorDxfString(
           } else {
             drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
           }
-          const halfDimOriginY = isSharedMulti ? by1 : (sCfg.hasRoom ? ry1 - wallT : by0)
-          const halfDimLineY = isSharedMulti ? by1 - 125 : (sCfg.hasRoom ? ry1 - wallT - 155 : by0 - 145)
-          dxf.dimH(uX1, uX1 + halfD, halfDimOriginY, halfDimLineY, String(halfD), 'DIMENSIONS', 40, 5)
-          dxf.dimH(uX1 + halfD, uX2, halfDimOriginY, halfDimLineY, String(Math.round(uW - halfD)), 'DIMENSIONS', 40, 5)
+          // Clean 305 | 305 face-depth split labels inside the NON-handle edge for vertical orientation
+          const nonHdlEdgeY = sCfg.handleSide === 'start' ? by1 : by0
+          const halfDimInY = sCfg.handleSide === 'start' ? by1 - 75 : by0 + 75
+          dxf.dimH(uX1, uX1 + halfD, nonHdlEdgeY, halfDimInY, String(halfD), 'DIMENSIONS', 56, 7)
+          dxf.dimH(uX1 + halfD, uX2, nonHdlEdgeY, halfDimInY, String(Math.round(uW - halfD)), 'DIMENSIONS', 56, 7)
         } else if (pu.type === 'SFMU') {
           drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY)
         }
@@ -3398,18 +3406,22 @@ export function buildCompactorDxfString(
             dxf.dimV(rx2, rx2 + 230, hcY1, hcY2, String(Math.round(hcY2 - hcY1)), 'DIMENSIONS', 90, 1)
           }
           dxf.dimH(rx1, rx2, ry2, ry2 + 560, String(sCfg.roomWidthX), 'DIMENSIONS', 125, 1)
-          dxf.dimV(rx1, rx1 - 920, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 125, 1)
+          dxf.dimV(rx1, rx1 - 1140, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 125, 1)
         } else {
           dxf.dimH(rx1, rx2, by1, by1 + 560, String(sCfg.roomWidthX), 'DIMENSIONS', 120, 1)
         }
+        const bayLabelX = sCfg.hasRoom ? rx1 - 325 : rx1 - 125
+        const bayDimX = sCfg.hasRoom ? rx1 - 505 : rx1 - 305
+        const spanDimX = sCfg.hasRoom ? rx1 - 715 : rx1 - 515
+        const trackDimX = sCfg.hasRoom ? rx1 - 915 : rx1 - 715
         for (let b = 0; b < sNumBays; b++) {
           const y1 = by0 + sBayCum[b]
           const y2 = by0 + sBayCum[b + 1]
-          dxf.dimV(rx1, rx1 - 240, y1, y2, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
-          dxf.text(rx1 - 1150, (y1 + y2) / 2, `BAY 0${sNumBays - b}`, 95, 'TEXT', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+          dxf.text(bayLabelX, (y1 + y2) / 2, `BAY 0${sNumBays - b}`, 92, 'TEXT', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+          dxf.dimV(rx1, bayDimX, y1, y2, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
         }
-        dxf.dimV(rx1, rx1 - 460, by0, by1, String(sSpan), 'DIMENSIONS', 110, 1)
-        dxf.dimV(rx1, rx1 - 680, trStart, trEnd, String(sTrackTotal), 'DIMENSIONS', 115, 1)
+        dxf.dimV(rx1, spanDimX, by0, by1, String(sSpan), 'DIMENSIONS', 110, 1)
+        dxf.dimV(rx1, trackDimX, trStart, trEnd, String(sTrackTotal), 'DIMENSIONS', 115, 1)
         planCenterX = rx1 + sCfg.roomWidthX / 2
         planTitleY = sCfg.hasRoom ? Math.min(ry1 - wallT - 540, by0 - 720) : by0 - 720
       }
@@ -3753,17 +3765,17 @@ export function buildCompactorDxfString(
   // Right Panel Schedule Table + Technical Specification + Important Note + Title Block (matching PLAN_LAYOUT_1940 / 1726)
   dxf.rect(rxT1, 10400, rW, 1950, 'TABLE', 7)
   dxf.line(rxT1, 12050, rxT2, 12050, 'TABLE', 7)
-  dxf.text((rxT1 + rxT2) / 2, 12180, (tov?.headerNote ?? 'ALL DIMENSION ARE IN MM').trim() || 'ALL DIMENSION ARE IN MM', 86, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text((rxT1 + rxT2) / 2, 12185, (tov?.headerNote ?? 'ALL DIMENSION ARE IN MM').trim() || 'ALL DIMENSION ARE IN MM', 92, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
   dxf.line(rxT1, 11750, rxT2, 11750, 'TABLE', 7)
   // Vertical column dividers matching PLAN_LAYOUT_1940 grid
   dxf.line(rxT1 + 380, 10810, rxT1 + 380, 12050, 'TABLE', 7)
   dxf.line(rxT1 + 3000, 10570, rxT1 + 3000, 12050, 'TABLE', 7)
   dxf.line(rxT1 + 4220, 10570, rxT1 + 4220, 12050, 'TABLE', 7)
   dxf.line(rxT1 + 2250, 10400, rxT1 + 2250, 10570, 'TABLE', 7)
-  dxf.text(rxT1 + 190, 11885, 'SR.NO', 70, 'TEXT', { hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 1690, 11885, 'DESCRIPTION', 78, 'TEXT', { hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3610, 11885, 'SIZE (HT X W X D)%%p3%', 58, 'TEXT', { hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 4560, 11885, 'QTY', 74, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 190, 11885, 'SR.NO', 76, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 1690, 11885, 'DESCRIPTION', 84, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3610, 11885, 'SIZE (HT X W X D)%%p3%', 68, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 4560, 11885, 'QTY', 82, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
 
   const grouped = new Map<string, { sysTag: string; type: UnitType; depth: number; span: number; h: number; count: number }>()
   allPlanSystems.forEach((sCfg, sIdx) => {
@@ -3807,44 +3819,44 @@ export function buildCompactorDxfString(
   }
   const rowCount = Math.max(1, tableRows.length)
   const rowPitch = rowCount > 3 ? Math.max(115, Math.floor(840 / rowCount)) : 230
-  const rowTextH = rowPitch < 155 ? 48 : rowPitch < 185 ? 54 : 60
+  const rowTextH = rowPitch < 155 ? 54 : rowPitch < 190 ? 64 : 74
   const startRowY = rowCount > 3 ? 11560 : 11480
   tableRows.forEach((row, rIdx) => {
     const ry = startRowY - rIdx * rowPitch
     if (ry < 10840) return
     dxf.line(rxT1, ry - Math.round(rowPitch * 0.48), rxT2, ry - Math.round(rowPitch * 0.48), 'TABLE', 7)
-    dxf.text(rxT1 + 190, ry, String(rIdx + 1), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 430, ry, row.desc, rowTextH, 'TEXT', { vAlign: 2 })
-    dxf.text(rxT1 + 3610, ry, row.size, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 4560, ry, row.qty, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 190, ry, String(rIdx + 1), rowTextH, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 430, ry, row.desc, rowTextH, 'TEXT', { color: 7, vAlign: 2 })
+    dxf.text(rxT1 + 3610, ry, row.size, rowTextH, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 4560, ry, row.qty, rowTextH, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
   })
   const sumFiles = allPlanSystems.reduce((a, s) => a + s.approxFiles, 0)
   const sumUnits = allPlanSystems.reduce((a, s) => a + s.units.length, 0)
   const sumBodies = allPlanSystems.reduce((a, s) => a + s.bodies, 0)
   const sumShelves = allPlanSystems.reduce((a, s) => a + s.totalShelves, 0)
   dxf.line(rxT1, 10810, rxT2, 10810, 'TABLE', 7)
-  dxf.text(rxT1 + 140, 10690, tov?.footerLeft?.trim() || `${sumFiles} APPROX BOX FILE 85MM STORE IN SYSTEM`, 66, 'TEXT', { color: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3610, 10690, 'TOTAL', 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 4560, 10690, `${sumUnits} NOS`, 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 140, 10690, tov?.footerLeft?.trim() || `${sumFiles} APPROX BOX FILE 85MM STORE IN SYSTEM`, 74, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3610, 10690, 'TOTAL', 82, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 4560, 10690, `${sumUnits} NOS`, 82, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(rxT1, 10570, rxT2, 10570, 'TABLE', 7)
-  dxf.text(rxT1 + 1125, 10475, tov?.bodiesText?.trim() || `${sumBodies} BODIES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3575, 10475, tov?.shelvesText?.trim() || `TOTAL ${sumShelves} SHELVES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 1125, 10475, tov?.bodiesText?.trim() || `${sumBodies} BODIES`, 90, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3575, 10475, tov?.shelvesText?.trim() || `TOTAL ${sumShelves} SHELVES`, 90, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
   dxf.rect(rxT1, 5750, rW, 4500, 'TABLE', 7)
-  dxf.text((rxT1 + rxT2) / 2, 10070, 'TECHNICAL SPECIFICATION', 96, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text((rxT1 + rxT2) / 2, 10060, 'TECHNICAL SPECIFICATION', 105, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
   const specLines = tov?.techSpecsText?.trim()
     ? tov.techSpecsText.split(/\r?\n/)
     : getDefaultTechSpecLines(cfg)
-  const specLinePitch = specLines.length > 16 ? Math.max(150, Math.floor(3950 / specLines.length)) : 255
-  const specFontH = specLinePitch < 190 ? 52 : 62
+  const specLinePitch = specLines.length > 16 ? Math.max(150, Math.floor(3950 / specLines.length)) : 248
+  const specFontH = specLinePitch < 190 ? 60 : 74
   specLines.forEach((t, i) => {
-    const yy = 9800 - i * specLinePitch
+    const yy = 9780 - i * specLinePitch
     if (!t.trim() || yy < 5830) return
     dxf.text(rxT1 + 140, yy, t, specFontH, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 })
   })
 
   dxf.rect(rxT1, 3350, rW, 2250, 'TABLE', 7)
-  dxf.text(rxT1 + 140, 5350, 'FLOORING FOR IMPORTANT NOTE', 82, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text(rxT1 + 140, 5340, 'FLOORING FOR IMPORTANT NOTE', 90, 'TEXT', { color: 1, vAlign: 2 })
   const impLines = tov?.importantNotesText?.trim()
     ? tov.importantNotesText.split(/\r?\n/).filter((l) => l.trim())
     : [
@@ -3852,14 +3864,14 @@ export function buildCompactorDxfString(
         'LOAD BEARING CAPACITY BY THE CUSTOMER, NOT OUR RESPONSIBILITY',
         'FOR GRID 1000X1000, DIFFERENCE IN FLOOR LEVEL < 4 MM (MAX < 10 MM)',
       ]
-  const impPitch = impLines.length > 4 ? Math.max(200, Math.floor(1100 / impLines.length)) : 340
+  const impPitch = impLines.length > 4 ? Math.max(210, Math.floor(1150 / impLines.length)) : 350
   impLines.forEach((line, lIdx) => {
-    const yy = 4950 - lIdx * impPitch
-    if (yy >= 3880) dxf.text(rxT1 + 140, yy, line.trim(), 62, 'TEXT', { vAlign: 2 })
+    const yy = 4930 - lIdx * impPitch
+    if (yy >= 3880) dxf.text(rxT1 + 140, yy, line.trim(), 72, 'TEXT', { color: 7, vAlign: 2 })
   })
   const mergedExtraNotes = (sharedCtx?.extraNotes ?? cfg.extraNotes ?? []).filter((n) => n && n.trim()).slice(0, 2)
   mergedExtraNotes.forEach((nText, nIdx) => {
-    dxf.text(rxT1 + 140, 3960 - nIdx * 240, nText.trim().slice(0, 72), 62, 'TEXT', { color: 5, vAlign: 2 })
+    dxf.text(rxT1 + 140, 3960 - nIdx * 240, nText.trim().slice(0, 72), 70, 'TEXT', { color: 5, vAlign: 2 })
   })
   dxf.text(
     rxT1 + 140,
@@ -3869,7 +3881,7 @@ export function buildCompactorDxfString(
         ? `ROOM: ${cfg.roomWidthX} X ${cfg.roomLengthY} X ${cfg.roomHeightH} MM - DOOR CLEAR`
         : cfg.clashes[0]
       : 'OPEN FLOOR (NO ROOM) - SYSTEM FOOTPRINT ONLY',
-    64,
+    72,
     'TEXT',
     { color: cfg.clashes.length === 0 ? 3 : 1, vAlign: 2 },
   )
