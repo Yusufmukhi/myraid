@@ -1194,10 +1194,10 @@ export function CadLayoutPage({
     const cam = camRef.current
     const tx = (x: number) => x * cam.scale + cam.ox
     const ty = (y: number) => cam.oy - y * cam.scale
-    ctx.lineWidth = 1.15
 
     for (const e of parsed.entities) {
       if (hiddenLayers.has(e.layer)) continue
+      ctx.lineWidth = e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK' || e.layer === 'BORDER' ? 1.55 : 1.15
       const col = pal[e.color] || pal[7]
       ctx.strokeStyle = col
       ctx.fillStyle = col

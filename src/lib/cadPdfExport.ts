@@ -105,9 +105,11 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
       const lw =
         e.layer === 'WALLS' && e.type === 'LINE' && Math.abs((e.x2 ?? 0) - (e.x1 ?? 0)) < 250 && Math.abs((e.y2 ?? 0) - (e.y1 ?? 0)) < 250
           ? 0.11
-          : e.layer === 'COMPACTOR_UNITS' || e.layer === 'ELEVATION' || e.layer === 'ISOMETRIC' || e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK'
-            ? 0.22
-            : 0.15
+          : e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK' || e.layer === 'BORDER'
+            ? 0.34
+            : e.layer === 'COMPACTOR_UNITS' || e.layer === 'ELEVATION' || e.layer === 'ISOMETRIC'
+              ? 0.22
+              : 0.15
       pdf.setLineWidth(lw)
       const [r, g, b] = hexToRgb(palette[e.color] || palette[7])
       pdf.setDrawColor(r, g, b)

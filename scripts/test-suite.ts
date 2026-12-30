@@ -14029,17 +14029,17 @@ async function runAllTests() {
         }
       }
 
-      // 2) Check symmetric BODIES / SHELVES midpoint divider & no text exceeds right table border tblMaxX
+      // 2) Check BODIES / SHELVES divider & PLAN_LAYOUT_1726 31.4% split
       const midDiv = parsed187.entities.find(
         (e) =>
           e.type === 'LINE' &&
           e.layer === 'TABLE' &&
           Math.abs((e.x1 || 0) - (e.x2 || 0)) < 2 &&
-          Math.abs((e.x1 || 0) - (tblMinX + tblMaxX) * 0.5) < 5 &&
+          Math.abs((e.x1 || 0) - (tblMinX + (tblMaxX - tblMinX) * 0.314)) < 15 &&
           Math.min(e.y1 || 0, e.y2 || 0) === tblMinY,
       )
       if (!midDiv) {
-        failures187.push('Missing symmetric midpoint divider for BODIES | TOTAL SHELVES footer')
+        failures187.push('Missing PLAN_LAYOUT_1726 31.4% divider for BODIES | TOTAL SHELVES footer')
       }
 
       // 3) Check PLAN_LAYOUT_1940 split Technical Specs & Flooring Note text strings + zero wide overflow
