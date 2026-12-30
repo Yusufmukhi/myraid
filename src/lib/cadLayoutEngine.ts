@@ -4351,36 +4351,42 @@ export function buildCompactorDxfString(
     dxf.polyline([iso(-6, idxBack1 + 16, idxZ1 + 16), iso(-6, idxBack2 - 16, idxZ1 + 16), iso(-6, idxBack2 - 16, idxZ2 - 16), iso(-6, idxBack1 + 16, idxZ2 - 16)], 'TEXT', true, 7)
   }
 
-  // Clean Non-Overlapping Right-Side Callouts Aligned on One Neat Vertical Column (Index, Mechanism Box, Handle, Shelf, Trolley, Track)
-  const callX = Math.max(iso(0, dFull, zB)[0] + 760, isoHub[0] + 640)
+  // Clean Stair-Stepped 45° Diagonal Callouts Matching User Reference (Index, Mechanism Box, Handle, Shelf, Trolley, Track)
+  const rightMostIsoX = Math.max(iso(0, dFull, zB)[0], isoHub[0])
+  const idxBackX = rightMostIsoX + 680
   const isoIdxPt = iso(-6, idxBack2 > idxBack1 + 50 ? (idxBack1 + idxBack2) * 0.5 : (idxFront1 + idxFront2) * 0.5, (idxZ1 + idxZ2) * 0.5)
-  const cY1 = isoIdxPt[1] - 430
-  dxf.line(isoIdxPt[0], isoIdxPt[1], callX, cY1, 'TEXT', 7)
-  dxf.text(callX + 25, cY1, 'Index', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cY1 = isoIdxPt[1] - 620
+  dxf.line(isoIdxPt[0], isoIdxPt[1], idxBackX, cY1, 'TEXT', 7)
+  dxf.text(idxBackX + 20, cY1, 'Index', 88, 'TEXT', { color: 7, vAlign: 2 })
 
   const isoMechPt = iso(-covOut, covD2, zB + cfg.bodyHeightMm * 0.40)
-  const cY2 = Math.min(cY1 - 245, isoMechPt[1] - 420)
-  dxf.line(isoMechPt[0], isoMechPt[1], callX, cY2, 'TEXT', 7)
-  dxf.text(callX + 25, cY2, 'Mechanism Box', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cX2 = Math.max(rightMostIsoX + 560, isoMechPt[0] + 620)
+  const cY2 = Math.min(cY1 - 260, isoMechPt[1] - 600)
+  dxf.line(isoMechPt[0], isoMechPt[1], cX2, cY2, 'TEXT', 7)
+  dxf.text(cX2 + 20, cY2, 'Mechanism Box', 88, 'TEXT', { color: 7, vAlign: 2 })
 
-  const cY3 = Math.min(cY2 - 245, isoHub[1] - 390)
-  dxf.line(isoHub[0], isoHub[1], callX, cY3, 'TEXT', 7)
-  dxf.text(callX + 25, cY3, 'Handle', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cX3 = Math.max(cX2 - 70, isoHub[0] + 640)
+  const cY3 = Math.min(cY2 - 260, isoHub[1] - 600)
+  dxf.line(isoHub[0], isoHub[1], cX3, cY3, 'TEXT', 7)
+  dxf.text(cX3 + 20, cY3, 'Handle', 88, 'TEXT', { color: 7, vAlign: 2 })
 
   const isoShelfPt = iso(Math.min(Math.round(bayWidths[0] * 0.55), 420), 0, zB + cfg.compartmentPitchMm * 1.45)
-  const cY4 = Math.min(cY3 - 245, isoShelfPt[1] - 390)
-  dxf.line(isoShelfPt[0], isoShelfPt[1], callX, cY4, 'TEXT', 7)
-  dxf.text(callX + 25, cY4, 'Shelf', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cX4 = Math.min(cX3 - 120, Math.max(isoShelfPt[0] + 720, rightMostIsoX + 220))
+  const cY4 = Math.min(cY3 - 260, isoShelfPt[1] - 680)
+  dxf.line(isoShelfPt[0], isoShelfPt[1], cX4, cY4, 'TEXT', 7)
+  dxf.text(cX4 + 20, cY4, 'Shelf', 88, 'TEXT', { color: 7, vAlign: 2 })
 
   const isoBasePt = iso(0, Math.round(dFull * 0.16), Math.round(zTr + cfg.baseHeightMm * 0.5))
-  const cY5 = Math.min(cY4 - 245, isoBasePt[1] - 370)
-  dxf.line(isoBasePt[0], isoBasePt[1], callX, cY5, 'TEXT', 7)
-  dxf.text(callX + 25, cY5, 'Trolley', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cX5 = Math.max(isoBasePt[0] + 460, cX4 - 110)
+  const cY5 = Math.min(cY4 - 260, isoBasePt[1] - 340)
+  dxf.line(isoBasePt[0], isoBasePt[1], cX5, cY5, 'TEXT', 7)
+  dxf.text(cX5 + 20, cY5, 'Trolley', 88, 'TEXT', { color: 7, vAlign: 2 })
 
   const isoTrackPt = iso(railPositions[0], -280, 0)
-  const cY6 = Math.min(cY5 - 245, isoTrackPt[1] - 320)
-  dxf.line(isoTrackPt[0], isoTrackPt[1], callX, cY6, 'TEXT', 7)
-  dxf.text(callX + 25, cY6, 'Track', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cX6 = Math.max(isoTrackPt[0] + 380, Math.min(cX5 - 440, isoBasePt[0] - 80))
+  const cY6 = Math.min(cY5, isoTrackPt[1] - 240)
+  dxf.line(isoTrackPt[0], isoTrackPt[1], cX6, cY6, 'TEXT', 7)
+  dxf.text(cX6 + 20, cY6, 'Track', 88, 'TEXT', { color: 7, vAlign: 2 })
 
   // Oblique 30° Isometric Architectural Dimension Helper (Red extension/dim lines + ticks, Black/White label)
   const isoDim = (pA: [number, number], pB: [number, number], offX: number, offY: number, label: string, txtH = 85) => {
@@ -4398,13 +4404,13 @@ export function buildCompactorDxfString(
   }
 
   // All 8 Exact Dimension Groups Matching User AutoCAD Isometric:
-  // 1) Left Total Height (2200) — oblique 30° depth-aligned extension lines & black/white label
+  // 1) Left Total Height (2200) — oblique UP-LEFT (-cos30, +sin30) extension ticks parallel to front bay edge
   const hBotIso = iso(systemSpan, 0, 0)
   const hTopIso = iso(systemSpan, 0, zT)
-  const hOffX = -cos30 * 240
-  const hOffY = -sin30 * 240
-  dxf.line(hBotIso[0], hBotIso[1], hBotIso[0] + hOffX - cos30 * 55, hBotIso[1] + hOffY - sin30 * 55, 'DIMENSIONS', 1)
-  dxf.line(hTopIso[0], hTopIso[1], hTopIso[0] + hOffX - cos30 * 55, hTopIso[1] + hOffY - sin30 * 55, 'DIMENSIONS', 1)
+  const hOffX = -cos30 * 165
+  const hOffY = sin30 * 165
+  dxf.line(hBotIso[0], hBotIso[1], hBotIso[0] + hOffX - cos30 * 50, hBotIso[1] + hOffY + sin30 * 50, 'DIMENSIONS', 1)
+  dxf.line(hTopIso[0], hTopIso[1], hTopIso[0] + hOffX - cos30 * 50, hTopIso[1] + hOffY + sin30 * 50, 'DIMENSIONS', 1)
   dxf.line(hBotIso[0] + hOffX, hBotIso[1] + hOffY, hTopIso[0] + hOffX, hTopIso[1] + hOffY, 'DIMENSIONS', 1)
   dxf.line(hBotIso[0] + hOffX - 36, hBotIso[1] + hOffY - 36, hBotIso[0] + hOffX + 36, hBotIso[1] + hOffY + 36, 'DIMENSIONS', 1)
   dxf.line(hTopIso[0] + hOffX - 36, hTopIso[1] + hOffY - 36, hTopIso[0] + hOffX + 36, hTopIso[1] + hOffY + 36, 'DIMENSIONS', 1)
@@ -4445,7 +4451,7 @@ export function buildCompactorDxfString(
   dxf.line(rbPtB[0] + rbOffX, rbPtB[1] + rbOffY, rbPtT[0] + rbOffX, rbPtT[1] + rbOffY, 'DIMENSIONS', 1)
   dxf.line(rbPtB[0] + rbOffX - 36, rbPtB[1] + rbOffY - 36, rbPtB[0] + rbOffX + 36, rbPtB[1] + rbOffY + 36, 'DIMENSIONS', 1)
   dxf.line(rbPtT[0] + rbOffX - 36, rbPtT[1] + rbOffY - 36, rbPtT[0] + rbOffX + 36, rbPtT[1] + rbOffY + 36, 'DIMENSIONS', 1)
-  dxf.text(rbPtB[0] + rbOffX + 68, rbPtB[1] + rbOffY + (rbPtT[1] - rbPtB[1]) * 0.78, String(cfg.bodyHeightMm), 82, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+  dxf.text(rbPtB[0] + rbOffX + 68, rbPtB[1] + rbOffY + (rbPtT[1] - rbPtB[1]) * 0.55, String(cfg.bodyHeightMm), 82, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
 
   // 6) Bottom-Right Trolley Height (100 = zTr..zB) & Front-Corner Track Clearance (60 = 0..zTr)
   const rbPtTr = iso(0, dFull, zTr)
