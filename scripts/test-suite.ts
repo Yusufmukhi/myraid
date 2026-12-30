@@ -14138,8 +14138,8 @@ async function runAllTests() {
     const pdfExportSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/cadPdfExport.ts'), 'utf8')
     const workspaceSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
     const { isChunkLoadError } = await import('../src/lib/lazyRetry')
-    if (!cadPageSrc.includes('resolveDxfTextFontStyle') || !pdfExportSrc.includes('resolveDxfTextFontStyle')) {
-      failures188.push('CadLayoutPage.tsx or cadPdfExport.ts is not wired to resolveDxfTextFontStyle')
+    if (!cadPageSrc.includes('resolveDxfTextFontStyle') || !pdfExportSrc.includes('resolveDxfTextFontStyle') || !pdfExportSrc.includes('MYRIAD_EMBLEM_DATA_URL')) {
+      failures188.push('CadLayoutPage.tsx or cadPdfExport.ts is missing resolveDxfTextFontStyle or MYRIAD_EMBLEM_DATA_URL logo embedding')
     }
     if (!workspaceSrc.includes("import { CadDrawingsPage } from './pages/CadDrawingsPage'") || !workspaceSrc.includes("import { CadLayoutPage } from './pages/CadLayoutPage'")) {
       failures188.push('Workspace.tsx should statically import CadDrawingsPage & CadLayoutPage to prevent post-deploy chunk errors')

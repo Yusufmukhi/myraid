@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf'
+import { MYRIAD_EMBLEM_DATA_URL, MYRIAD_WATERMARK_DATA_URL } from '../assets/companyAssets'
 import { ACI_DARK, ACI_LIGHT, buildCompactorDxfString, CompactorCadResult, parseDxfEntities, resolveDxfTextFontStyle } from './cadLayoutEngine'
 
 export interface CadPdfSheetInput {
@@ -98,10 +99,64 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
     const tx = (x: number) => ox + x * scale
     const ty = (y: number) => oy - y * scale
 
+    // Compute exact logo placeholder bounds & panel left edge
+    let logoMinX = Infinity, logoMaxX = -Infinity, logoMinY = Infinity, logoMaxY = -Infinity
+    let panelLeftX = minX + spanX * 0.72
+    for (const e of parsed.entities) {
+      if (e.layer === 'MYRIAD_LOGO_VEC') {
+        for (const [lx, ly] of [[e.x1, e.y1], [e.x2, e.y2], [e.x3, e.y3]]) {
+          if (lx !== undefined && ly !== undefined) {
+            logoMinX = Math.min(logoMinX, lx)
+            logoMaxX = Math.max(logoMaxX, lx)
+            logoMinY = Math.min(logoMinY, ly)
+            logoMaxY = Math.max(logoMaxY, ly)
+          }
+        }
+      } else if (e.layer === 'TABLE' && e.type === 'POLYLINE' && e.pts.length >= 4) {
+        const xs = e.pts.map((p) => p[0])
+        if (Math.max(...xs) - Math.min(...xs) > 3500) panelLeftX = Math.min(panelLeftX, Math.min(...xs))
+      }
+    }
+
+    // Subtle paper watermark behind left drawing views on white PDF sheets (matching PLAN_LAYOUT_1940)
+    if (!isDark && typeof (pdf as any).GState === 'function') {
+      try {
+        const wmH = Math.min(205, spanY * scale * 0.72)
+        const wmW = wmH * (676 / 701)
+        const wmCx = ox + ((minX + panelLeftX) * 0.5) * scale
+        const wmCy = pageH * 0.5
+        pdf.saveGraphicsState()
+        pdf.setGState(new (pdf as any).GState({ opacity: 0.09 }))
+        pdf.addImage(MYRIAD_WATERMARK_DATA_URL, 'PNG', wmCx - wmW * 0.5, wmCy - wmH * 0.5, wmW, wmH)
+        pdf.restoreGraphicsState()
+      } catch {
+        // Ignore GState fallback
+      }
+    }
+
+    // Stamp exact crisp Myriad M+Globe emblem PNG inside MYRIAD company brand box
+    if (isFinite(logoMinX) && isFinite(logoMinY)) {
+      const boxCx = (logoMinX + logoMaxX) * 0.5
+      const boxCy = (logoMinY + logoMaxY) * 0.5
+      const embDxfH = 510
+      const embDxfW = embDxfH * (256 / 273)
+      const imgW = embDxfW * scale
+      const imgH = embDxfH * scale
+      try {
+        pdf.addImage(MYRIAD_EMBLEM_DATA_URL, 'PNG', tx(boxCx) - imgW * 0.5, ty(boxCy) - imgH * 0.5, imgW, imgH)
+        pdf.setFont('helvetica', 'normal')
+        pdf.setFontSize(Math.max(2.6, imgH * 0.22))
+        pdf.setTextColor(75, 75, 75)
+        pdf.text('®', tx(boxCx) + imgW * 0.44, ty(boxCy) - imgH * 0.43)
+      } catch {
+        // Ignore image fallback
+      }
+    }
+
     pdf.setFont('helvetica', 'normal')
 
     for (const e of parsed.entities) {
-      if (sheet.hiddenLayers?.has(e.layer)) continue
+      if (sheet.hiddenLayers?.has(e.layer) || e.layer === 'MYRIAD_LOGO_VEC') continue
       const lw =
         e.layer === 'WALLS' && e.type === 'LINE' && Math.abs((e.x2 ?? 0) - (e.x1 ?? 0)) < 250 && Math.abs((e.y2 ?? 0) - (e.y1 ?? 0)) < 250
           ? 0.11

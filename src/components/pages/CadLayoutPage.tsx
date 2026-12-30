@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityItem, api, Project, Session, Template } from '../../lib/api'
 import { SavedClient } from '../../lib/clientDirectory'
+import { MYRIAD_EMBLEM_DATA_URL } from '../../assets/companyAssets'
 import {
   ACI_DARK,
   ACI_LIGHT,
@@ -1195,8 +1196,23 @@ export function CadLayoutPage({
     const tx = (x: number) => x * cam.scale + cam.ox
     const ty = (y: number) => cam.oy - y * cam.scale
 
+    // Locate MYRIAD_LOGO_VEC placeholder box for stamping exact Myriad emblem image on Canvas
+    let logoMinX = Infinity, logoMaxX = -Infinity, logoMinY = Infinity, logoMaxY = -Infinity
     for (const e of parsed.entities) {
-      if (hiddenLayers.has(e.layer)) continue
+      if (e.layer === 'MYRIAD_LOGO_VEC') {
+        for (const [lx, ly] of [[e.x1, e.y1], [e.x2, e.y2], [e.x3, e.y3]]) {
+          if (lx !== undefined && ly !== undefined) {
+            logoMinX = Math.min(logoMinX, lx)
+            logoMaxX = Math.max(logoMaxX, lx)
+            logoMinY = Math.min(logoMinY, ly)
+            logoMaxY = Math.max(logoMaxY, ly)
+          }
+        }
+      }
+    }
+
+    for (const e of parsed.entities) {
+      if (hiddenLayers.has(e.layer) || e.layer === 'MYRIAD_LOGO_VEC') continue
       ctx.lineWidth = e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK' || e.layer === 'BORDER' ? 1.55 : 1.15
       const col = pal[e.color] || pal[7]
       ctx.strokeStyle = col
@@ -1253,6 +1269,36 @@ export function CadLayoutPage({
         const displayStr = e.str.replace(/%%p/gi, '±').replace(/%%d/gi, '°').replace(/%%c/gi, 'Ø')
         ctx.fillText(displayStr, 0, 0)
         ctx.restore()
+      }
+    }
+
+    // Stamp exact crisp Myriad M+Globe emblem PNG inside MYRIAD company brand box on Canvas
+    if (isFinite(logoMinX) && isFinite(logoMinY) && !hiddenLayers.has('TITLE_BLOCK')) {
+      const boxCx = (logoMinX + logoMaxX) * 0.5
+      const boxCy = (logoMinY + logoMaxY) * 0.5
+      const embDxfH = 510
+      const embDxfW = embDxfH * (256 / 273)
+      const imgW = embDxfW * cam.scale
+      const imgH = embDxfH * cam.scale
+      if (imgW > 4 && imgH > 4) {
+        if (typeof window !== 'undefined' && typeof Image !== 'undefined') {
+          const wAny = window as any
+          if (!wAny.__myriadCadEmblemImg) {
+            const img = new Image()
+            img.onload = () => drawCanvasRef.current?.()
+            img.src = MYRIAD_EMBLEM_DATA_URL
+            wAny.__myriadCadEmblemImg = img
+          }
+          const embImg = wAny.__myriadCadEmblemImg as HTMLImageElement
+          if (embImg.complete && embImg.naturalWidth > 0) {
+            ctx.drawImage(embImg, tx(boxCx) - imgW * 0.5, ty(boxCy) - imgH * 0.5, imgW, imgH)
+            ctx.save()
+            ctx.fillStyle = darkCad ? '#94a3b8' : '#4b4b4b'
+            ctx.font = `${Math.max(5, imgH * 0.2)}px Arial, sans-serif`
+            ctx.fillText('®', tx(boxCx) + imgW * 0.44, ty(boxCy) - imgH * 0.36)
+            ctx.restore()
+          }
+        }
       }
     }
 
