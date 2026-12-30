@@ -212,7 +212,7 @@ export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
 
   const basePx0 = 1850
   const basePy0 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
-  const baseEx0 = widePlan ? 7650 : Math.max(8200, basePx0 + cfg.roomWidthX + 1950)
+  const baseEx0 = Math.max(widePlan ? 8600 : 8200, basePx0 + cfg.roomWidthX + 1950)
   const baseIsoX0 = widePlan ? 1950 : baseEx0
   const baseIsoY0 = widePlan ? 1500 : 1650
   const baseIsoTopY = baseIsoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm

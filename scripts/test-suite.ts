@@ -14154,6 +14154,125 @@ async function runAllTests() {
     logResult(188, 'Title Block & Table Exact Font Styling (Serif/Sans/Bold/Colors) across DXF, PDF & Canvas', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // TEST 189: Plan Tracks Faint Under Units + Opposite-Handle Unit Depth Chain + Isometric Track Sync
+  // -------------------------------------------------------------------------
+  try {
+    const failures189: string[] = []
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities } = await import('../src/lib/cadLayoutEngine')
+    const { getCadSheetLayoutCoords } = await import('../src/lib/cadSketchHelpers')
+
+    const baseP189 = {
+      roomX: 3962,
+      roomY: 5791,
+      roomH: 2500,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'bottom' as const, offset: 0, width: 900, swing: 'inward' as const, gap: 50 }],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'horizontal' as const,
+      aisleSidePref: 'end' as const,
+      handleSidePref: 'start' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 0,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu' as const,
+      manualDfmuQty: 7,
+      compartmentsPref: 5,
+      walkingMm: 716,
+      trackCount: 4,
+      trackSideOffset: 300,
+      trackBarWidthMm: 50,
+      trackLengthExtraMm: 300,
+      clientName: 'TEST CLIENT',
+      dwgNo: 'MSSLP/26-27/MT-SL/1950',
+    }
+    const res189L = solveCompactorCadLayouts(baseP189)[0]
+    if (!res189L) {
+      failures189.push('Failed to solve Test 189 left-handle layout')
+    } else {
+      const parsedL = parseDxfEntities(buildCompactorDxfString(res189L))
+      const coordsL = getCadSheetLayoutCoords(res189L)
+
+      // 1) Plan Tracks use crisp color 7 in open aisle and faint color 252 under units (no bright cyan color 4!)
+      const cyanTracks = parsedL.entities.filter((e) => e.layer === 'TRACKS' && e.color === 4)
+      const darkTracks = parsedL.entities.filter((e) => e.type === 'POLYLINE' && e.layer === 'TRACKS' && e.color === 7 && e.closed)
+      const faintTracks = parsedL.entities.filter((e) => e.type === 'POLYLINE' && e.layer === 'TRACKS' && e.color === 252 && e.closed)
+      if (cyanTracks.length > 0 || darkTracks.length < 4 || faintTracks.length < 4) {
+        failures189.push(`Plan tracks mismatch: cyan=${cyanTracks.length}, dark=${darkTracks.length}, faint=${faintTracks.length}`)
+      }
+
+      // 2) Unit depth chain ('330', '610', '475', '5791') sits on RIGHT side opposite LEFT handle (x > rx2)
+      const rx2 = coordsL.rx1 + res189L.roomWidthX
+      const depthDim610 = parsedL.entities.filter(
+        (e) =>
+          e.type === 'TEXT' &&
+          e.layer === 'DIMENSIONS' &&
+          e.str === '610' &&
+          (e.x1 || 0) < rx2 + 1200 &&
+          (e.y1 || 0) > coordsL.ry1 &&
+          (e.y1 || 0) < coordsL.ry1 + res189L.roomLengthY,
+      )
+      if (depthDim610.length === 0 || !depthDim610.every((e) => (e.x1 ?? 0) > rx2)) {
+        failures189.push(`Expected Plan unit depth 610 dims on right wall (x > ${rx2}) opposite left handle`)
+      }
+
+      // 3) Isometric Tracks scale to trackCount = 4 (4 distinct floor track rails, each 6 lines = 24+ iso track lines) & follow trackLengthExtraMm
+      const isoFloorTracks = parsedL.entities.filter((e) => {
+        if (e.type !== 'LINE' || e.layer !== 'TRACKS' || e.color !== 7) return false
+        const yMax = Math.max(e.y1 || 0, e.y2 || 0)
+        return yMax < coordsL.eyFloor - 300 && Math.abs((e.x2 || 0) - (e.x1 || 0)) > 150
+      })
+      if (isoFloorTracks.length < 20) {
+        failures189.push(`Expected 4 Isometric tracks (>=20 rail segments), got ${isoFloorTracks.length}`)
+      }
+
+      // 4) Flip handle to RIGHT ('end'): depth chain flips to LEFT wall (x < rx1)
+      const res189R = solveCompactorCadLayouts({ ...baseP189, handleSidePref: 'end' })[0]
+      if (!res189R) {
+        failures189.push('Failed to solve Test 189 right-handle layout')
+      } else {
+        const parsedR = parseDxfEntities(buildCompactorDxfString(res189R))
+        const coordsR = getCadSheetLayoutCoords(res189R)
+        const depthDimR = parsedR.entities.filter(
+          (e) =>
+            e.type === 'TEXT' &&
+            e.layer === 'DIMENSIONS' &&
+            e.str === '610' &&
+            (e.x1 || 0) < coordsR.rx1 + res189R.roomWidthX + 1200 &&
+            (e.y1 || 0) > coordsR.ry1 &&
+            (e.y1 || 0) < coordsR.ry1 + res189R.roomLengthY,
+        )
+        if (depthDimR.length === 0 || !depthDimR.every((e) => (e.x1 ?? 0) < coordsR.rx1)) {
+          failures189.push(`Expected Plan unit depth 610 dims on left wall (x < ${coordsR.rx1}) opposite right handle`)
+        }
+      }
+    }
+
+    if (failures189.length === 0) {
+      logResult(
+        189,
+        'Plan Tracks Faint Under Units + Opposite-Handle Unit Depth Chain + Isometric Track Sync',
+        'PASSED',
+        'Verified crisp black open-aisle / faint grey under-unit Plan tracks, opposite-handle unit depth chain on both Left & Right handle configurations, and 4-track Isometric synchronization.',
+      )
+    } else {
+      logResult(189, 'Plan Tracks Faint Under Units + Opposite-Handle Unit Depth Chain + Isometric Track Sync', 'FAILED', failures189.join(' | '))
+    }
+  } catch (e) {
+    logResult(189, 'Plan Tracks Faint Under Units + Opposite-Handle Unit Depth Chain + Isometric Track Sync', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
