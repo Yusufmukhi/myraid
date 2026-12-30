@@ -3725,31 +3725,30 @@ export function buildCompactorDxfString(
     bfX + (u + v) * cos30 * bfS,
     bfY + (v - u) * sin30 * bfS + z * bfS,
   ]
-  // Front 85mm spine face (going down-right along +u), Right 290mm side face (going up-right along +v), and Top open U-rim
+  // Front 85mm spine face (going down-right along +u), Right 290mm side face (going up-right along +v), and Open-Back Left Flap (top is open U-shape with NO rear bar)
   dxf.polyline([bfIso(0, 0, 0), bfIso(85, 0, 0), bfIso(85, 0, 350), bfIso(0, 0, 350)], 'TEXT', true, 7)
   dxf.polyline([bfIso(85, 0, 0), bfIso(85, 290, 0), bfIso(85, 290, 350), bfIso(85, 0, 350)], 'TEXT', true, 7)
-  dxf.polyline([bfIso(0, 0, 350), bfIso(85, 0, 350), bfIso(85, 290, 350), bfIso(0, 290, 350)], 'TEXT', true, 7)
-  // Beveled inner cardboard wall thickness at top (7mm wall inset + inner vertical drop)
-  dxf.polyline([bfIso(5, 5, 350), bfIso(80, 5, 350), bfIso(80, 285, 350), bfIso(5, 285, 350)], 'DIMENSIONS', true, 1)
-  dxf.line(...bfIso(5, 285, 350), ...bfIso(5, 285, 250), 'DIMENSIONS', 1)
-  // Upper Spine Document Label Window + 6 ruled lines on the 85mm spine
+  dxf.line(...bfIso(0, 0, 350), ...bfIso(0, 290, 350), 'TEXT', 7)
+  dxf.line(...bfIso(0, 290, 350), ...bfIso(0, 290, 265), 'TEXT', 7)
+  // Upper Spine Document Label Window (blank top half + 6 ruled lines below)
   dxf.polyline([bfIso(10, 0, 145), bfIso(75, 0, 145), bfIso(75, 0, 330), bfIso(10, 0, 330)], 'TEXT', true, 7)
+  dxf.line(...bfIso(10, 0, 248), ...bfIso(75, 0, 248), 'TEXT', 7)
   for (let rl = 0; rl < 6; rl++) {
-    const rz = 172 + rl * 24
-    dxf.line(...bfIso(16, 0, rz), ...bfIso(69, 0, rz), 'TEXT', 7)
+    const rz = 160 + rl * 15
+    dxf.line(...bfIso(14, 0, rz), ...bfIso(71, 0, rz), 'TEXT', 7)
   }
-  // Oval Finger Pull Hole & Outer Trim Ring near bottom of 85mm spine + 4kg label on 290mm side face
+  // Finger Pull Hole & Outer Trim Ring near bottom of 85mm spine + 4kg label on 290mm side face
   const bfHoleC = bfIso(42.5, 0, 72)
   dxf.circle(bfHoleC[0], bfHoleC[1], 14 * bfS, 'TEXT', 7)
   dxf.circle(bfHoleC[0], bfHoleC[1], 18 * bfS, 'TEXT', 7)
   const bf4kg = bfIso(85, 145, 175)
   dxf.text(bf4kg[0], bf4kg[1], '4kg', 105, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
-  // Exact dimensions: 85 (bottom spine), 290 (bottom depth), 350 (right height)
-  dxf.dimH(bfIso(0, 0, -45)[0], bfIso(85, 0, -45)[0], bfIso(0, 0, -45)[1], bfIso(0, 0, -45)[1] - 110, '85', 'DIMENSIONS', 80, 1)
-  dxf.dimV(bfIso(85, 290, 0)[0], bfIso(85, 290, 0)[0] + 145, bfIso(85, 290, 0)[1], bfIso(85, 290, 350)[1], '350', 'DIMENSIONS', 80, 1)
-  dxf.text(bfIso(85, 145, -75)[0] + 60, bfIso(85, 145, -75)[1], '290', 80, 'DIMENSIONS', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(bfX + 240, bfY - 520, 'BOX FILE', 175, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.line(bfX - 180, bfY - 640, bfX + 660, bfY - 640, 'DIMENSIONS', 1)
+  // Exact 30° Oblique Dimensions matching reference BOX FILE: angled 85, angled 290, vertical 350
+  isoDim(bfIso(0, 0, 0), bfIso(85, 0, 0), -cos30 * 95, -sin30 * 95, '85', 80)
+  isoDim(bfIso(85, 0, 0), bfIso(85, 290, 0), cos30 * 115, -sin30 * 115, '290', 80)
+  isoDim(bfIso(85, 290, 0), bfIso(85, 290, 350), 135, 0, '350', 80)
+  dxf.text(bfX + 260, bfY - 460, 'BOX FILE', 175, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.line(bfX - 160, bfY - 580, bfX + 680, bfY - 580, 'DIMENSIONS', 1)
 
   // Right Panel Schedule Table + Technical Specification + Important Note + Title Block (matching PLAN_LAYOUT_1940 / 1726)
   dxf.rect(rxT1, 10400, rW, 1950, 'TABLE', 7)
