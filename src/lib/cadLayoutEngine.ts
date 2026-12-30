@@ -3590,12 +3590,11 @@ export function buildCompactorDxfString(
     }
   }
 
-  // Vertical Drive Mechanism Cover Column protruding cleanly on Right Side Cladding (Black/White color 7)
-  // Kept clearly below upper roof edge so it never touches top frame or upper Index pocket
+  // Vertical Drive Mechanism Cover Column protruding cleanly on Right Side Cladding up to roof edge zT (Black/White color 7)
   const covD1 = Math.max(95, Math.round(dFull * 0.5 - 82))
   const covD2 = Math.min(dFull - 95, covD1 + 164)
   const covZ1 = zTr + 18
-  const covZ2 = zT - Math.round(cfg.bodyHeightMm * 0.065)
+  const covZ2 = zT
   const covOut = 40
   dxf.polyline([iso(-covOut, covD1, covZ1), iso(-covOut, covD2, covZ1), iso(-covOut, covD2, covZ2), iso(-covOut, covD1, covZ2)], 'TRACKS', true, 7)
   dxf.polyline([iso(0, covD1, covZ1), iso(-covOut, covD1, covZ1), iso(-covOut, covD1, covZ2), iso(0, covD1, covZ2)], 'TRACKS', false, 7)
@@ -3715,13 +3714,20 @@ export function buildCompactorDxfString(
   dxf.line(rbDimX - 36, rbY1 - 36, rbDimX + 36, rbY1 + 36, 'DIMENSIONS', 1)
   dxf.line(rbDimX - 36, rbY2 - 36, rbDimX + 36, rbY2 + 36, 'DIMENSIONS', 1)
   dxf.text(rbDimX + 70, rbY1 + (rbY2 - rbY1) * 0.78, String(cfg.bodyHeightMm), 82, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
-  // 6) Bottom-Right Track Overhang (100) cleanly chained at back-right corner + Front-Right Base Height (60)
+  // 6) Bottom-Right Track Overhang (100) cleanly chained at back-right corner + crisp Front-Right Base Height (60/160)
   const rFloorY = iso(0, dFull, 0)[1]
   dxf.line(rbX, rFloorY, rbDimX + 55, rFloorY, 'DIMENSIONS', 1)
   dxf.line(rbDimX, rFloorY, rbDimX, rbY1, 'DIMENSIONS', 1)
   dxf.line(rbDimX - 36, rFloorY - 36, rbDimX + 36, rFloorY + 36, 'DIMENSIONS', 1)
-  dxf.text(rbDimX + 70, rFloorY - 125, '100', 74, 'DIMENSIONS', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.dimV(iso(0, 0, 0)[0], iso(0, 0, 0)[0], iso(0, 0, 0)[1] - 115, iso(0, 0, zB)[1] - 115, String(cfg.baseTrackMm || zB), 'DIMENSIONS', 74, 1)
+  dxf.text(rbDimX + 55, (rFloorY + rbY1) * 0.5, '100', 74, 'DIMENSIONS', { color: 7, hAlign: 0, vAlign: 2 })
+  const fCornerB = iso(0, 0, 0)
+  const fCornerT = iso(0, 0, zB)
+  dxf.line(fCornerB[0], fCornerB[1], fCornerB[0] - 95, fCornerB[1], 'DIMENSIONS', 1)
+  dxf.line(fCornerT[0], fCornerT[1], fCornerT[0] - 95, fCornerT[1], 'DIMENSIONS', 1)
+  dxf.line(fCornerB[0] - 65, fCornerB[1], fCornerB[0] - 65, fCornerT[1], 'DIMENSIONS', 1)
+  dxf.line(fCornerB[0] - 85, fCornerB[1] - 20, fCornerB[0] - 45, fCornerB[1] + 20, 'DIMENSIONS', 1)
+  dxf.line(fCornerT[0] - 85, fCornerT[1] - 20, fCornerT[0] - 45, fCornerT[1] + 20, 'DIMENSIONS', 1)
+  dxf.text(fCornerB[0] - 115, (fCornerB[1] + fCornerT[1]) * 0.5, String(cfg.baseTrackMm || zB), 74, 'DIMENSIONS', { color: 7, hAlign: 2, vAlign: 2 })
 
   const isoLowestCorner = iso(0, 0, 0)
   const isoBotCenter = iso(systemSpan * 0.45, 0, 0)
