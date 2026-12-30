@@ -13882,6 +13882,74 @@ async function runAllTests() {
     logResult(185, 'Front Elevation Reference Style (Double Blue Frame/Shelves, 60/100 Trolley, Full Mech Box, Arch Ticks)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 186: Back Space = 0 Flush Behind Handle (Handle Right -> Left=0, Handle Left -> Right=0, Open Floor -> No Back Track Overhang)
+  // -------------------------------------------------------------------------
+  try {
+    const failures186: string[] = []
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities } = await import('../src/lib/cadLayoutEngine')
+    const base186 = {
+      roomX: 4000,
+      roomY: 5000,
+      roomH: 2240,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      includeStartSffu: true,
+      orientationPref: 'horizontal' as const,
+      aisleSidePref: 'start' as const,
+      handleSidePref: 'end' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 0,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu' as const,
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Zero Back',
+      dwgNo: '186',
+    }
+
+    // 1) Handle Right (end) + Back Space = 0 -> flush Left (bayStartOffset = 0, no clashes)
+    const rRight = solveCompactorCadLayouts(base186)[0]
+    if (!rRight || rRight.bayStartOffset !== 0 || rRight.clashes.length > 0) {
+      failures186.push(`Handle Right + backGap=0 expected bayStart=0, clashes=0; got ${rRight?.bayStartOffset}, ${JSON.stringify(rRight?.clashes)}`)
+    }
+
+    // 2) Handle Left (start) + Back Space = 0 -> flush Right (roomX - bayEnd = 0, bayStartOffset = 1255, no clashes)
+    const rLeft = solveCompactorCadLayouts({ ...base186, handleSidePref: 'start' })[0]
+    const rightGap = rLeft ? rLeft.roomWidthX - (rLeft.bayStartOffset + rLeft.systemSpan) : -1
+    if (!rLeft || rightGap !== 0 || rLeft.clashes.length > 0) {
+      failures186.push(`Handle Left + backGap=0 expected rightGap=0, clashes=0; got rightGap=${rightGap}, ${JSON.stringify(rLeft?.clashes)}`)
+    }
+
+    // 3) Open floor (roomX=0, roomY=0) + Back Space = 0 -> Track Total = span + 100 = 2845 (0 overhang on back side!)
+    const rOpen = solveCompactorCadLayouts({ ...base186, roomX: 0, roomY: 0 })[0]
+    const parsedOpen = rOpen ? parseDxfEntities(buildCompactorDxfString(rOpen)) : null
+    const trackDim2845 = parsedOpen?.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '2845')
+    if (!rOpen || rOpen.bayStartOffset !== 0 || !trackDim2845) {
+      failures186.push(`Open floor + backGap=0 expected bayStart=0 and track dim "2845" (0 back overhang); got bayStart=${rOpen?.bayStartOffset}, dim=${Boolean(trackDim2845)}`)
+    }
+
+    if (failures186.length === 0) {
+      logResult(186, 'Back Space = 0 Flush Behind Handle (Both Left/Right & Open Floor)', 'PASSED',
+        'Verified Back Space=0 puts 0mm on back wall when Handle=Right, 0mm on right wall when Handle=Left, and 0mm back track overhang on open floor (2845mm).')
+    } else {
+      logResult(186, 'Back Space = 0 Flush Behind Handle (Both Left/Right & Open Floor)', 'FAILED', failures186.join(' | '))
+    }
+  } catch (e) {
+    logResult(186, 'Back Space = 0 Flush Behind Handle (Both Left/Right & Open Floor)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -4516,9 +4516,9 @@ export function CadLayoutPage({
                   <span style={{ ...captionStyle, color: '#1d4ed8' }}>From Handle</span>
                   <input className="cad-input font-mono" style={{ borderColor: '#2563eb' }} type="number" placeholder="600" value={activeSys.handleGapMm} onChange={(e) => updateActiveSys({ handleGapMm: e.target.value })} />
                 </label>
-                <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Back Space</span>
-                  <input className="cad-input font-mono" type="number" placeholder="100" value={activeSys.backGapMm} onChange={(e) => updateActiveSys({ backGapMm: e.target.value })} />
+                <label style={fieldLabelStyle} title="Space behind the compactor (opposite the Handle side). Enter 0 for flush against wall.">
+                  <span style={captionStyle}>Back Space (0+)</span>
+                  <input className="cad-input font-mono" type="number" min={0} placeholder="100" value={activeSys.backGapMm} onChange={(e) => updateActiveSys({ backGapMm: e.target.value })} />
                 </label>
               </div>
 

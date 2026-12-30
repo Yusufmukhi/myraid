@@ -362,6 +362,7 @@ export interface CompactorCadResult {
   baseTrackMm: number
   handleDepthMm: number
   handleAfterMm: number
+  backGapMm?: number
   orientation: 'horizontal' | 'vertical'
   endTypeMode: Exclude<EndUnitPref, 'auto'>
   aisleSide: 'start' | 'end'
@@ -1996,7 +1997,10 @@ function solveCandidate(
     ? (enumerateBayCombinations(safeBaySpan, allowedBays, maxRealisticBays)[0]?.bayWidths || [allowedBays[0] || 915])
     : (bayWidthsTemp || [915])
   const systemSpan = bayWidths.reduce((a, b) => a + b, 0)
-  const bayStart = env.bayStartOffset
+  const bayStart =
+    handleSide === 'start' && effBackGap === 0 && env.bayEndLimit - systemSpan > env.bayStartOffset
+      ? env.bayEndLimit - systemSpan
+      : env.bayStartOffset
   const bayEnd = bayStart + systemSpan
 
   const positionedUnits: PositionedUnitBox[] = packed.segs.map((s) =>
@@ -2399,6 +2403,7 @@ function solveCandidate(
     baseTrackMm,
     handleDepthMm,
     handleAfterMm,
+    backGapMm: effBackGap,
     orientation,
     endTypeMode,
     aisleSide,
@@ -3163,7 +3168,15 @@ export function buildCompactorDxfString(
   const bayCum = [0]
   for (const bw of bayWidths) bayCum.push(bayCum[bayCum.length - 1] + bw)
   const systemSpan = bayCum[bayCum.length - 1]
-  const trackTotal = systemSpan + 200
+  const cfgBackCap = cfg.backGapMm !== undefined ? Math.min(100, Math.max(0, cfg.backGapMm)) : 100
+  const cfgRoomBaySpan = cfg.orientation === 'horizontal' ? cfg.roomWidthX : cfg.roomLengthY
+  const elevOverLeft = cfg.handleSide === 'start'
+    ? (cfg.handleDepthMm <= 0 ? cfgBackCap : 100)
+    : (cfg.hasRoom ? Math.min(cfgBackCap, cfg.bayStartOffset) : cfgBackCap)
+  const elevOverRight = cfg.handleSide === 'end'
+    ? (cfg.handleDepthMm <= 0 ? cfgBackCap : 100)
+    : (cfg.hasRoom ? Math.min(cfgBackCap, Math.max(0, cfgRoomBaySpan - (cfg.bayStartOffset + systemSpan))) : cfgBackCap)
+  const trackTotal = systemSpan + elevOverLeft + elevOverRight
   const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
 
   // Dynamic zone layout + user-draggable Plan / Front Elevation / Isometric / Box File viewOffsets
@@ -3748,13 +3761,16 @@ export function buildCompactorDxfString(
     const sBayCum = [0]
     for (const bw of sBayWidths) sBayCum.push(sBayCum[sBayCum.length - 1] + bw)
     const sSpan = sBayCum[sBayCum.length - 1]
-    const sOverStart = sCfg.hasRoom
-      ? (sCfg.handleSide === 'start' ? 100 : Math.min(100, sCfg.bayStartOffset))
-      : 100
+    const sBackCap = sCfg.backGapMm !== undefined ? Math.min(100, Math.max(0, sCfg.backGapMm)) : 100
     const sRoomBaySpan = sCfg.orientation === 'horizontal' ? sCfg.roomWidthX : sCfg.roomLengthY
+    const sOverStart = sCfg.hasRoom
+      ? (sCfg.handleSide === 'start' ? (sCfg.handleDepthMm <= 0 ? Math.min(100, sCfg.bayStartOffset) : 100) : Math.min(sBackCap, sCfg.bayStartOffset))
+      : (sCfg.handleSide === 'start' ? (sCfg.handleDepthMm <= 0 ? sBackCap : 100) : sBackCap)
     const sOverEnd = sCfg.hasRoom
-      ? (sCfg.handleSide === 'end' ? Math.min(100, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))) : Math.min(100, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))))
-      : 100
+      ? (sCfg.handleSide === 'end'
+          ? Math.min(100, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan)))
+          : Math.min(sBackCap, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))))
+      : (sCfg.handleSide === 'end' ? (sCfg.handleDepthMm <= 0 ? sBackCap : 100) : sBackCap)
     const sTrackTotal = sSpan + sOverStart + sOverEnd
     const sysTag = sCfg.systemLabel?.trim()
       ? sCfg.systemLabel.trim().slice(0, 12).toUpperCase()
@@ -4189,7 +4205,7 @@ export function buildCompactorDxfString(
   // Architectural tick dimensions with black/white labels matching AutoCAD Elevation reference
   for (let b = 0; b < numBays; b++) dxf.dimTickH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 230, String(bayWidths[b]), 'DIMENSIONS', 100, 1, 7)
   dxf.dimTickH(ex0, ex0 + systemSpan, eyTop, eyTop + 455, String(systemSpan), 'DIMENSIONS', 115, 1, 7)
-  dxf.dimTickH(ex0 - 100, ex0 + systemSpan + 100, eyTop, eyTop + 685, String(trackTotal), 'DIMENSIONS', 120, 1, 7)
+  dxf.dimTickH(ex0 - elevOverLeft, ex0 + systemSpan + elevOverRight, eyTop, eyTop + 685, String(trackTotal), 'DIMENSIONS', 120, 1, 7)
 
   dxf.dimTickV(ex0, ex0 - 260, eyBaseTop, eyTop, String(cfg.bodyHeightMm), 'DIMENSIONS', 110, 1, 7)
   dxf.dimTickV(ex0, ex0 - 540, eyFloor, eyTop, String(cfg.heightMm), 'DIMENSIONS', 120, 1, 7)
