@@ -3579,68 +3579,83 @@ export function buildCompactorDxfString(
   }
 
   // Vertical Drive Mechanism Cover Column protruding cleanly on Right Side Cladding (Black/White color 7)
-  const covD1 = Math.max(90, Math.round(dFull * 0.5 - 85))
-  const covD2 = Math.min(dFull - 90, covD1 + 170)
-  const covZ2 = zT - Math.round(cfg.bodyHeightMm * 0.03)
-  const covOut = 38
-  dxf.polyline([iso(-covOut, covD1, zB), iso(-covOut, covD2, zB), iso(-covOut, covD2, covZ2), iso(-covOut, covD1, covZ2)], 'TRACKS', true, 7)
-  dxf.line(...iso(0, covD1, zB), ...iso(-covOut, covD1, zB), 'TRACKS', 7)
-  dxf.line(...iso(0, covD1, covZ2), ...iso(-covOut, covD1, covZ2), 'TRACKS', 7)
-  dxf.line(...iso(0, covD2, covZ2), ...iso(-covOut, covD2, covZ2), 'TRACKS', 7)
-  dxf.line(...iso(-covOut, covD1 + 32, zB), ...iso(-covOut, covD1 + 32, covZ2), 'TRACKS', 7)
+  // Kept clearly below upper roof edge so it never touches top frame or upper Index pocket
+  const covD1 = Math.max(95, Math.round(dFull * 0.5 - 82))
+  const covD2 = Math.min(dFull - 95, covD1 + 164)
+  const covZ1 = zTr + 18
+  const covZ2 = zT - Math.round(cfg.bodyHeightMm * 0.065)
+  const covOut = 40
+  dxf.polyline([iso(-covOut, covD1, covZ1), iso(-covOut, covD2, covZ1), iso(-covOut, covD2, covZ2), iso(-covOut, covD1, covZ2)], 'TRACKS', true, 7)
+  dxf.polyline([iso(0, covD1, covZ1), iso(-covOut, covD1, covZ1), iso(-covOut, covD1, covZ2), iso(0, covD1, covZ2)], 'TRACKS', false, 7)
+  dxf.polyline([iso(-covOut, covD1, covZ2), iso(0, covD1, covZ2), iso(0, covD2, covZ2), iso(-covOut, covD2, covZ2)], 'TRACKS', false, 7)
+  dxf.line(...iso(-covOut, covD1 + 26, covZ1), ...iso(-covOut, covD1 + 26, covZ2), 'TRACKS', 7)
 
-  // 3-Arm Isometric Operating Handle on Drive Mechanism Cover
-  const hCenterZ = zB + Math.round(cfg.bodyHeightMm * 0.44)
+  // True 3D Isometric 3-Spoke Rotating Handle on Drive Mechanism Cover (aligned in d-z plane)
+  const hCenterZ = zB + Math.round(cfg.bodyHeightMm * 0.33)
   const hCenterD = Math.round((covD1 + covD2) * 0.5)
-  const isoHub = iso(-covOut - 65, hCenterD, hCenterZ)
+  const hShaftTipB = -covOut - 82
+  const isoHub = iso(hShaftTipB, hCenterD, hCenterZ)
   const hNeckStart = iso(-covOut, hCenterD, hCenterZ)
   dxf.line(hNeckStart[0], hNeckStart[1], isoHub[0], isoHub[1], 'TRACKS', 7)
-  dxf.circle(isoHub[0], isoHub[1], 28, 'TRACKS', 7)
-  for (const angDeg of [20, 140, 260]) {
-    const rad = (angDeg * Math.PI) / 180
-    const kx = isoHub[0] + Math.cos(rad) * 110
-    const ky = isoHub[1] + Math.sin(rad) * 110
-    dxf.line(isoHub[0], isoHub[1], kx, ky, 'TRACKS', 7)
-    dxf.circle(kx, ky, 15, 'TRACKS', 7)
+  dxf.line(...iso(-covOut, hCenterD, hCenterZ + 12), ...iso(hShaftTipB + 12, hCenterD, hCenterZ + 12), 'TRACKS', 7)
+  dxf.circle(isoHub[0], isoHub[1], 24, 'TRACKS', 7)
+  dxf.circle(isoHub[0], isoHub[1], 14, 'TRACKS', 7)
+  const spokeAngles = [
+    { dd: 0, dz: 118, pdd: 8, pdz: 0 }, // Vertical upper spoke
+    { dd: -95, dz: -72, pdd: -5, pdz: 7 }, // Lower-front spoke
+    { dd: 92, dz: -68, pdd: 5, pdz: 7 }, // Lower-rear spoke
+  ]
+  for (const sp of spokeAngles) {
+    const tip = iso(hShaftTipB, hCenterD + sp.dd, hCenterZ + sp.dz)
+    dxf.line(...iso(hShaftTipB, hCenterD + sp.pdd, hCenterZ + sp.pdz), ...iso(hShaftTipB, hCenterD + sp.dd + sp.pdd * 0.65, hCenterZ + sp.dz + sp.pdz * 0.65), 'TRACKS', 7)
+    dxf.line(...iso(hShaftTipB, hCenterD - sp.pdd, hCenterZ - sp.pdz), ...iso(hShaftTipB, hCenterD + sp.dd - sp.pdd * 0.65, hCenterZ + sp.dz - sp.pdz * 0.65), 'TRACKS', 7)
+    dxf.circle(tip[0], tip[1], 13, 'TRACKS', 7)
   }
 
-  // Dual Index Holder Pockets flanking Mechanism Box (front & rear face on Right Cladding)
-  const idxZ1 = zB + Math.round(cfg.bodyHeightMm * 0.56)
-  const idxZ2 = idxZ1 + 195
-  const idxFront1 = Math.max(15, covD1 - 135)
-  const idxFront2 = Math.max(idxFront1 + 75, covD1 - 22)
+  // Dual Index Holder Pockets cleanly positioned at mid-upper height (clear of upper edge & Mechanism Box)
+  const idxZ1 = zB + Math.round(cfg.bodyHeightMm * 0.50)
+  const idxZ2 = idxZ1 + 175
+  const idxFront1 = Math.max(18, covD1 - 135)
+  const idxFront2 = Math.max(idxFront1 + 72, covD1 - 26)
   dxf.polyline([iso(-6, idxFront1, idxZ1), iso(-6, idxFront2, idxZ1), iso(-6, idxFront2, idxZ2), iso(-6, idxFront1, idxZ2)], 'TEXT', true, 7)
   dxf.polyline([iso(-6, idxFront1 + 14, idxZ1 + 14), iso(-6, idxFront2 - 14, idxZ1 + 14), iso(-6, idxFront2 - 14, idxZ2 - 14), iso(-6, idxFront1 + 14, idxZ2 - 14)], 'TEXT', true, 7)
-  const idxBack1 = Math.min(dFull - 90, covD2 + 22)
-  const idxBack2 = Math.min(dFull - 15, idxBack1 + 110)
+  const idxBack1 = Math.min(dFull - 95, covD2 + 26)
+  const idxBack2 = Math.min(dFull - 18, idxBack1 + 108)
   if (idxBack2 - idxBack1 >= 60) {
     dxf.polyline([iso(-6, idxBack1, idxZ1), iso(-6, idxBack2, idxZ1), iso(-6, idxBack2, idxZ2), iso(-6, idxBack1, idxZ2)], 'TEXT', true, 7)
     dxf.polyline([iso(-6, idxBack1 + 14, idxZ1 + 14), iso(-6, idxBack2 - 14, idxZ1 + 14), iso(-6, idxBack2 - 14, idxZ2 - 14), iso(-6, idxBack1 + 14, idxZ2 - 14)], 'TEXT', true, 7)
   }
 
-  // Clean Parallel Down-Right Callouts: Index, Mechanism Box, Handle, Shelf, Trolley, Track
-  const isoIdxPt = iso(-6, idxBack2 > idxBack1 + 50 ? (idxBack1 + idxBack2) / 2 : (idxFront1 + idxFront2) / 2, (idxZ1 + idxZ2) / 2)
-  dxf.line(isoIdxPt[0], isoIdxPt[1], isoIdxPt[0] + 660, isoIdxPt[1] - 320, 'TEXT', 7)
-  dxf.text(isoIdxPt[0] + 685, isoIdxPt[1] - 320, 'Index', 88, 'TEXT', { color: 7, vAlign: 2 })
+  // Clean Non-Overlapping Right-Side Callouts Aligned on One Neat Vertical Column (Index, Mechanism Box, Handle, Shelf, Trolley, Track)
+  const callX = Math.max(iso(0, dFull, zB)[0] + 760, isoHub[0] + 640)
+  const isoIdxPt = iso(-6, idxBack2 > idxBack1 + 50 ? (idxBack1 + idxBack2) * 0.5 : (idxFront1 + idxFront2) * 0.5, (idxZ1 + idxZ2) * 0.5)
+  const cY1 = isoIdxPt[1] - 430
+  dxf.line(isoIdxPt[0], isoIdxPt[1], callX, cY1, 'TEXT', 7)
+  dxf.text(callX + 25, cY1, 'Index', 88, 'TEXT', { color: 7, vAlign: 2 })
 
-  const isoMechPt = iso(-covOut, covD2, zB + cfg.bodyHeightMm * 0.45)
-  dxf.line(isoMechPt[0], isoMechPt[1], isoMechPt[0] + 640, isoMechPt[1] - 330, 'TEXT', 7)
-  dxf.text(isoMechPt[0] + 665, isoMechPt[1] - 330, 'Mechanism Box', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const isoMechPt = iso(-covOut, covD2, zB + cfg.bodyHeightMm * 0.43)
+  const cY2 = Math.min(cY1 - 245, isoMechPt[1] - 420)
+  dxf.line(isoMechPt[0], isoMechPt[1], callX, cY2, 'TEXT', 7)
+  dxf.text(callX + 25, cY2, 'Mechanism Box', 88, 'TEXT', { color: 7, vAlign: 2 })
 
-  dxf.line(isoHub[0], isoHub[1], isoHub[0] + 620, isoHub[1] - 360, 'TEXT', 7)
-  dxf.text(isoHub[0] + 645, isoHub[1] - 360, 'Handle', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cY3 = Math.min(cY2 - 245, isoHub[1] - 390)
+  dxf.line(isoHub[0], isoHub[1], callX, cY3, 'TEXT', 7)
+  dxf.text(callX + 25, cY3, 'Handle', 88, 'TEXT', { color: 7, vAlign: 2 })
 
   const isoShelfPt = iso(Math.min(180, bayCum[1] * 0.35), 0, zB + cfg.compartmentPitchMm)
-  dxf.line(isoShelfPt[0], isoShelfPt[1], isoShelfPt[0] + 760, isoShelfPt[1] - 430, 'TEXT', 7)
-  dxf.text(isoShelfPt[0] + 785, isoShelfPt[1] - 430, 'Shelf', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cY4 = Math.min(cY3 - 245, isoShelfPt[1] - 390)
+  dxf.line(isoShelfPt[0], isoShelfPt[1], callX, cY4, 'TEXT', 7)
+  dxf.text(callX + 25, cY4, 'Shelf', 88, 'TEXT', { color: 7, vAlign: 2 })
 
   const isoBasePt = iso(0, dFull * 0.35, Math.round(cfg.trackHeightMm + cfg.baseHeightMm * 0.5))
-  dxf.line(isoBasePt[0], isoBasePt[1], isoBasePt[0] + 540, isoBasePt[1] - 340, 'TEXT', 7)
-  dxf.text(isoBasePt[0] + 565, isoBasePt[1] - 340, 'Trolley', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const cY5 = Math.min(cY4 - 245, isoBasePt[1] - 370)
+  dxf.line(isoBasePt[0], isoBasePt[1], callX, cY5, 'TEXT', 7)
+  dxf.text(callX + 25, cY5, 'Trolley', 88, 'TEXT', { color: 7, vAlign: 2 })
 
-  const isoTrackPt = iso(Math.min(260, systemSpan * 0.14), -380, 0)
-  dxf.line(isoTrackPt[0], isoTrackPt[1], isoTrackPt[0] + 460, isoTrackPt[1] - 280, 'TEXT', 7)
-  dxf.text(isoTrackPt[0] + 485, isoTrackPt[1] - 280, 'Track', 88, 'TEXT', { color: 7, vAlign: 2 })
+  const isoTrackPt = iso(Math.min(260, systemSpan * 0.14), -400, 0)
+  const cY6 = Math.min(cY5 - 245, isoTrackPt[1] - 320)
+  dxf.line(isoTrackPt[0], isoTrackPt[1], callX, cY6, 'TEXT', 7)
+  dxf.text(callX + 25, cY6, 'Track', 88, 'TEXT', { color: 7, vAlign: 2 })
 
   // Oblique 30° Isometric Architectural Dimension Helper (Red extension/dim lines + ticks, Black/White label)
   const isoDim = (pA: [number, number], pB: [number, number], offX: number, offY: number, label: string, txtH = 85) => {
@@ -3677,11 +3692,24 @@ export function buildCompactorDxfString(
   const compY1 = iso(bayCum[midBayIdx], 0, zB + midCompIdx * cfg.compartmentPitchMm)[1]
   const compY2 = iso(bayCum[midBayIdx], 0, zB + (midCompIdx + 1) * cfg.compartmentPitchMm)[1]
   dxf.dimV(compDimX, compDimX, compY1, compY2, String(Math.round(cfg.compartmentPitchMm)), 'DIMENSIONS', 76, 1)
-  // 5) Right Cladding Body Height (2040)
-  dxf.dimV(iso(0, dFull, zB)[0], iso(0, dFull, zB)[0] + 150, iso(0, dFull, zB)[1], iso(0, dFull, zT)[1], String(cfg.bodyHeightMm), 'DIMENSIONS', 82, 1)
-  // 6) Bottom-Right Trolley/Track Base Height (60) & Side Overhang (100)
-  dxf.dimV(iso(0, 0, 0)[0], iso(0, 0, 0)[0], iso(0, 0, 0)[1] - 110, iso(0, 0, zB)[1] - 110, String(cfg.baseTrackMm || zB), 'DIMENSIONS', 74, 1)
-  isoDim(iso(0, 0, 0), iso(0, 100, 0), cos30 * 210, -sin30 * 210, '100', 74)
+  // 5) Right Cladding Body Height (2040) — text positioned in upper zone clear of Index & Mechanism leaders
+  const rbX = iso(0, dFull, zB)[0]
+  const rbDimX = rbX + 125
+  const rbY1 = iso(0, dFull, zB)[1]
+  const rbY2 = iso(0, dFull, zT)[1]
+  dxf.line(rbX, rbY1, rbDimX + 55, rbY1, 'DIMENSIONS', 1)
+  dxf.line(rbX, rbY2, rbDimX + 55, rbY2, 'DIMENSIONS', 1)
+  dxf.line(rbDimX, rbY1, rbDimX, rbY2, 'DIMENSIONS', 1)
+  dxf.line(rbDimX - 36, rbY1 - 36, rbDimX + 36, rbY1 + 36, 'DIMENSIONS', 1)
+  dxf.line(rbDimX - 36, rbY2 - 36, rbDimX + 36, rbY2 + 36, 'DIMENSIONS', 1)
+  dxf.text(rbDimX + 70, rbY1 + (rbY2 - rbY1) * 0.78, String(cfg.bodyHeightMm), 82, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+  // 6) Bottom-Right Track Overhang (100) cleanly chained at back-right corner + Front-Right Base Height (60)
+  const rFloorY = iso(0, dFull, 0)[1]
+  dxf.line(rbX, rFloorY, rbDimX + 55, rFloorY, 'DIMENSIONS', 1)
+  dxf.line(rbDimX, rFloorY, rbDimX, rbY1, 'DIMENSIONS', 1)
+  dxf.line(rbDimX - 36, rFloorY - 36, rbDimX + 36, rFloorY + 36, 'DIMENSIONS', 1)
+  dxf.text(rbDimX + 70, rFloorY - 125, '100', 74, 'DIMENSIONS', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.dimV(iso(0, 0, 0)[0], iso(0, 0, 0)[0], iso(0, 0, 0)[1] - 115, iso(0, 0, zB)[1] - 115, String(cfg.baseTrackMm || zB), 'DIMENSIONS', 74, 1)
 
   const isoLowestCorner = iso(0, 0, 0)
   const isoBotCenter = iso(systemSpan * 0.45, 0, 0)
