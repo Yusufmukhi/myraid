@@ -14080,10 +14080,10 @@ async function runAllTests() {
     if (mStyle.family !== 'serif' || !mStyle.bold) failures188.push(`Expected MYRIAD company title to be bold serif, got ${JSON.stringify(mStyle)}`)
 
     const descStyle = resolveDxfTextFontStyle('DESCRIPTION', 'TEXT')
-    if (descStyle.family !== 'sans' || !descStyle.bold) failures188.push(`Expected DESCRIPTION to be bold sans, got ${JSON.stringify(descStyle)}`)
+    if (descStyle.family !== 'sans' || descStyle.bold) failures188.push(`Expected DESCRIPTION to be clean regular sans, got ${JSON.stringify(descStyle)}`)
 
-    const tsStyle = resolveDxfTextFontStyle('TECHNICAL SPECIFICATION', 'TEXT')
-    if (tsStyle.family !== 'sans' || !tsStyle.bold) failures188.push(`Expected TECHNICAL SPECIFICATION to be bold sans, got ${JSON.stringify(tsStyle)}`)
+    const tsStyle = resolveDxfTextFontStyle('PLAN', 'TEXT')
+    if (tsStyle.family !== 'sans' || !tsStyle.bold) failures188.push(`Expected PLAN to be bold sans, got ${JSON.stringify(tsStyle)}`)
 
     const addrStyle = resolveDxfTextFontStyle('Gala No. 5, Vakan Compound,', 'TITLE_BLOCK')
     if (addrStyle.family !== 'sans' || addrStyle.bold) failures188.push(`Expected address line to be regular sans, got ${JSON.stringify(addrStyle)}`)

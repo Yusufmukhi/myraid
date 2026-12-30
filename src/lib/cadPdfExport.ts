@@ -155,7 +155,7 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
       ) {
         pdf.triangle(tx(e.x1), ty(e.y1), tx(e.x2), ty(e.y2), tx(e.x3), ty(e.y3), 'F')
       } else if (e.type === 'TEXT' && e.str && e.h !== undefined) {
-        const ptSize = Math.max(1.9, Math.min(16, e.h * scale * 2.83465))
+        const ptSize = Math.max(2.2, Math.min(22, e.h * scale * 2.83465))
         const rawX = e.hAlign ? (e.x2 ?? e.x1 ?? 0) : (e.x1 ?? 0)
         const rawY = e.hAlign ? (e.y2 ?? e.y1 ?? 0) : (e.y1 ?? 0)
         const fontStyle = resolveDxfTextFontStyle(e.str, e.layer)
