@@ -284,6 +284,9 @@ export interface CompactorCadParams {
   walkingMm: number
   trackCount: number
   trackSideOffset: number
+  trackBarWidthMm?: number
+  trackLengthExtraMm?: number
+  dashedElevation?: boolean
   systemHeightMm?: number
   topClearMm?: number
   baseTrackMm?: number
@@ -368,6 +371,9 @@ export interface CompactorCadResult {
   recommendedHandleSide?: 'start' | 'end' | null
   trackCount: number
   trackSideOffset: number
+  trackBarWidthMm?: number
+  trackLengthExtraMm?: number
+  dashedElevation?: boolean
   trackOffsets: number[]
   sketchEntities?: CadSketchEntity[]
   extraNotes?: string[]
@@ -1489,6 +1495,9 @@ function solveCandidate(
       recommendedHandleSide: null,
       trackCount,
       trackSideOffset,
+      trackBarWidthMm: params.trackBarWidthMm ?? 28,
+      trackLengthExtraMm: params.trackLengthExtraMm ?? 0,
+      dashedElevation: params.dashedElevation,
       trackOffsets: [],
       sketchEntities: params.sketchEntities,
       extraNotes: params.extraNotes,
@@ -1806,6 +1815,7 @@ function solveCandidate(
         ? { x1: mainMinD, y1: Math.max(0, bayStart - handleDepthMm), x2: mainMaxD, y2: bayStart, label: 'Handle Swing' }
         : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(effRoomY, bayEnd + handleDepthMm), label: 'Handle Swing' }
 
+  const effTrackBarW = Math.max(10, Math.min(120, Math.round(Number(params.trackBarWidthMm ?? 28))))
   const trackOffsets = computeTrackPositions(systemSpan, trackCount, trackSideOffset)
   const trackObstructionRects: Array<{ x1: number; y1: number; x2: number; y2: number; label: string }> = []
   if (hasRoom) {
@@ -1814,8 +1824,8 @@ function solveCandidate(
         const tPos = bz.bayStart + trackOffsets[ti]
         trackObstructionRects.push(
           orientation === 'horizontal'
-            ? { x1: tPos, y1: bz.depthStart, x2: tPos + 28, y2: bz.depthEnd, label: `Track ${ti + 1}` }
-            : { x1: bz.depthStart, y1: tPos, x2: bz.depthEnd, y2: tPos + 28, label: `Track ${ti + 1}` },
+            ? { x1: tPos, y1: bz.depthStart, x2: tPos + effTrackBarW, y2: bz.depthEnd, label: `Track ${ti + 1}` }
+            : { x1: bz.depthStart, y1: tPos, x2: bz.depthEnd, y2: tPos + effTrackBarW, label: `Track ${ti + 1}` },
         )
       }
     }
@@ -2098,6 +2108,9 @@ function solveCandidate(
     recommendedHandleSide,
     trackCount,
     trackSideOffset,
+    trackBarWidthMm: effTrackBarW,
+    trackLengthExtraMm: Math.round(Number(params.trackLengthExtraMm ?? 0)),
+    dashedElevation: params.dashedElevation,
     trackOffsets,
     sketchEntities: params.sketchEntities,
     extraNotes: params.extraNotes,
@@ -3037,6 +3050,54 @@ export function buildCompactorDxfString(
       : String.fromCharCode(65 + sIdx)
     const sysLetter = String.fromCharCode(65 + sIdx)
 
+    const sTrackBarW = Math.max(10, Math.min(120, Math.round(Number(sCfg.trackBarWidthMm ?? 28))))
+    const sTrackExtra = Math.max(-2000, Math.min(5000, Math.round(Number(sCfg.trackLengthExtraMm ?? 0))))
+
+    const drawDfmuBayDoors = (
+      uX1: number,
+      uY1: number,
+      uX2: number,
+      uY2: number,
+      horiz: boolean,
+      puY1: number,
+      puY2: number,
+      puX1: number,
+      puX2: number,
+    ) => {
+      const aisles = sCfg.aisleBoxes || [sCfg.aisleBox]
+      if (horiz) {
+        const adjEnd = aisles.some((ab) => ab.width > 0 && Math.abs(ab.y1 - puY2) <= 25)
+        const adjStart = aisles.some((ab) => ab.width > 0 && Math.abs(ab.y2 - puY1) <= 25)
+        const dir = adjEnd ? 1 : adjStart ? -1 : (sCfg.aisleSide === 'start' ? -1 : 1)
+        const faceY = dir > 0 ? uY2 : uY1
+        dxf.line(uX1, faceY - dir * 30, uX2, faceY - dir * 30, 'COMPACTOR_UNITS', 5)
+        for (let b = 0; b < sNumBays; b++) {
+          const bA = uX1 + sBayCum[b]
+          const bB = uX1 + sBayCum[b + 1]
+          const bw = bB - bA
+          const bMid = (bA + bB) * 0.5
+          const swing = Math.round(Math.min(175, bw * 0.2)) * dir
+          dxf.polyline([[bA + 12, faceY], [bA + bw * 0.23, faceY + swing], [bMid - 10, faceY + swing * 0.12]], 'DOORS', false, 4)
+          dxf.polyline([[bB - 12, faceY], [bB - bw * 0.23, faceY + swing], [bMid + 10, faceY + swing * 0.12]], 'DOORS', false, 4)
+        }
+      } else {
+        const adjEnd = aisles.some((ab) => ab.width > 0 && Math.abs(ab.x1 - puX2) <= 25)
+        const adjStart = aisles.some((ab) => ab.width > 0 && Math.abs(ab.x2 - puX1) <= 25)
+        const dir = adjEnd ? 1 : adjStart ? -1 : (sCfg.aisleSide === 'start' ? -1 : 1)
+        const faceX = dir > 0 ? uX2 : uX1
+        dxf.line(faceX - dir * 30, uY1, faceX - dir * 30, uY2, 'COMPACTOR_UNITS', 5)
+        for (let b = 0; b < sNumBays; b++) {
+          const bA = uY1 + sBayCum[b]
+          const bB = uY1 + sBayCum[b + 1]
+          const bw = bB - bA
+          const bMid = (bA + bB) * 0.5
+          const swing = Math.round(Math.min(175, bw * 0.2)) * dir
+          dxf.polyline([[faceX, bA + 12], [faceX + swing, bA + bw * 0.23], [faceX + swing * 0.12, bMid - 10]], 'DOORS', false, 4)
+          dxf.polyline([[faceX, bB - 12], [faceX + swing, bB - bw * 0.23], [faceX + swing * 0.12, bMid + 10]], 'DOORS', false, 4)
+        }
+      }
+    }
+
     if (sCfg.orientation === 'horizontal') {
       const bx0 = rx1 + sCfg.bayStartOffset
       const bx1 = bx0 + sSpan
@@ -3045,12 +3106,12 @@ export function buildCompactorDxfString(
       for (const toff of sCfg.trackOffsets) {
         if (sCfg.blockZones && sCfg.blockZones.length > 0) {
           for (const bz of sCfg.blockZones) {
-            dxf.line(bx0 + toff, ry1 + bz.depthStart, bx0 + toff, ry1 + bz.depthEnd, 'TRACKS', 4)
-            dxf.line(bx0 + toff + 28, ry1 + bz.depthStart, bx0 + toff + 28, ry1 + bz.depthEnd, 'TRACKS', 4)
+            const dA = sCfg.hasRoom ? Math.max(0, bz.depthStart - Math.max(0, Math.round(sTrackExtra * 0.25))) : bz.depthStart
+            const dB = sCfg.hasRoom ? Math.min(sCfg.roomLengthY, Math.max(dA + 200, bz.depthEnd + sTrackExtra)) : Math.max(dA + 200, bz.depthEnd + sTrackExtra)
+            dxf.rect(bx0 + toff, ry1 + dA, sTrackBarW, dB - dA, 'TRACKS', 4)
           }
         } else {
-          dxf.line(bx0 + toff, ry1, bx0 + toff, ry2, 'TRACKS', 4)
-          dxf.line(bx0 + toff + 28, ry1, bx0 + toff + 28, ry2, 'TRACKS', 4)
+          dxf.rect(bx0 + toff, ry1, sTrackBarW, ry2 - ry1, 'TRACKS', 4)
         }
       }
 
@@ -3067,6 +3128,9 @@ export function buildCompactorDxfString(
             dxf.line(bx0 + sBayCum[b], uY1, bx0 + sBayCum[b + 1], uY2, 'COMPACTOR_UNITS', 5, 'DASHED')
             dxf.line(bx0 + sBayCum[b], uY2, bx0 + sBayCum[b + 1], uY1, 'COMPACTOR_UNITS', 5, 'DASHED')
           }
+        }
+        if (pu.type === 'DFMU-D') {
+          drawDfmuBayDoors(bx0, uY1, bx1, uY2, true, pu.y1, pu.y2, pu.x1, pu.x2)
         }
         if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
           const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uH / 2)
@@ -3159,12 +3223,12 @@ export function buildCompactorDxfString(
       for (const toff of sCfg.trackOffsets) {
         if (sCfg.blockZones && sCfg.blockZones.length > 0) {
           for (const bz of sCfg.blockZones) {
-            dxf.line(rx1 + bz.depthStart, by0 + toff, rx1 + bz.depthEnd, by0 + toff, 'TRACKS', 4)
-            dxf.line(rx1 + bz.depthStart, by0 + toff + 28, rx1 + bz.depthEnd, by0 + toff + 28, 'TRACKS', 4)
+            const dA = sCfg.hasRoom ? Math.max(0, bz.depthStart - Math.max(0, Math.round(sTrackExtra * 0.25))) : bz.depthStart
+            const dB = sCfg.hasRoom ? Math.min(sCfg.roomWidthX, Math.max(dA + 200, bz.depthEnd + sTrackExtra)) : Math.max(dA + 200, bz.depthEnd + sTrackExtra)
+            dxf.rect(rx1 + dA, by0 + toff, dB - dA, sTrackBarW, 'TRACKS', 4)
           }
         } else {
-          dxf.line(rx1, by0 + toff, rx2, by0 + toff, 'TRACKS', 4)
-          dxf.line(rx1, by0 + toff + 28, rx2, by0 + toff + 28, 'TRACKS', 4)
+          dxf.rect(rx1, by0 + toff, rx2 - rx1, sTrackBarW, 'TRACKS', 4)
         }
       }
 
@@ -3181,6 +3245,9 @@ export function buildCompactorDxfString(
             dxf.line(uX1, by0 + sBayCum[b], uX2, by0 + sBayCum[b + 1], 'COMPACTOR_UNITS', 5, 'DASHED')
             dxf.line(uX1, by0 + sBayCum[b + 1], uX2, by0 + sBayCum[b], 'COMPACTOR_UNITS', 5, 'DASHED')
           }
+        }
+        if (pu.type === 'DFMU-D') {
+          drawDfmuBayDoors(uX1, by0, uX2, by1, false, pu.y1, pu.y2, pu.x1, pu.x2)
         }
         if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
           const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uW / 2)
@@ -3297,22 +3364,39 @@ export function buildCompactorDxfString(
     return dxf.build(layers)
   }
 
-  // Front Elevation (matching PLAN_LAYOUT_1726.dwg & 1940/1935 — no TOP clearance drawn on sheet)
+  // Front Elevation (matching PLAN_LAYOUT_1726.dwg & RAJLAXMI HYDRAULICS — dashed hidden shelves when front doors/dashed mode active)
   const eyTrackTop = eyFloor + cfg.trackHeightMm
   const eyBaseTop = eyTrackTop + cfg.baseHeightMm
   const eyTop = eyFloor + cfg.heightMm
+  const useDashedElev = cfg.dashedElevation !== undefined ? cfg.dashedElevation : (cfg.endTypeMode === 'dfmu_door' || cfg.endTypeMode === 'sfmu')
 
   dxf.line(ex0 - 100, eyFloor, ex0 + systemSpan + 100, eyFloor, 'TRACKS', 7)
   dxf.line(ex0 - 100, eyTrackTop, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
+  dxf.line(ex0 - 100, eyFloor, ex0 - 100, eyTrackTop, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + 100, eyFloor, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
   dxf.rect(ex0 - 30, eyTrackTop, systemSpan + 60, cfg.baseHeightMm, 'ELEVATION', 5)
   if (cfg.baseTrackMm > 0) {
     dxf.dimH(ex0 - 100, ex0, eyFloor, eyFloor - 180, '100', 'DIMENSIONS', 85, 1)
     dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 160, eyFloor, eyTrackTop, String(cfg.trackHeightMm), 'DIMENSIONS', 76, 1)
   }
-  for (const toff of cfg.trackOffsets) dxf.circle(ex0 + toff, eyTrackTop + 12, 32, 'TRACKS', 2)
+  const wheelR = Math.max(10, Math.min(18, Math.round(cfg.trackHeightMm * 0.42)))
+  for (const toff of cfg.trackOffsets) dxf.circle(ex0 + toff + (cfg.trackBarWidthMm ?? 28) * 0.5, eyFloor + wheelR, wheelR, 'TRACKS', 7)
   dxf.rect(ex0, eyBaseTop, systemSpan, cfg.bodyHeightMm, 'ELEVATION', 5)
   for (let b = 1; b < numBays; b++) dxf.line(ex0 + bayCum[b], eyBaseTop, ex0 + bayCum[b], eyTop, 'ELEVATION', 5)
-  for (let c = 1; c < cfg.compartments; c++) dxf.line(ex0, eyBaseTop + c * cfg.compartmentPitchMm, ex0 + systemSpan, eyBaseTop + c * cfg.compartmentPitchMm, 'ELEVATION', 5)
+  for (let c = 1; c < cfg.compartments; c++) {
+    const sy = eyBaseTop + c * cfg.compartmentPitchMm
+    if (useDashedElev) dxf.line(ex0, sy, ex0 + systemSpan, sy, 'ELEVATION', 1, 'DASHED')
+    else dxf.line(ex0, sy, ex0 + systemSpan, sy, 'ELEVATION', 5)
+  }
+  if (cfg.endTypeMode === 'dfmu_door') {
+    const latchY = eyBaseTop + cfg.bodyHeightMm * 0.48
+    for (let b = 0; b < numBays; b++) {
+      const bMid = ex0 + (bayCum[b] + bayCum[b + 1]) * 0.5
+      dxf.line(bMid, eyBaseTop, bMid, eyTop, 'ELEVATION', 5, 'DASHED')
+      dxf.rect(bMid - 34, latchY - 45, 22, 90, 'ELEVATION', 7)
+      dxf.rect(bMid + 12, latchY - 45, 22, 90, 'ELEVATION', 7)
+    }
+  }
   const midBayX = ex0 + systemSpan / 2
   for (let c = 0; c < cfg.compartments; c++) {
     dxf.text(midBayX, eyBaseTop + (c + 0.5) * cfg.compartmentPitchMm, String(c + 1), 130, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
@@ -3354,10 +3438,14 @@ export function buildCompactorDxfString(
   const lipH = Math.min(72, Math.round(cfg.compartmentPitchMm * 0.18))
 
   // Floor Guide Track Rails protruding past bay/unit footprint underneath trolley
+  const isoTrackW = Math.max(12, Math.min(90, Math.round(Number(cfg.trackBarWidthMm ?? 28))))
   const unitSpanTotal = Math.max(dFull, cfg.units.reduce((acc, u) => acc + u.depth, 0))
+  const isoRailEndD = Math.min(dFull + 240, unitSpanTotal + 160)
   for (const bRail of [Math.min(220, systemSpan * 0.12), Math.max(240, systemSpan - Math.min(220, systemSpan * 0.12))]) {
-    dxf.line(...iso(bRail, -160, 0), ...iso(bRail, Math.min(dFull + 240, unitSpanTotal + 160), 0), 'TRACKS', 7)
-    dxf.line(...iso(bRail + 28, -160, 0), ...iso(bRail + 28, Math.min(dFull + 240, unitSpanTotal + 160), 0), 'TRACKS', 7)
+    dxf.line(...iso(bRail, -160, 0), ...iso(bRail, isoRailEndD, 0), 'TRACKS', 7)
+    dxf.line(...iso(bRail + isoTrackW, -160, 0), ...iso(bRail + isoTrackW, isoRailEndD, 0), 'TRACKS', 7)
+    dxf.line(...iso(bRail, -160, 0), ...iso(bRail + isoTrackW, -160, 0), 'TRACKS', 7)
+    dxf.line(...iso(bRail, isoRailEndD, 0), ...iso(bRail + isoTrackW, isoRailEndD, 0), 'TRACKS', 7)
   }
 
   // Base Trolley under main front unit (right end face + front lower plinth)
@@ -3382,12 +3470,21 @@ export function buildCompactorDxfString(
     }
   }
 
+  // Hidden center internal divider plane & back-edge dashed construction lines inside Isometric View
+  dxf.line(...iso(systemSpan, dFull / 2, zB), ...iso(systemSpan, dFull / 2, zT), 'ISOMETRIC', 1, 'DASHED')
+  dxf.line(...iso(0, dFull / 2, zB), ...iso(systemSpan, dFull / 2, zB), 'ISOMETRIC', 1, 'DASHED')
+  dxf.line(...iso(systemSpan, dFull, zB), ...iso(systemSpan, dFull, zT), 'ISOMETRIC', 5, 'DASHED')
+
   // Open Front Compartments with Recessed Interior Shelf Depth, Shelf Thickness, and Back/Front Lip
   for (let c = 0; c <= cfg.compartments; c++) {
     const cz = zB + c * cfg.compartmentPitchMm
     if (c < cfg.compartments) {
-      dxf.line(...iso(0, 0, cz), ...iso(systemSpan, 0, cz), 'ISOMETRIC', 5)
-      if (c > 0) dxf.line(...iso(0, 0, cz - shelfT), ...iso(systemSpan, 0, cz - shelfT), 'ISOMETRIC', 5)
+      dxf.line(...iso(0, 0, cz), ...iso(systemSpan, 0, cz), 'ISOMETRIC', c > 0 ? 1 : 5)
+      if (c > 0) {
+        dxf.line(...iso(0, 0, cz - shelfT), ...iso(systemSpan, 0, cz - shelfT), 'ISOMETRIC', 1)
+        dxf.line(...iso(0, dFull / 2, cz), ...iso(systemSpan, dFull / 2, cz), 'ISOMETRIC', 1, 'DASHED')
+        dxf.line(...iso(0, shelfVisDepth, cz), ...iso(0, dFull / 2, cz), 'ISOMETRIC', 1, 'DASHED')
+      }
       for (let bi = 0; bi < numBays; bi++) {
         const bA = bayCum[bi] + (bi === 0 ? postT : postT)
         const bB = bayCum[bi + 1] - (bi === numBays - 1 ? postT : 0)

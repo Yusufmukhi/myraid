@@ -36,8 +36,10 @@ import {
 } from '../../lib/cadLayoutEngine'
 import {
   applyOrthoConstraint,
+  CadHitPart,
   collectSnapPoints,
   findNearestSnap,
+  hitTestCadPart,
   hitTestSketchEntity,
   moveSketchEntity,
   pointAlongDirection,
@@ -220,6 +222,9 @@ function buildParamsForSystem(
     walkingMm: Math.max(300, parseNum(sys.walkingMm, 900)),
     trackCount: Math.max(1, Math.min(10, Math.round(parseNum(sys.trackCount, 2)))),
     trackSideOffset: Math.max(50, parseNum(sys.trackSideOffset, 400)),
+    trackBarWidthMm: Math.max(10, Math.min(120, Math.round(parseNum(sys.trackBarWidthMm || '28', 28)))),
+    trackLengthExtraMm: Math.max(-2000, Math.min(5000, Math.round(parseNum(sys.trackLengthExtraMm || '0', 0)))),
+    dashedElevation: sys.dashedElevation,
     clientName: clientName.trim(),
     dwgNo: dwgNo.trim(),
     drawingName: drawingName.trim(),
@@ -324,6 +329,7 @@ export function CadLayoutPage({
   const [orthoMode, setOrthoMode] = useState<boolean>(true)
   const [snapMode, setSnapMode] = useState<boolean>(true)
   const [selectedSketchId, setSelectedSketchId] = useState<string | null>(null)
+  const [selectedCadPart, setSelectedCadPart] = useState<CadHitPart | null>(null)
   const [typedLenBuf, setTypedLenBuf] = useState<string>('')
   const [pendingTextPrompt, setPendingTextPrompt] = useState<{ x: number; y: number; sx: number; sy: number; value: string } | null>(null)
   const [extraNoteDraft, setExtraNoteDraft] = useState<string>('')
@@ -1272,6 +1278,33 @@ export function CadLayoutPage({
       }
     }
 
+    if (selectedCadPart) {
+      const b = selectedCadPart.box
+      const sx1 = tx(b.x1) - 4
+      const sy1 = ty(b.y2) - 4
+      const sw = Math.max(12, tx(b.x2) - tx(b.x1) + 8)
+      const sh = Math.max(12, ty(b.y1) - ty(b.y2) + 8)
+      ctx.save()
+      ctx.strokeStyle = '#f59e0b'
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.12)'
+      ctx.lineWidth = 2.2
+      ctx.setLineDash([6, 3])
+      ctx.fillRect(sx1, sy1, sw, sh)
+      ctx.strokeRect(sx1, sy1, sw, sh)
+      ctx.setLineDash([])
+      const pill = `✎ ${selectedCadPart.label}`
+      ctx.font = 'bold 11px monospace'
+      const pw = ctx.measureText(pill).width + 12
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)'
+      ctx.fillRect(sx1, sy1 - 22, pw, 19)
+      ctx.strokeStyle = '#f59e0b'
+      ctx.lineWidth = 1
+      ctx.strokeRect(sx1, sy1 - 22, pw, 19)
+      ctx.fillStyle = '#fef3c7'
+      ctx.fillText(pill, sx1 + 6, sy1 - 9)
+      ctx.restore()
+    }
+
     const hov = hoverDxfRef.current
     const draftP1 = sketchDraftStartRef.current
     if (draftP1 && hov && !isFinalLocked) {
@@ -1360,7 +1393,7 @@ export function CadLayoutPage({
       }
       ctx.restore()
     }
-  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, activeSys.sketchEntities, dragSelectZoneMode, showZoneNumbers, pairwiseSystemOverlaps, sketchTool, sketchColor, sketchDashed, orthoMode, snapMode, showDrawTools, selectedSketchId, typedLenBuf, isFinalLocked])
+  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, activeSys.sketchEntities, dragSelectZoneMode, showZoneNumbers, pairwiseSystemOverlaps, sketchTool, sketchColor, sketchDashed, orthoMode, snapMode, showDrawTools, selectedSketchId, selectedCadPart, typedLenBuf, isFinalLocked])
 
   const applyCameraPreset = useCallback(
     (mode: CamMode) => {
@@ -1487,6 +1520,7 @@ export function CadLayoutPage({
     sketchDraftStartRef.current = null
     setTypedLenBuf('')
     setSelectedSketchId(null)
+    setSelectedCadPart(null)
     setPendingTextPrompt(null)
   }, [safeSysIdx, isFinalLocked])
 
@@ -4898,7 +4932,7 @@ export function CadLayoutPage({
                 {(
                   [
                     ['pan', '✋ Pan'],
-                    ['select', '↖ Select (V)'],
+                    ['select', '↖ Select / Edit (V)'],
                     ['line', '╱ Line (L)'],
                     ['rect', '▭ Rect (R)'],
                     ['circle', '◯ Circle (C)'],
@@ -5017,6 +5051,18 @@ export function CadLayoutPage({
                 >
                   ↷ Redo
                 </button>
+                <button
+                  type="button"
+                  className={(activeSys.dashedElevation ?? (chosen?.endTypeMode === 'dfmu_door' || chosen?.endTypeMode === 'sfmu')) ? 'btn primary xs' : 'btn ghost xs'}
+                  style={{ fontSize: 10.5, padding: '2px 6px' }}
+                  onClick={() => {
+                    const cur = activeSys.dashedElevation ?? (chosen?.endTypeMode === 'dfmu_door' || chosen?.endTypeMode === 'sfmu')
+                    updateActiveSys({ dashedElevation: !cur })
+                  }}
+                  title="Toggle Dashed Hidden Shelves & Door Seams in Front Elevation / Isometric"
+                >
+                  - - Dashed Elev
+                </button>
                 {selectedSketchId && (
                   <button
                     type="button"
@@ -5029,6 +5075,328 @@ export function CadLayoutPage({
                   </button>
                 )}
               </div>
+              {selectedCadPart && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '5px 8px',
+                    borderRadius: 6,
+                    background: '#fffbeb',
+                    border: '1px solid #f59e0b',
+                    fontSize: 11,
+                  }}
+                >
+                  <strong style={{ color: '#92400e' }}>✎ Editing {selectedCadPart.label}</strong>
+                  {selectedCadPart.kind === 'track' && (
+                    <>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Bar W (mm):
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 54, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.trackBarWidthMm ?? '28'}
+                          onChange={(e) => updateActiveSys({ trackBarWidthMm: e.target.value })}
+                        />
+                      </label>
+                      {[25, 28, 40, 50].map((wMm) => (
+                        <button
+                          key={wMm}
+                          type="button"
+                          className={Number(activeSys.trackBarWidthMm || 28) === wMm ? 'btn primary xs' : 'btn ghost xs'}
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() => updateActiveSys({ trackBarWidthMm: String(wMm) })}
+                        >
+                          {wMm}
+                        </button>
+                      ))}
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Offset (mm):
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 56, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.trackSideOffset}
+                          onChange={(e) => updateActiveSys({ trackSideOffset: e.target.value })}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10, padding: '1px 5px' }}
+                        onClick={() => updateActiveSys({ trackSideOffset: String(Math.max(50, (Number(activeSys.trackSideOffset) || 400) - 50)) })}
+                      >
+                        -50
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10, padding: '1px 5px' }}
+                        onClick={() => updateActiveSys({ trackSideOffset: String((Number(activeSys.trackSideOffset) || 400) + 50) })}
+                      >
+                        +50
+                      </button>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Len +/- (mm):
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 62, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.trackLengthExtraMm ?? '0'}
+                          onChange={(e) => updateActiveSys({ trackLengthExtraMm: e.target.value })}
+                        />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Qty:
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() => updateActiveSys({ trackCount: String(Math.max(2, (Number(activeSys.trackCount) || 2) - 1)) })}
+                        >
+                          -
+                        </button>
+                        <span className="font-mono" style={{ fontWeight: 700 }}>{activeSys.trackCount}</span>
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() => updateActiveSys({ trackCount: String(Math.min(10, (Number(activeSys.trackCount) || 2) + 1)) })}
+                        >
+                          +
+                        </button>
+                      </label>
+                    </>
+                  )}
+                  {selectedCadPart.kind === 'bay' && chosen && (
+                    <>
+                      {[750, 915, 1170].map((bw) => (
+                        <button
+                          key={bw}
+                          type="button"
+                          className={chosen.bayWidths[selectedCadPart.bayIndex] === bw ? 'btn primary xs' : 'btn ghost xs'}
+                          style={{ fontSize: 10.5, padding: '1px 6px' }}
+                          onClick={() => {
+                            const nextBays = [...(chosen.bayWidths.length ? chosen.bayWidths : [915])].map(String)
+                            nextBays[selectedCadPart.bayIndex] = String(bw)
+                            updateActiveSys({ autoBays: false, manualBayWidths: nextBays, selectedRankIdx: 0 })
+                          }}
+                        >
+                          {bw}
+                        </button>
+                      ))}
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Width (mm):
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 64, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={String(chosen.bayWidths[selectedCadPart.bayIndex] ?? 915)}
+                          onChange={(e) => {
+                            const nextBays = [...(chosen.bayWidths.length ? chosen.bayWidths : [915])].map(String)
+                            nextBays[selectedCadPart.bayIndex] = e.target.value
+                            updateActiveSys({ autoBays: false, manualBayWidths: nextBays, selectedRankIdx: 0 })
+                          }}
+                        />
+                      </label>
+                    </>
+                  )}
+                  {selectedCadPart.kind === 'unit' && chosen && (() => {
+                    const pu = chosen.positionedUnits[selectedCadPart.unitIndex]
+                    if (!pu) return null
+                    const isDouble = pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU'
+                    const curF1 = pu.unit.faceDepths?.[0] ?? Math.round(isDouble ? pu.depth / 2 : pu.depth)
+                    const curF2 = pu.unit.faceDepths?.[1] ?? Math.round(pu.depth - curF1)
+                    return (
+                      <>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          {isDouble ? 'F1 (mm):' : 'Depth (mm):'}
+                          <input
+                            type="number"
+                            className="cad-input font-mono"
+                            style={{ width: 58, height: 22, padding: '1px 4px', fontSize: 11 }}
+                            value={String(curF1)}
+                            onChange={(e) => {
+                              const v = Math.max(150, Number(e.target.value) || curF1)
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                unitFaceDepths: {
+                                  ...(prev.unitFaceDepths || {}),
+                                  [pu.label]: isDouble ? { ...(prev.unitFaceDepths?.[pu.label] || {}), f1: v, f2: curF2 } : { f1: v },
+                                },
+                              }))
+                            }}
+                          />
+                        </label>
+                        {isDouble && (
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            F2 (mm):
+                            <input
+                              type="number"
+                              className="cad-input font-mono"
+                              style={{ width: 58, height: 22, padding: '1px 4px', fontSize: 11 }}
+                              value={String(curF2)}
+                              onChange={(e) => {
+                                const v = Math.max(150, Number(e.target.value) || curF2)
+                                updateActiveSys((prev) => ({
+                                  ...prev,
+                                  unitFaceDepths: {
+                                    ...(prev.unitFaceDepths || {}),
+                                    [pu.label]: { ...(prev.unitFaceDepths?.[pu.label] || {}), f1: curF1, f2: v },
+                                  },
+                                }))
+                              }}
+                            />
+                          </label>
+                        )}
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() => updateActiveSys({ autoUnits: false, manualDfmuQty: String(Math.max(0, chosen.dfmuCount - 1)) })}
+                        >
+                          -1 DFMU
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() => updateActiveSys({ autoUnits: false, manualDfmuQty: String(chosen.dfmuCount + 1) })}
+                        >
+                          +1 DFMU
+                        </button>
+                      </>
+                    )
+                  })()}
+                  {selectedCadPart.kind === 'aisle' && (
+                    <>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Walking Aisle (mm):
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 64, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.walkingMm}
+                          onChange={(e) => updateActiveSys({ walkingMm: e.target.value })}
+                        />
+                      </label>
+                      {[750, 900, 1050].map((w) => (
+                        <button
+                          key={w}
+                          type="button"
+                          className={Number(activeSys.walkingMm) === w ? 'btn primary xs' : 'btn ghost xs'}
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() => updateActiveSys({ walkingMm: String(w) })}
+                        >
+                          {w}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {selectedCadPart.kind === 'elevation' && (
+                    <>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Sys H (mm):
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 64, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.systemHeightMm || String(chosen?.heightMm || 2200)}
+                          onChange={(e) => updateActiveSys({ systemHeightMm: e.target.value })}
+                        />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Base+Track:
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 54, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.baseTrackMm}
+                          onChange={(e) => updateActiveSys({ baseTrackMm: e.target.value })}
+                        />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Comp:
+                        <input
+                          type="text"
+                          className="cad-input font-mono"
+                          style={{ width: 46, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.compartmentsPref}
+                          onChange={(e) => updateActiveSys({ compartmentsPref: e.target.value })}
+                        />
+                      </label>
+                    </>
+                  )}
+                  {selectedCadPart.kind === 'door' && activeSys.doors[selectedCadPart.doorIndex] && (
+                    <>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Offset:
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 60, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.doors[selectedCadPart.doorIndex].offset}
+                          onChange={(e) =>
+                            updateActiveSys((prev) => ({
+                              ...prev,
+                              doors: prev.doors.map((d, di) => (di === selectedCadPart.doorIndex ? { ...d, offset: e.target.value } : d)),
+                            }))
+                          }
+                        />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Width:
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 56, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={activeSys.doors[selectedCadPart.doorIndex].width}
+                          onChange={(e) =>
+                            updateActiveSys((prev) => ({
+                              ...prev,
+                              doors: prev.doors.map((d, di) => (di === selectedCadPart.doorIndex ? { ...d, width: e.target.value } : d)),
+                            }))
+                          }
+                        />
+                      </label>
+                      <span className="tiny muted">(or drag door on canvas)</span>
+                    </>
+                  )}
+                  {selectedCadPart.kind === 'pillar' && (activeSys.pillars || [])[selectedCadPart.pillarIndex] && (
+                    <>
+                      {(['x', 'y', 'w', 'h'] as const).map((k) => (
+                        <label key={k} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                          {k.toUpperCase()}:
+                          <input
+                            type="number"
+                            className="cad-input font-mono"
+                            style={{ width: 52, height: 22, padding: '1px 4px', fontSize: 11 }}
+                            value={(activeSys.pillars || [])[selectedCadPart.pillarIndex][k]}
+                            onChange={(e) =>
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                pillars: (prev.pillars || []).map((p, pi) => (pi === selectedCadPart.pillarIndex ? { ...p, [k]: e.target.value } : p)),
+                              }))
+                            }
+                          />
+                        </label>
+                      ))}
+                      <span className="tiny muted">(or drag pillar on canvas)</span>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ marginLeft: 'auto', fontSize: 10.5, padding: '1px 6px' }}
+                    onClick={() => setSelectedCadPart(null)}
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, fontSize: 11 }}>
                 <span className="tiny muted">
                   {sketchTool === 'line'
@@ -5042,7 +5410,7 @@ export function CadLayoutPage({
                           : sketchTool === 'dim'
                             ? 'Click 2 corners to place an AutoCAD mm dimension.'
                             : sketchTool === 'select'
-                              ? 'Click any drawn item to select, drag to move, change color above, or press Del.'
+                              ? 'Click ANY Track, Bay, Unit, Aisle, Door, Pillar, Elevation OR drawn sketch to edit its size in mm.'
                               : sketchTool === 'move_dp'
                                 ? 'Drag any green Door along its wall or amber Pillar directly inside the room.'
                                 : 'Scroll to Zoom in/out · Drag to Pan · Pick a tool above to draw.'}
@@ -5245,6 +5613,7 @@ export function CadLayoutPage({
                   const list = activeSys.sketchEntities || []
                   const hit = [...list].reverse().find((s) => hitTestSketchEntity(s, pt.rawX, pt.rawY, tol))
                   if (hit) {
+                    setSelectedCadPart(null)
                     setSelectedSketchId(hit.id)
                     dragSketchRef.current = {
                       active: true,
@@ -5256,7 +5625,39 @@ export function CadLayoutPage({
                     }
                     return
                   }
+                  const cadHit = hitTestCadPart(chosen, pt.rawX, pt.rawY, tol)
+                  if (cadHit) {
+                    setSelectedSketchId(null)
+                    setSelectedCadPart(cadHit)
+                    if (cadHit.kind === 'pillar' && (activeSys.pillars || [])[cadHit.pillarIndex]) {
+                      const p = (activeSys.pillars || [])[cadHit.pillarIndex]
+                      dragDpRef.current = {
+                        active: true,
+                        kind: 'pillar',
+                        index: cadHit.pillarIndex,
+                        startDxfX: pt.rawX,
+                        startDxfY: pt.rawY,
+                        origX: Number(p.x) || 0,
+                        origY: Number(p.y) || 0,
+                        origOffset: 0,
+                      }
+                    } else if (cadHit.kind === 'door' && activeSys.doors[cadHit.doorIndex]) {
+                      const d = activeSys.doors[cadHit.doorIndex]
+                      dragDpRef.current = {
+                        active: true,
+                        kind: 'door',
+                        index: cadHit.doorIndex,
+                        startDxfX: pt.rawX,
+                        startDxfY: pt.rawY,
+                        origX: 0,
+                        origY: 0,
+                        origOffset: Number(d.offset) || 0,
+                      }
+                    }
+                    return
+                  }
                   setSelectedSketchId(null)
+                  setSelectedCadPart(null)
                 }
                 if (!isFinalLocked && sketchTool === 'text' && canvasRef.current) {
                   const rect = canvasRef.current.getBoundingClientRect()

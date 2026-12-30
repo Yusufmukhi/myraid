@@ -12946,6 +12946,122 @@ async function runAllTests() {
     logResult(178, 'Mini-AutoCAD Tools (Line/Rect/Circle/Text/Dim/OSNAP/Ortho/Drag) & Non-Passive Wheel Zoom', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 179: DFMU-D Hinged Bay Doors, Dashed Elevation/Iso Shelves, Custom Track Size & Sheet Hit-Testing
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve179,
+      buildCompactorDxfString: dxf179,
+      parseDxfEntities: parse179,
+    } = await import('../src/lib/cadLayoutEngine')
+    const { hitTestCadPart, getCadSheetLayoutCoords } = await import('../src/lib/cadSketchHelpers')
+    const { buildCadPdfDocument } = await import('../src/lib/cadPdfExport')
+
+    const failures179: string[] = []
+    const res179 = solve179({
+      roomX: 4850,
+      roomY: 3300,
+      roomH: 2240,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'right', offset: 150, width: 900, swing: 'inward' }],
+      pillars: [{ x: 3800, y: 2400, w: 400, h: 400, label: 'P1' }],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'end',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'dfmu_door',
+      manualDfmuQty: 2,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      trackBarWidthMm: 45,
+      trackLengthExtraMm: 120,
+      dashedElevation: true,
+      clientName: 'Rajlaxmi Reference Client',
+      dwgNo: 'MSSLP/26-27/MT-SL/3141',
+    })[0]
+
+    if (!res179) {
+      failures179.push('solveCompactorCadLayouts returned no result for Test 179')
+    } else {
+      const dxfOut = dxf179(res179)
+      const parsedOut = parse179(dxfOut)
+
+      // 1. DFMU-D double hinged bay doors -> 2 polylines per bay (3 bays = 6 polylines on DOORS cyan color 4)
+      const bayDoorPolys = parsedOut.entities.filter((e) => e.type === 'POLYLINE' && e.layer === 'DOORS' && e.color === 4)
+      if (bayDoorPolys.length < 6) {
+        failures179.push(`Expected >= 6 hinged bay door polylines for 3-bay DFMU-D, got ${bayDoorPolys.length}`)
+      }
+
+      // 2. Dashed lines in BOTH Front Elevation & Isometric View
+      const elevDashed = parsedOut.entities.filter((e) => e.layer === 'ELEVATION' && e.ltype === 'DASHED')
+      const isoDashed = parsedOut.entities.filter((e) => e.layer === 'ISOMETRIC' && e.ltype === 'DASHED')
+      if (elevDashed.length < 4 || isoDashed.length < 4) {
+        failures179.push(`Missing dashed lines in Elevation (${elevDashed.length}) or Isometric (${isoDashed.length})`)
+      }
+
+      // 3. Closed Plan Track rail rectangles matching 45 mm custom trackBarWidthMm
+      const trackRects45 = parsedOut.entities.filter((e) => {
+        if (e.type !== 'POLYLINE' || e.layer !== 'TRACKS' || !e.closed || e.pts.length !== 4) return false
+        const xs = e.pts.map(([px]) => px)
+        const w = Math.max(...xs) - Math.min(...xs)
+        return Math.abs(w - 45) <= 1
+      })
+      if (trackRects45.length < 2) {
+        failures179.push(`Expected closed 45mm Plan TRACKS rectangles, got ${trackRects45.length}`)
+      }
+
+      // 4. Interactive Sheet Hit-Testing for Track, Unit, Aisle, Door, Pillar, Elevation
+      const coords = getCadSheetLayoutCoords(res179)
+      const trX = coords.rx1 + res179.bayStartOffset + res179.trackOffsets[0] + 22
+      const trY = coords.ry1 + (res179.aisleBox.y1 + res179.aisleBox.y2) * 0.5
+      const hitTr = hitTestCadPart(res179, trX, trY, 60)
+      const hitElev = hitTestCadPart(res179, coords.ex0 + 200, coords.eyFloor + 400, 60)
+      const hitDoor = hitTestCadPart(res179, coords.rx1 + res179.roomWidthX - 450, coords.ry1 + 600, 60)
+      const firstUnit = res179.positionedUnits[0]
+      const hitUnit = firstUnit
+        ? hitTestCadPart(res179, coords.rx1 + firstUnit.x1 + 50, coords.ry1 + (firstUnit.y1 + firstUnit.y2) * 0.5, 60)
+        : null
+      if (hitTr?.kind !== 'track' || hitElev?.kind !== 'elevation' || hitDoor?.kind !== 'door' || hitUnit?.kind !== 'unit') {
+        failures179.push(`hitTestCadPart mismatch: tr=${hitTr?.kind}, elev=${hitElev?.kind}, door=${hitDoor?.kind}, unit=${hitUnit?.kind}`)
+      }
+
+      const pdfBytes = buildCadPdfDocument([{ systemLabel: 'System A', result: res179, dxfStr: dxfOut }], { darkMode: false }).output('arraybuffer')
+      if (pdfBytes.byteLength < 2000) {
+        failures179.push('PDF export size unexpectedly small for Test 179')
+      }
+    }
+
+    const cadPageSrc179 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadPageSrc179.includes('selectedCadPart') || !cadPageSrc179.includes('trackBarWidthMm') || !cadPageSrc179.includes('dashedElevation')) {
+      failures179.push('CadLayoutPage missing selectedCadPart editor or track/dashed-elevation controls')
+    }
+
+    if (failures179.length === 0) {
+      logResult(179, 'DFMU-D Hinged Bay Doors, Dashed Elevation/Iso Shelves, Custom Track Size & Sheet Hit-Testing', 'PASSED',
+        'Verified 3-bay DFMU-D double hinged Plan doors, red dashed Elevation & Isometric shelves/hidden lines, 45mm closed Plan Track bars, PDF export, and click-to-edit hit-testing.')
+    } else {
+      logResult(179, 'DFMU-D Hinged Bay Doors, Dashed Elevation/Iso Shelves, Custom Track Size & Sheet Hit-Testing', 'FAILED', failures179.join(' | '))
+    }
+  } catch (e) {
+    logResult(179, 'DFMU-D Hinged Bay Doors, Dashed Elevation/Iso Shelves, Custom Track Size & Sheet Hit-Testing', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

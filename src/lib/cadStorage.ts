@@ -64,6 +64,9 @@ export interface CadSystemState {
   walkingMm: string
   trackCount: string
   trackSideOffset: string
+  trackBarWidthMm?: string
+  trackLengthExtraMm?: string
+  dashedElevation?: boolean
   selectedRankIdx: number
   qtnFacesSummary?: string
   sketchEntities?: CadSketchEntity[]

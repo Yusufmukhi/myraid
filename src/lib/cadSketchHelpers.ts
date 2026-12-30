@@ -1,4 +1,13 @@
-import type { CadSketchEntity, CompactorCadResult } from './cadLayoutEngine'
+import { getDoorSwingZone, type CadSketchEntity, type CompactorCadResult } from './cadLayoutEngine'
+
+export type CadHitPart =
+  | { kind: 'track'; trackIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'door'; doorIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'pillar'; pillarIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'unit'; unitIndex: number; unitLabel: string; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'aisle'; aisleIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'bay'; bayIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'elevation'; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
 
 export interface SnapPoint {
   x: number
@@ -189,4 +198,117 @@ export function moveSketchEntity(entity: CadSketchEntity, dx: number, dy: number
     return { ...entity, cx: Math.round(entity.cx + rdx), cy: Math.round(entity.cy + rdy) }
   }
   return { ...entity, x: Math.round(entity.x + rdx), y: Math.round(entity.y + rdy) }
+}
+
+export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
+  const widePlan = cfg.roomWidthX > 5200 && cfg.roomLengthY < 3200
+  const rx1 = 1850
+  const ry1 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
+  const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
+  const systemSpan = cfg.bayWidths.reduce((a, b) => a + b, 0)
+  const ex0 = widePlan ? 7650 : Math.max(8200, rx1 + cfg.roomWidthX + 1950)
+  const isoY0 = widePlan ? 1500 : 1650
+  const isoTopY = isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
+  const eyFloor = widePlan ? 2200 : Math.max(7850, isoTopY + 1350)
+  return { rx1, ry1, ex0, eyFloor, systemSpan }
+}
+
+export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y: number, tolMm: number): CadHitPart | null {
+  if (!cfg || cfg.zoneUnplaced) return null
+  const { rx1, ry1, ex0, eyFloor, systemSpan } = getCadSheetLayoutCoords(cfg)
+  const rx = x - rx1
+  const ry = y - ry1
+  const barW = Math.max(10, Math.round(cfg.trackBarWidthMm ?? 28))
+  const trackTol = Math.max(45, Math.min(85, tolMm))
+  const bayCum = [0]
+  for (const bw of cfg.bayWidths) bayCum.push(bayCum[bayCum.length - 1] + bw)
+
+  // 1. Front Elevation Bay or Elevation body
+  if (x >= ex0 - 60 && x <= ex0 + systemSpan + 60 && y >= eyFloor - 40 && y <= eyFloor + cfg.heightMm + 320) {
+    if (y >= eyFloor + cfg.heightMm - 80 && y <= eyFloor + cfg.heightMm + 320) {
+      for (let bi = 0; bi < cfg.bayWidths.length; bi++) {
+        const bxA = ex0 + bayCum[bi]
+        const bxB = ex0 + bayCum[bi + 1]
+        if (x >= bxA && x <= bxB) {
+          return { kind: 'bay', bayIndex: bi, label: `BAY 0${bi + 1} (${cfg.bayWidths[bi]} mm)`, box: { x1: bxA, y1: eyFloor, x2: bxB, y2: eyFloor + cfg.heightMm } }
+        }
+      }
+    }
+    return { kind: 'elevation', label: `Front Elevation (${cfg.heightMm} mm H)`, box: { x1: ex0, y1: eyFloor, x2: ex0 + systemSpan, y2: eyFloor + cfg.heightMm } }
+  }
+
+  // 2. Plan Pillars & Doors
+  for (let i = 0; i < (cfg.pillars || []).length; i++) {
+    const p = cfg.pillars[i]
+    if (rx >= p.x - 60 && rx <= p.x + p.w + 60 && ry >= p.y - 60 && ry <= p.y + p.h + 60) {
+      return { kind: 'pillar', pillarIndex: i, label: `Pillar ${p.label || `P${i + 1}`} (${p.w}×${p.h})`, box: { x1: rx1 + p.x, y1: ry1 + p.y, x2: rx1 + p.x + p.w, y2: ry1 + p.y + p.h } }
+    }
+  }
+  for (let i = 0; i < (cfg.doors || []).length; i++) {
+    const z = getDoorSwingZone(cfg.doors[i], cfg.roomWidthX, cfg.roomLengthY)
+    if (rx >= z.x1 - 60 && rx <= z.x2 + 60 && ry >= z.y1 - 60 && ry <= z.y2 + 60) {
+      return { kind: 'door', doorIndex: i, label: `Door D${i + 1} (${cfg.doors[i].width} mm)`, box: { x1: rx1 + z.x1, y1: ry1 + z.y1, x2: rx1 + z.x2, y2: ry1 + z.y2 } }
+    }
+  }
+
+  // 3. Plan Tracks (check directly on any track rail line)
+  const bzs = cfg.blockZones && cfg.blockZones.length > 0 ? cfg.blockZones : [{ depthStart: 0, depthEnd: cfg.orientation === 'horizontal' ? cfg.roomLengthY : cfg.roomWidthX, bayStart: cfg.bayStartOffset, baySpan: cfg.systemSpan }]
+  const trackExtra = Math.round(cfg.trackLengthExtraMm ?? 0)
+  for (const bz of bzs) {
+    const dA = cfg.hasRoom ? Math.max(0, bz.depthStart - Math.max(0, Math.round(trackExtra * 0.25))) : bz.depthStart
+    const maxD = cfg.orientation === 'horizontal' ? cfg.roomLengthY : cfg.roomWidthX
+    const dB = cfg.hasRoom ? Math.min(maxD, Math.max(dA + 200, bz.depthEnd + trackExtra)) : Math.max(dA + 200, bz.depthEnd + trackExtra)
+    for (let ti = 0; ti < cfg.trackOffsets.length; ti++) {
+      const tPos = bz.bayStart + cfg.trackOffsets[ti]
+      if (cfg.orientation === 'horizontal') {
+        if (rx >= tPos - trackTol && rx <= tPos + barW + trackTol && ry >= dA - trackTol && ry <= dB + trackTol) {
+          return { kind: 'track', trackIndex: ti, label: `Track ${ti + 1} (${barW} mm wide, @${cfg.trackOffsets[ti]} mm)`, box: { x1: rx1 + tPos, y1: ry1 + dA, x2: rx1 + tPos + barW, y2: ry1 + dB } }
+        }
+      } else {
+        if (ry >= tPos - trackTol && ry <= tPos + barW + trackTol && rx >= dA - trackTol && rx <= dB + trackTol) {
+          return { kind: 'track', trackIndex: ti, label: `Track ${ti + 1} (${barW} mm wide, @${cfg.trackOffsets[ti]} mm)`, box: { x1: rx1 + dA, y1: ry1 + tPos, x2: rx1 + dB, y2: ry1 + tPos + barW } }
+        }
+      }
+    }
+  }
+
+  // 4. Bay labels / Plan dimension bands
+  if (cfg.orientation === 'horizontal') {
+    if (ry >= -1250 && ry <= -30) {
+      for (let bi = 0; bi < cfg.bayWidths.length; bi++) {
+        const bxA = cfg.bayStartOffset + bayCum[bi]
+        const bxB = cfg.bayStartOffset + bayCum[bi + 1]
+        if (rx >= bxA && rx <= bxB) {
+          return { kind: 'bay', bayIndex: bi, label: `BAY 0${bi + 1} (${cfg.bayWidths[bi]} mm)`, box: { x1: rx1 + bxA, y1: ry1, x2: rx1 + bxB, y2: ry1 + cfg.roomLengthY } }
+        }
+      }
+    }
+  } else {
+    if (rx >= -1250 && rx <= -30) {
+      for (let bi = 0; bi < cfg.bayWidths.length; bi++) {
+        const byA = cfg.bayStartOffset + bayCum[bi]
+        const byB = cfg.bayStartOffset + bayCum[bi + 1]
+        if (ry >= byA && ry <= byB) {
+          return { kind: 'bay', bayIndex: bi, label: `BAY 0${cfg.bayWidths.length - bi} (${cfg.bayWidths[bi]} mm)`, box: { x1: rx1, y1: ry1 + byA, x2: rx1 + cfg.roomWidthX, y2: ry1 + byB } }
+        }
+      }
+    }
+  }
+
+  // 5. Plan Units & Aisle
+  for (let i = 0; i < cfg.positionedUnits.length; i++) {
+    const pu = cfg.positionedUnits[i]
+    if (rx >= pu.x1 && rx <= pu.x2 && ry >= pu.y1 && ry <= pu.y2) {
+      return { kind: 'unit', unitIndex: i, unitLabel: pu.label, label: `${pu.label} (${Math.round(pu.depth)} mm)`, box: { x1: rx1 + pu.x1, y1: ry1 + pu.y1, x2: rx1 + pu.x2, y2: ry1 + pu.y2 } }
+    }
+  }
+  const aisles = cfg.aisleBoxes || [cfg.aisleBox]
+  for (let i = 0; i < aisles.length; i++) {
+    const ab = aisles[i]
+    if (ab.width > 0 && rx >= ab.x1 && rx <= ab.x2 && ry >= ab.y1 && ry <= ab.y2) {
+      return { kind: 'aisle', aisleIndex: i, label: `Aisle Space (${ab.width} mm)`, box: { x1: rx1 + ab.x1, y1: ry1 + ab.y1, x2: rx1 + ab.x2, y2: ry1 + ab.y2 } }
+    }
+  }
+
+  return null
 }
