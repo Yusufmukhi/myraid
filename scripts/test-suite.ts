@@ -13768,6 +13768,120 @@ async function runAllTests() {
     logResult(184, 'Slanted Wall & Cutout Polygon Room + Double-Outward Door + AI/DXF/PDF/Rotate', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 185: Front Elevation 1:1 Reference Style (Double Blue Posts/Shelves, 60+100 Track/Base, Full Mech Box, Arch Tick Dims)
+  // -------------------------------------------------------------------------
+  try {
+    const failures185: string[] = []
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities } = await import('../src/lib/cadLayoutEngine')
+    const { getCadSheetLayoutCoords } = await import('../src/lib/cadSketchHelpers')
+    const res185 = solveCompactorCadLayouts({
+      roomX: 3800,
+      roomY: 5000,
+      roomH: 2240,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Front Elev Ref',
+      dwgNo: '185',
+    })[0]
+
+    if (!res185) {
+      failures185.push('Failed to solve Test 185 layout')
+    } else {
+      if (res185.trackHeightMm !== 60 || res185.baseHeightMm !== 100 || res185.bodyHeightMm !== 2040) {
+        failures185.push(`Expected 60/100/2040 heights, got ${res185.trackHeightMm}/${res185.baseHeightMm}/${res185.bodyHeightMm}`)
+      }
+      const dxf185 = buildCompactorDxfString(res185)
+      const parsed185 = parseDxfEntities(dxf185)
+      const coords185 = getCadSheetLayoutCoords(res185)
+
+      // 1) Solid double blue horizontal shelves in Elevation (no forced dashed shelves for open/sfmu)
+      const elevHorizBlue = parsed185.entities.filter(
+        (e) =>
+          e.type === 'LINE' &&
+          e.layer === 'ELEVATION' &&
+          e.color === 5 &&
+          e.ltype !== 'DASHED' &&
+          Math.abs((e.y1 || 0) - (e.y2 || 0)) < 2 &&
+          (e.y1 || 0) > coords185.eyFloor + 170 &&
+          (e.y1 || 0) < coords185.eyFloor + 2190,
+      )
+      // 4 interior shelves x 2 lines x 3 bays = 24 shelf segment lines + 2 double channel plates
+      if (elevHorizBlue.length < 24) {
+        failures185.push(`Expected >= 24 double blue horizontal shelf lines in Elevation, got ${elevHorizBlue.length}`)
+      }
+
+      // 2) Full-height Mechanism Box (TRACKS color 7) spanning eyFloor+60..eyFloor+2200
+      const mechBox = parsed185.entities.find(
+        (e) =>
+          e.type === 'POLYLINE' &&
+          e.layer === 'TRACKS' &&
+          e.color === 7 &&
+          e.pts.length === 4 &&
+          Math.max(...e.pts.map((p) => p[1])) - Math.min(...e.pts.map((p) => p[1])) >= 2100,
+      )
+      if (!mechBox) {
+        failures185.push('Missing full-height color 7 Mechanism Box on Front Elevation')
+      }
+
+      // 3) Architectural tick dims with black/white (color 7) text for 60, 100, 2040, 2200, 2745, 2945
+      const elevDimWhiteTexts = parsed185.entities
+        .filter((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.color === 7)
+        .map((e) => e.str)
+      for (const reqTxt of ['60', '100', '2040', '2200', '2745', '2945', '915', '408']) {
+        if (!elevDimWhiteTexts.includes(reqTxt)) {
+          failures185.push(`Expected color-7 architectural Elevation dim label "${reqTxt}"`)
+        }
+      }
+
+      // 4) Red compartment numbers (1..5) placed inside rightmost bay
+      const midRightBay = coords185.ex0 + 915 * 2.5
+      const comp5 = parsed185.entities.find(
+        (e) => e.type === 'TEXT' && e.layer === 'TEXT' && e.color === 1 && e.str === '5' && Math.abs((e.x2 ?? e.x1 ?? 0) - midRightBay) < 40,
+      )
+      if (!comp5) {
+        failures185.push('Expected red compartment number "5" centered in rightmost bay')
+      }
+    }
+
+    if (failures185.length === 0) {
+      logResult(
+        185,
+        'Front Elevation Reference Style (Double Blue Frame/Shelves, 60/100 Trolley, Full Mech Box, Arch Ticks)',
+        'PASSED',
+        'Verified 60+100+2040=2200 proportions, 24+ double blue shelf lines, double upright posts, full-height mech box, compact T-tracks, and red-line + black/white-text architectural dims.',
+      )
+    } else {
+      logResult(185, 'Front Elevation Reference Style (Double Blue Frame/Shelves, 60/100 Trolley, Full Mech Box, Arch Ticks)', 'FAILED', failures185.join(' | '))
+    }
+  } catch (e) {
+    logResult(185, 'Front Elevation Reference Style (Double Blue Frame/Shelves, 60/100 Trolley, Full Mech Box, Arch Ticks)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

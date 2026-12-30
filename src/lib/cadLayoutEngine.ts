@@ -2103,7 +2103,7 @@ function solveCandidate(
 
   // Height formula: if direct System Height entered use it; else Room H - Top Space; Body H = Total H - Trolley+Track; Compartment H = Body H / N
   const heightMm = directSysH > 0 ? Math.max(600, Math.round(directSysH)) : Math.max(1200, safeRoomH - topClearMm)
-  const trackH = Math.round(baseTrackMm * (25 / 60))
+  const trackH = baseTrackMm >= 140 ? Math.round(baseTrackMm * 0.375) : Math.round(baseTrackMm * (25 / 60))
   const baseH = Math.max(0, baseTrackMm - trackH)
   const bodyH = Math.max(400, heightMm - (trackH + baseH))
   const compartments =
@@ -2985,6 +2985,64 @@ class DxfBuilder {
     this.text(xDim + (extDir < 0 ? -70 : 70), (y1 + y2) / 2, label, textHeight, layer, { color, rotation: 90, hAlign: 1, vAlign: 2 })
   }
 
+  // Architectural 45° tick-slash dimensions matching AutoCAD Elevation standard (red lines/ticks + black/white label)
+  dimTickH(x1: number, x2: number, yOrigin: number, yDim: number, label: string, layer = 'DIMENSIONS', textHeight = 105, lineColor = 1, textColor = 7) {
+    if (x2 < x1) {
+      const t = x1
+      x1 = x2
+      x2 = t
+    }
+    const extDir = yDim >= yOrigin ? 1 : -1
+    this.line(x1, yOrigin, x1, yDim + extDir * 55, layer, lineColor)
+    this.line(x2, yOrigin, x2, yDim + extDir * 55, layer, lineColor)
+    this.line(x1, yDim, x2, yDim, layer, lineColor)
+    const tk = 36
+    this.line(x1 - tk, yDim - tk, x1 + tk, yDim + tk, layer, lineColor)
+    this.line(x2 - tk, yDim - tk, x2 + tk, yDim + tk, layer, lineColor)
+    this.text((x1 + x2) / 2, yDim + (extDir >= 0 ? 68 : -68), label, textHeight, layer, { color: textColor, hAlign: 1, vAlign: 2 })
+  }
+
+  dimTickV(
+    xOrigin: number,
+    xDim: number,
+    y1: number,
+    y2: number,
+    label: string,
+    layer = 'DIMENSIONS',
+    textHeight = 105,
+    lineColor = 1,
+    textColor = 7,
+    customTextPos?: { x: number; y: number; rot?: number },
+  ) {
+    if (y2 < y1) {
+      const t = y1
+      y1 = y2
+      y2 = t
+    }
+    const extDir = xDim >= xOrigin ? 1 : -1
+    this.line(xOrigin, y1, xDim + extDir * 55, y1, layer, lineColor)
+    this.line(xOrigin, y2, xDim + extDir * 55, y2, layer, lineColor)
+    this.line(xDim, y1, xDim, y2, layer, lineColor)
+    const tk = 34
+    this.line(xDim - tk, y1 - tk, xDim + tk, y1 + tk, layer, lineColor)
+    this.line(xDim - tk, y2 - tk, xDim + tk, y2 + tk, layer, lineColor)
+    if (customTextPos) {
+      this.text(customTextPos.x, customTextPos.y, label, textHeight, layer, {
+        color: textColor,
+        rotation: customTextPos.rot ?? 0,
+        hAlign: 1,
+        vAlign: 2,
+      })
+    } else {
+      this.text(xDim + (extDir < 0 ? -68 : 68), (y1 + y2) / 2, label, textHeight, layer, {
+        color: textColor,
+        rotation: 90,
+        hAlign: 1,
+        vAlign: 2,
+      })
+    }
+  }
+
   build(layers: Array<{ name: string; color: number }>): string {
     const h: string[] = []
     const p = (c: number | string, v: number | string) => h.push(String(c), typeof v === 'number' ? Number(v.toFixed(4)).toString() : String(v))
@@ -3603,89 +3661,81 @@ export function buildCompactorDxfString(
     dxf.circle(...p(85, 0), 10, 'TEXT', 2)
   }
 
-  // Side-profile standing operator in Front Elevation reaching to turn the handle (clean slender architectural silhouette matching RAJLAXMI / PLAN_LAYOUT_1726)
-  const drawOperatorElevation = (footX: number, floorY: number, handX: number, handY: number) => {
-    const sc = Math.min(1.1, Math.max(0.84, cfg.heightMm / 2200))
+  // Side-profile walking/standing architect silhouette beside Front Elevation handle (clean 1:1 AutoCAD profile)
+  const drawOperatorElevation = (footX: number, floorY: number) => {
+    const sc = Math.min(1.08, Math.max(0.84, cfg.heightMm / 2200))
     const p = (dx: number, dy: number): [number, number] => [footX + dx * sc, floorY + dy * sc]
-    // Clean single-profile dress shoes + slender tapered trousers (facing left)
+    // Tailored trousers + shoes stepping naturally toward the handle on the floor line
     dxf.polyline(
       [
-        p(168, 0),
-        p(312, 0),
-        p(306, 26),
-        p(268, 42),
-        p(252, 68),
-        p(248, 390),
-        p(238, 620),
-        p(252, 855),
-        p(408, 855),
-        p(418, 610),
-        p(405, 340),
-        p(395, 58),
-        p(446, 28),
-        p(456, 0),
-        p(322, 0),
-        p(320, 42),
-        p(330, 380),
-        p(326, 720),
+        p(42, 0),
+        p(218, 0),
+        p(222, 32),
+        p(178, 52),
+        p(195, 395),
+        p(186, 680),
+        p(198, 865),
+        p(348, 865),
+        p(362, 620),
+        p(435, 315),
+        p(485, 138),
+        p(515, 72),
+        p(452, 0),
+        p(392, 0),
+        p(365, 58),
+        p(322, 325),
+        p(282, 645),
+        p(256, 365),
+        p(235, 45),
       ],
       'COMPACTOR_UNITS',
       false,
       5,
     )
-    // Shoe welt + subtle knee/seam crease + belt line
-    dxf.line(...p(174, 18), ...p(298, 18), 'COMPACTOR_UNITS', 5)
-    dxf.line(...p(250, 855), ...p(408, 855), 'COMPACTOR_UNITS', 5)
-    dxf.line(...p(250, 885), ...p(408, 885), 'COMPACTOR_UNITS', 5)
-    // Slender collared dress shirt torso
+    // Coat / jacket silhouette + pocketed hand pose + collar lapel
     dxf.polyline(
       [
-        p(250, 885),
-        p(244, 1080),
-        p(242, 1270),
-        p(268, 1385),
-        p(282, 1445),
-        p(362, 1442),
-        p(412, 1365),
-        p(424, 1185),
-        p(408, 885),
+        p(185, 795),
+        p(168, 1020),
+        p(178, 1295),
+        p(224, 1410),
+        p(286, 1435),
+        p(362, 1378),
+        p(394, 1215),
+        p(402, 955),
+        p(368, 765),
+        p(288, 775),
+        p(268, 865),
       ],
       'COMPACTOR_UNITS',
       false,
       5,
     )
-    // Crisp shirt collar fold & back shoulder sleeve cap
-    dxf.polyline([p(282, 1445), p(266, 1392), p(318, 1368), p(362, 1442)], 'COMPACTOR_UNITS', false, 5)
-    dxf.polyline([p(292, 1360), p(338, 1345), p(352, 1235), p(296, 1218), p(272, 1285)], 'COMPACTOR_UNITS', false, 5)
-    // Natural bent arm + forearm + fingers gripping the handle spoke
-    dxf.polyline([p(348, 1270), p(286, 1148), p(145, 1105), [handX + 18, handY + 14], [handX, handY + 6]], 'COMPACTOR_UNITS', false, 5)
-    dxf.polyline([p(296, 1218), p(252, 1112), p(138, 1068), [handX + 14, handY - 14], [handX, handY - 6]], 'COMPACTOR_UNITS', false, 5)
-    dxf.polyline([[handX + 10, handY + 10], [handX - 6, handY], [handX + 10, handY - 10]], 'COMPACTOR_UNITS', false, 5)
-    // Smooth architectural side-profile head facing left (chin, lips, nose, brow, rounded hair crown, ear, nape)
+    // Bent sleeve arm reaching pocket cleanly
+    dxf.polyline([p(292, 1345), p(338, 1185), p(318, 995), p(242, 955), p(215, 985), p(262, 1150), p(255, 1295)], 'COMPACTOR_UNITS', false, 5)
+    // Side-profile head facing left (chin, lips, nose, brow, clean swept hair)
     dxf.polyline(
       [
-        p(284, 1445),
-        p(282, 1488),
-        p(250, 1495),
-        p(246, 1515),
-        p(252, 1525),
-        p(244, 1534),
-        p(230, 1546),
-        p(246, 1582),
-        p(250, 1625),
-        p(292, 1668),
-        p(356, 1662),
-        p(392, 1612),
-        p(386, 1525),
-        p(362, 1442),
+        p(228, 1412),
+        p(224, 1475),
+        p(185, 1485),
+        p(190, 1510),
+        p(196, 1525),
+        p(184, 1545),
+        p(170, 1558),
+        p(194, 1605),
+        p(202, 1648),
+        p(248, 1682),
+        p(314, 1676),
+        p(352, 1622),
+        p(345, 1528),
+        p(305, 1425),
       ],
       'COMPACTOR_UNITS',
       false,
       5,
     )
-    // Hairline sweep + subtle ear arc
-    dxf.polyline([p(252, 1612), p(296, 1626), p(342, 1598), p(354, 1540), p(385, 1545)], 'COMPACTOR_UNITS', false, 5)
-    dxf.arc(footX + 345 * sc, floorY + 1542 * sc, 14 * sc, -70, 110, 'COMPACTOR_UNITS', 5)
+    dxf.polyline([p(206, 1632), p(254, 1645), p(298, 1610), p(312, 1550), p(344, 1555)], 'COMPACTOR_UNITS', false, 5)
   }
 
   let planTitleY = ry1 - 1080
@@ -4049,29 +4099,55 @@ export function buildCompactorDxfString(
     return dxf.build(layers)
   }
 
-  // Front Elevation (matching PLAN_LAYOUT_1726.dwg & RAJLAXMI HYDRAULICS — dashed hidden shelves when front doors/dashed mode active)
+  // Front Elevation (double-line structural frame & shelves matching reference AutoCAD drawing, plus optional dashed closed-door mode)
   const eyTrackTop = eyFloor + cfg.trackHeightMm
   const eyBaseTop = eyTrackTop + cfg.baseHeightMm
   const eyTop = eyFloor + cfg.heightMm
-  const useDashedElev = cfg.dashedElevation !== undefined ? cfg.dashedElevation : (cfg.endTypeMode === 'dfmu_door' || cfg.endTypeMode === 'sfmu')
+  const useDashedElev = cfg.dashedElevation !== undefined ? cfg.dashedElevation : cfg.endTypeMode === 'dfmu_door'
+  const elevPostHalf = 12
+  const elevPlateHalf = 9
 
-  dxf.line(ex0 - 100, eyFloor, ex0 + systemSpan + 100, eyFloor, 'TRACKS', 7)
-  dxf.line(ex0 - 100, eyTrackTop, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
-  dxf.line(ex0 - 100, eyFloor, ex0 - 100, eyTrackTop, 'TRACKS', 7)
-  dxf.line(ex0 + systemSpan + 100, eyFloor, ex0 + systemSpan + 100, eyTrackTop, 'TRACKS', 7)
-  dxf.rect(ex0 - 30, eyTrackTop, systemSpan + 60, cfg.baseHeightMm, 'ELEVATION', 5)
-  if (cfg.baseTrackMm > 0) {
-    dxf.dimH(ex0 - 100, ex0, eyFloor, eyFloor - 180, '100', 'DIMENSIONS', 85, 1)
-    dxf.dimV(ex0 + systemSpan, ex0 + systemSpan + 160, eyFloor, eyTrackTop, String(cfg.trackHeightMm), 'DIMENSIONS', 76, 1)
+  // Crisp continuous floor line & compact wheel-on-track profiles at trackOffsets
+  dxf.line(ex0 - 140, eyFloor, ex0 + systemSpan + 620, eyFloor, 'TRACKS', 7)
+  // Base trolley box in black/white (color 7) sitting cleanly at trackTop .. baseTop
+  dxf.rect(ex0, eyTrackTop, systemSpan, cfg.baseHeightMm, 'TRACKS', 7)
+
+  for (const toff of cfg.trackOffsets) {
+    const tCx = ex0 + toff + (cfg.trackBarWidthMm ?? 28) * 0.5
+    const flangeH = Math.max(12, Math.min(20, Math.round(cfg.trackHeightMm * 0.3)))
+    const wheelR = Math.max(10, Math.min(18, Math.round((cfg.trackHeightMm - flangeH) * 0.55)))
+    dxf.rect(tCx - 38, eyFloor, 76, flangeH, 'TRACKS', 7)
+    dxf.rect(tCx - 16, eyFloor + flangeH, 32, Math.max(10, cfg.trackHeightMm - flangeH), 'TRACKS', 7)
+    dxf.circle(tCx, eyTrackTop - wheelR - 2, wheelR, 'TRACKS', 7)
   }
-  const wheelR = Math.max(10, Math.min(18, Math.round(cfg.trackHeightMm * 0.42)))
-  for (const toff of cfg.trackOffsets) dxf.circle(ex0 + toff + (cfg.trackBarWidthMm ?? 28) * 0.5, eyFloor + wheelR, wheelR, 'TRACKS', 7)
+
+  // Outer blue body frame + double-line upright corner & bay divider posts + double-line top & bottom deck plates
   dxf.rect(ex0, eyBaseTop, systemSpan, cfg.bodyHeightMm, 'ELEVATION', 5)
-  for (let b = 1; b < numBays; b++) dxf.line(ex0 + bayCum[b], eyBaseTop, ex0 + bayCum[b], eyTop, 'ELEVATION', 5)
+  dxf.line(ex0 + elevPostHalf * 2, eyBaseTop, ex0 + elevPostHalf * 2, eyTop, 'ELEVATION', 5)
+  dxf.line(ex0 + systemSpan - elevPostHalf * 2, eyBaseTop, ex0 + systemSpan - elevPostHalf * 2, eyTop, 'ELEVATION', 5)
+  for (let b = 1; b < numBays; b++) {
+    const bx = ex0 + bayCum[b]
+    dxf.line(bx - elevPostHalf, eyBaseTop, bx - elevPostHalf, eyTop, 'ELEVATION', 5)
+    dxf.line(bx + elevPostHalf, eyBaseTop, bx + elevPostHalf, eyTop, 'ELEVATION', 5)
+  }
+  dxf.line(ex0, eyTop - elevPlateHalf * 2, ex0 + systemSpan, eyTop - elevPlateHalf * 2, 'ELEVATION', 5)
+  dxf.line(ex0, eyBaseTop + elevPlateHalf * 2, ex0 + systemSpan, eyBaseTop + elevPlateHalf * 2, 'ELEVATION', 5)
+
+  // Shelves: double solid blue lines broken cleanly between posts by default; red dashed lines if closed doors/dashed active
   for (let c = 1; c < cfg.compartments; c++) {
     const sy = eyBaseTop + c * cfg.compartmentPitchMm
-    if (useDashedElev) dxf.line(ex0, sy, ex0 + systemSpan, sy, 'ELEVATION', 1, 'DASHED')
-    else dxf.line(ex0, sy, ex0 + systemSpan, sy, 'ELEVATION', 5)
+    if (useDashedElev) {
+      dxf.line(ex0, sy, ex0 + systemSpan, sy, 'ELEVATION', 1, 'DASHED')
+    } else {
+      for (let b = 0; b < numBays; b++) {
+        const sLeft = ex0 + bayCum[b] + (b === 0 ? elevPostHalf * 2 : elevPostHalf)
+        const sRight = ex0 + bayCum[b + 1] - (b === numBays - 1 ? elevPostHalf * 2 : elevPostHalf)
+        if (sRight > sLeft + 10) {
+          dxf.line(sLeft, sy - elevPlateHalf, sRight, sy - elevPlateHalf, 'ELEVATION', 5)
+          dxf.line(sLeft, sy + elevPlateHalf, sRight, sy + elevPlateHalf, 'ELEVATION', 5)
+        }
+      }
+    }
   }
   if (cfg.endTypeMode === 'dfmu_door') {
     const latchY = eyBaseTop + cfg.bodyHeightMm * 0.48
@@ -4082,28 +4158,72 @@ export function buildCompactorDxfString(
       dxf.rect(bMid + 12, latchY - 45, 22, 90, 'ELEVATION', 7)
     }
   }
+
+  // Compartment numbers (1..N) in RED inside rightmost bay, + ONE clean compartment pitch dim inside leftmost bay
   const midBayX = ex0 + systemSpan / 2
+  const rightBayCenterX = ex0 + (bayCum[numBays - 1] + bayCum[numBays]) * 0.5
   for (let c = 0; c < cfg.compartments; c++) {
-    dxf.text(midBayX, eyBaseTop + (c + 0.5) * cfg.compartmentPitchMm, String(c + 1), 130, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-    dxf.dimV(ex0 + 310, ex0 + 270, eyBaseTop + c * cfg.compartmentPitchMm, eyBaseTop + (c + 1) * cfg.compartmentPitchMm, String(Math.round(cfg.compartmentPitchMm)), 'DIMENSIONS', 76, 1)
+    dxf.text(rightBayCenterX, eyBaseTop + (c + 0.5) * cfg.compartmentPitchMm, String(c + 1), 130, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   }
+  if (cfg.compartments >= 2) {
+    const pC1 = eyBaseTop + cfg.compartmentPitchMm + (useDashedElev ? 0 : elevPlateHalf)
+    const pC2 = eyBaseTop + 2 * cfg.compartmentPitchMm - (useDashedElev ? 0 : elevPlateHalf)
+    const pOrigX = ex0 + elevPostHalf * 2 + 125
+    dxf.dimTickV(ex0 + elevPostHalf * 2 + 40, pOrigX, pC1, pC2, String(Math.round(cfg.compartmentPitchMm)), 'DIMENSIONS', 82, 1, 7)
+  }
+
+  // Full-height Mechanism Box (trolley floor -> roof) + 3-Arm Handle + Sleek Walking Architect Silhouette
+  const mechW = 46
   const ehY = eyBaseTop + cfg.bodyHeightMm * 0.44
   const eHandleW = Math.max(80, Math.min(200, cfg.handleDepthMm || 200))
-  dxf.rect(ex0 + systemSpan, ehY - 105, 42, 210, 'TRACKS', 7)
-  dxf.line(ex0 + systemSpan + 42, ehY, ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, 'TRACKS', 7)
+  dxf.rect(ex0 + systemSpan, eyTrackTop, mechW, cfg.baseHeightMm + cfg.bodyHeightMm, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + mechW, ehY, ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, 'TRACKS', 7)
   dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, ex0 + systemSpan + eHandleW, ehY + 105, 'TRACKS', 7)
   dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, ex0 + systemSpan + eHandleW, ehY, 'TRACKS', 7)
   dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, ex0 + systemSpan + eHandleW, ehY - 105, 'TRACKS', 7)
   dxf.circle(ex0 + systemSpan + eHandleW, ehY + 105, 14, 'TRACKS', 7)
   dxf.circle(ex0 + systemSpan + eHandleW, ehY, 14, 'TRACKS', 7)
   dxf.circle(ex0 + systemSpan + eHandleW, ehY - 105, 14, 'TRACKS', 7)
-  drawOperatorElevation(ex0 + systemSpan + eHandleW + 30, eyFloor, ex0 + systemSpan + eHandleW, ehY)
+  drawOperatorElevation(ex0 + systemSpan + eHandleW + 30, eyFloor)
 
-  for (let b = 0; b < numBays; b++) dxf.dimH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 240, String(bayWidths[b]), 'DIMENSIONS', 100, 1)
-  dxf.dimH(ex0, ex0 + systemSpan, eyTop, eyTop + 470, String(systemSpan), 'DIMENSIONS', 115, 1)
-  dxf.dimH(ex0 - 100, ex0 + systemSpan + 100, eyTop, eyTop + 700, String(trackTotal), 'DIMENSIONS', 120, 1)
-  dxf.dimV(ex0, ex0 - 290, eyBaseTop, eyTop, String(cfg.bodyHeightMm), 'DIMENSIONS', 110, 1)
-  dxf.dimV(ex0, ex0 - 590, eyFloor, eyTop, String(cfg.heightMm), 'DIMENSIONS', 120, 1)
+  // Architectural tick dimensions with black/white labels matching AutoCAD Elevation reference
+  for (let b = 0; b < numBays; b++) dxf.dimTickH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 230, String(bayWidths[b]), 'DIMENSIONS', 100, 1, 7)
+  dxf.dimTickH(ex0, ex0 + systemSpan, eyTop, eyTop + 455, String(systemSpan), 'DIMENSIONS', 115, 1, 7)
+  dxf.dimTickH(ex0 - 100, ex0 + systemSpan + 100, eyTop, eyTop + 685, String(trackTotal), 'DIMENSIONS', 120, 1, 7)
+
+  dxf.dimTickV(ex0, ex0 - 260, eyBaseTop, eyTop, String(cfg.bodyHeightMm), 'DIMENSIONS', 110, 1, 7)
+  dxf.dimTickV(ex0, ex0 - 540, eyFloor, eyTop, String(cfg.heightMm), 'DIMENSIONS', 120, 1, 7)
+  if (cfg.baseTrackMm > 0) {
+    dxf.dimTickV(
+      ex0,
+      ex0 - 90,
+      eyTrackTop,
+      eyBaseTop,
+      String(cfg.baseHeightMm),
+      'DIMENSIONS',
+      85,
+      1,
+      7,
+      { x: ex0 - 250, y: eyFloor - 110, rot: 0 },
+    )
+    dxf.line(ex0 - 90, eyTrackTop, ex0 - 90, eyFloor - 110, 'DIMENSIONS', 1)
+    dxf.line(ex0 - 90, eyFloor - 110, ex0 - 175, eyFloor - 110, 'DIMENSIONS', 1)
+
+    dxf.dimTickV(
+      ex0 + systemSpan,
+      ex0 + systemSpan + 42,
+      eyFloor,
+      eyTrackTop,
+      String(cfg.trackHeightMm),
+      'DIMENSIONS',
+      85,
+      1,
+      7,
+      { x: ex0 + systemSpan - 125, y: eyFloor - 135, rot: 0 },
+    )
+    dxf.line(ex0 + systemSpan + 42, eyFloor, ex0 + systemSpan + 42, eyFloor - 135, 'DIMENSIONS', 1)
+    dxf.line(ex0 + systemSpan + 42, eyFloor - 135, ex0 + systemSpan - 55, eyFloor - 135, 'DIMENSIONS', 1)
+  }
   dxf.text(midBayX, eyFloor - 475, 'FRONT ELEVATION', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(midBayX - 1100, eyFloor - 610, midBayX + 1100, eyFloor - 610, 'DIMENSIONS', 1)
 
