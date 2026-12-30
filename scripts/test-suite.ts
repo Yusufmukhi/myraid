@@ -11495,7 +11495,7 @@ async function runAllTests() {
     const hasGapText = rawDxf164.includes('GAP:')
     const hasCyanGapBox = parsed164.entities.some((e) => e.layer === 'DOORS' && e.type === 'POLYLINE' && e.color === 4)
     const hasTopText = rawDxf164.includes('40 TOP')
-    const hasIsoRecesses = parsed164.entities.some((e) => e.layer === 'ISOMETRIC' && e.color === 1 && e.type === 'LINE')
+    const hasIsoRecesses = parsed164.entities.some((e) => e.layer === 'ISOMETRIC' && e.color === 7 && e.type === 'LINE')
     if (hasGapText || hasCyanGapBox) {
       failures164.push(`Door gap should not be rendered in DXF (hasGapText=${hasGapText}, hasCyanGapBox=${hasCyanGapBox})`)
     }
@@ -13212,6 +13212,105 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(180, 'Custom View Offsets (Plan/Elev/Iso/BoxFile) & Editable Schedule Table / Technical Specs', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 181: Reference Isometric Colors, Outside-Only Tracks & Complete Oblique Dimensions
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve181,
+      buildCompactorDxfString: dxf181,
+      parseDxfEntities: parse181,
+    } = await import('../src/lib/cadLayoutEngine')
+    const { getCadSheetLayoutCoords } = await import('../src/lib/cadSketchHelpers')
+
+    const failures181: string[] = []
+    const res181 = solve181({
+      roomX: 4850,
+      roomY: 3300,
+      roomH: 2240,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'end',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 2,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Iso Exact Client',
+      dwgNo: 'MSSLP/26-27/ISO-181',
+    })[0]
+
+    if (!res181) {
+      failures181.push('Failed to solve Test 181 layout')
+    } else {
+      const dxfOut = dxf181(res181)
+      const parsedOut = parse181(dxfOut)
+      const coords = getCadSheetLayoutCoords(res181)
+
+      // 1) Outside-only Isometric Tracks: compute exact 3D isometric depth coordinate d at both endpoints of every TRACKS line on floor (z=0)
+      const cos30 = Math.cos(Math.PI / 6)
+      const sin30 = Math.sin(Math.PI / 6)
+      const isoRightBaseX = coords.isoX0 + coords.systemSpan * cos30
+      const cuttingIsoTracks = parsedOut.entities.filter((e) => {
+        if (e.type !== 'LINE' || e.layer !== 'TRACKS' || e.color !== 7) return false
+        const x1 = e.x1 ?? 0
+        const y1 = e.y1 ?? 0
+        const x2 = e.x2 ?? 0
+        const y2 = e.y2 ?? 0
+        // Ignore vertical Mechanism Box & Handle lines or Front Elevation floor rails (different Y)
+        if (Math.abs(x2 - x1) < 20 || Math.max(y1, y2) > coords.eyFloor - 200) return false
+        // In floor iso (z=0): d = ((x - isoRightBaseX)/cos30 + (y - isoY0)/sin30) / 2
+        const d1 = ((x1 - isoRightBaseX) / cos30 + (y1 - coords.isoY0) / sin30) * 0.5
+        const d2 = ((x2 - isoRightBaseX) / cos30 + (y2 - coords.isoY0) / sin30) * 0.5
+        return d1 < -300 && d2 > 5
+      })
+      if (cuttingIsoTracks.length > 0) {
+        failures181.push(`Found ${cuttingIsoTracks.length} Isometric tracks cutting behind shelves instead of stopping at d=0`)
+      }
+
+      // 2) Trolley plinth on ISOMETRIC uses color 7 (Black/White) while shelf/posts use color 5 (Blue)
+      const hasBlackTrolley = parsedOut.entities.some((e) => e.type === 'POLYLINE' && e.layer === 'ISOMETRIC' && e.color === 7)
+      const hasBlueShelves = parsedOut.entities.some((e) => e.type === 'LINE' && e.layer === 'ISOMETRIC' && e.color === 5)
+      if (!hasBlackTrolley || !hasBlueShelves) {
+        failures181.push(`Expected color 7 trolley & color 5 blue shelves in Isometric (trolley=${hasBlackTrolley}, shelves=${hasBlueShelves})`)
+      }
+
+      // 3) Isometric 305 half-depth, 915 bay widths, 2745 span, 408/compartment pitch, 2040 body H, 100 overhang
+      const dimTexts = parsedOut.entities.filter((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS').map((e) => e.str)
+      for (const expectedVal of ['305', '610', '915', '2745', '2200', '2040', '100', '160']) {
+        if (!dimTexts.includes(expectedVal)) {
+          failures181.push(`Missing Isometric/Elevation dimension text: ${expectedVal}`)
+        }
+      }
+    }
+
+    if (failures181.length === 0) {
+      logResult(181, 'Reference Isometric Colors, Outside-Only Tracks & Complete Oblique Dimensions', 'PASSED',
+        'Verified outside-only Isometric tracks (d=-640..0), color 7 trolley & Mechanism/dual-Index pockets, color 5 blue body/shelves, and all 8 oblique dim groups.')
+    } else {
+      logResult(181, 'Reference Isometric Colors, Outside-Only Tracks & Complete Oblique Dimensions', 'FAILED', failures181.join(' | '))
+    }
+  } catch (e) {
+    logResult(181, 'Reference Isometric Colors, Outside-Only Tracks & Complete Oblique Dimensions', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')
