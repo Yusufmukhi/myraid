@@ -13294,9 +13294,9 @@ async function runAllTests() {
         failures181.push(`Expected color 7 trolley & color 5 blue shelves in Isometric (trolley=${hasBlackTrolley}, shelves=${hasBlueShelves})`)
       }
 
-      // 3) Isometric 305 half-depth, 915 bay widths, 2745 span, 408/compartment pitch, 2040 body H, 100 overhang
+      // 3) Isometric 305 half-depth, 915 bay widths, 2745 span, 408/compartment pitch, 2040 body H, 100 trolley & 60 track clearance
       const dimTexts = parsedOut.entities.filter((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS').map((e) => e.str)
-      for (const expectedVal of ['305', '610', '915', '2745', '2200', '2040', '100', '160']) {
+      for (const expectedVal of ['305', '610', '915', '2745', '2200', '2040', '100', '60']) {
         if (!dimTexts.includes(expectedVal)) {
           failures181.push(`Missing Isometric/Elevation dimension text: ${expectedVal}`)
         }
