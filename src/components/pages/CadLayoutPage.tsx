@@ -540,6 +540,8 @@ export function CadLayoutPage({
       const bestDfmuDepth = best.units.find((u) => u.type.startsWith('DFMU'))?.depth
       const nextSys: CadSystemState = {
         ...preparedSys,
+        zoneRect: best.zoneRect ?? preparedSys.zoneRect,
+        zoneUnplaced: false,
         autoBays: locks.lockBays ? preparedSys.autoBays : false,
         manualBayWidths: locks.lockBays ? preparedSys.manualBayWidths : best.bayWidths.map(String),
         autoUnits: locks.lockUnits ? preparedSys.autoUnits : false,
@@ -690,6 +692,8 @@ export function CadLayoutPage({
             roomY: pl.roomY > 0 ? String(pl.roomY) : '',
             roomH: pl.roomH > 0 ? String(pl.roomH) : '',
             roomPolygon: pl.roomPolygon,
+            zoneRect: undefined,
+            zoneUnplaced: false,
             doors: pl.doors.map((d) => ({
               wall: d.wall,
               swing: d.swing,
@@ -727,6 +731,8 @@ export function CadLayoutPage({
         roomY: extracted.roomY > 0 ? String(extracted.roomY) : activeSys.roomY,
         roomH: extracted.roomH > 0 ? String(extracted.roomH) : activeSys.roomH,
         roomPolygon: extracted.roomPolygon,
+        zoneRect: undefined,
+        zoneUnplaced: false,
         doors: extracted.doors.map((d) => ({
           wall: d.wall,
           swing: d.swing,

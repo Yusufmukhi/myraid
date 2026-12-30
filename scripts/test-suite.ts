@@ -13679,6 +13679,18 @@ async function runAllTests() {
       if (!rightHeightDim) {
         failures184.push('Expected right-wall sloped height dimension label "4010" in DXF')
       }
+      const planTitleEnt = parsedDxf.entities.find(
+        (e) => e.type === 'TEXT' && e.layer === 'TEXT' && e.str === 'PLAN',
+      )
+      const doorLowY = Math.min(...doorArcs.map((a) => (a.y1 || 0) - (a.h || 0)))
+      const planY = planTitleEnt?.y2 ?? planTitleEnt?.y1 ?? Infinity
+      if (!planTitleEnt || planY >= doorLowY - 100) {
+        failures184.push(`Expected PLAN title (${planY}) cleanly below outward double door swing (${doorLowY})`)
+      }
+      const cadPageSrc184 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+      if (!cadPageSrc184.includes('zoneRect: best.zoneRect ?? preparedSys.zoneRect')) {
+        failures184.push('optimizeSystemToMaxFiles must preserve best.zoneRect on nextSys')
+      }
       const pdfDoc = buildCadPdfDocument([{ systemLabel: 'Slanted', result: best, drawingName: 'SLANT_184' }], { darkMode: true })
       if (!pdfDoc || pdfDoc.getNumberOfPages() < 1) {
         failures184.push('buildCadPdfDocument failed on slanted polygon room')

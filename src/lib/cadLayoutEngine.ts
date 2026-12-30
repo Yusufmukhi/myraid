@@ -4021,6 +4021,18 @@ export function buildCompactorDxfString(
     planTitleY = ry1 - (cfg.hasRoom ? 960 : 760)
   }
 
+  const bottomOutwardDoorClear = cfg.hasRoom
+    ? Math.max(
+        0,
+        ...cfg.doors
+          .filter((d) => d.wall === 'bottom' && (d.swing === 'outward' || d.swing === 'double_outward'))
+          .map((d) => (d.swing === 'double_outward' ? d.width * 0.5 : d.width)),
+      )
+    : 0
+  if (bottomOutwardDoorClear > 0) {
+    planTitleY = Math.min(planTitleY, ry1 - wallT - bottomOutwardDoorClear - 420)
+  }
+
   dxf.text(planCenterX, planTitleY, 'PLAN', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(planCenterX - 340, planTitleY - 135, planCenterX + 340, planTitleY - 135, 'DIMENSIONS', 1)
 
