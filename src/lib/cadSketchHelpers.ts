@@ -1,5 +1,7 @@
 import { getDoorSwingZone, type CadSketchEntity, type CompactorCadResult } from './cadLayoutEngine'
 
+export type CadViewKey = 'plan' | 'elev' | 'iso' | 'boxFile'
+
 export type CadHitPart =
   | { kind: 'track'; trackIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
   | { kind: 'door'; doorIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
@@ -8,6 +10,8 @@ export type CadHitPart =
   | { kind: 'aisle'; aisleIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
   | { kind: 'bay'; bayIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
   | { kind: 'elevation'; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'view_box'; viewKey: CadViewKey; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'table_specs'; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
 
 export interface SnapPoint {
   x: number
@@ -202,26 +206,101 @@ export function moveSketchEntity(entity: CadSketchEntity, dx: number, dy: number
 
 export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
   const widePlan = cfg.roomWidthX > 5200 && cfg.roomLengthY < 3200
-  const rx1 = 1850
-  const ry1 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
+  const vo = cfg.viewOffsets
   const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
   const systemSpan = cfg.bayWidths.reduce((a, b) => a + b, 0)
-  const ex0 = widePlan ? 7650 : Math.max(8200, rx1 + cfg.roomWidthX + 1950)
-  const isoY0 = widePlan ? 1500 : 1650
-  const isoTopY = isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
-  const eyFloor = widePlan ? 2200 : Math.max(7850, isoTopY + 1350)
-  return { rx1, ry1, ex0, eyFloor, systemSpan }
+
+  const basePx0 = 1850
+  const basePy0 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
+  const baseEx0 = widePlan ? 7650 : Math.max(8200, basePx0 + cfg.roomWidthX + 1950)
+  const baseIsoX0 = widePlan ? 1950 : baseEx0
+  const baseIsoY0 = widePlan ? 1500 : 1650
+  const baseIsoTopY = baseIsoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
+  const baseEyFloor = widePlan ? 2200 : Math.max(7850, baseIsoTopY + 1350)
+
+  const rx1 = basePx0 + Math.round(vo?.plan?.dx ?? 0)
+  const ry1 = basePy0 + Math.round(vo?.plan?.dy ?? 0)
+  const ex0 = baseEx0 + Math.round(vo?.elev?.dx ?? 0)
+  const eyFloor = baseEyFloor + Math.round(vo?.elev?.dy ?? 0)
+  const isoX0 = baseIsoX0 + Math.round(vo?.iso?.dx ?? 0)
+  const isoY0 = baseIsoY0 + Math.round(vo?.iso?.dy ?? 0)
+
+  const isoProjRight = baseIsoX0 + (systemSpan + dFull) * Math.cos(Math.PI / 6) + 1200
+  const elevRight = baseEx0 + systemSpan + 950
+  const boxFileX = Math.max(elevRight + 450, isoProjRight + 350)
+  const bfX = boxFileX + Math.round(vo?.boxFile?.dx ?? 0)
+  const bfY = (widePlan ? 6800 : 5400) + Math.round(vo?.boxFile?.dy ?? 0)
+  const rxT1 = Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000)
+  const rxT2 = rxT1 + 4900
+
+  const viewBoxes: Record<CadViewKey, { x1: number; y1: number; x2: number; y2: number; label: string }> = {
+    plan: { x1: rx1 - 450, y1: ry1 - 1550, x2: rx1 + cfg.roomWidthX + 450, y2: ry1 + cfg.roomLengthY + 450, label: 'PLAN' },
+    elev: { x1: ex0 - 650, y1: eyFloor - 700, x2: ex0 + systemSpan + 950, y2: eyFloor + cfg.heightMm + 750, label: 'FRONT VIEW (ELEVATION)' },
+    iso: {
+      x1: isoX0 - 380,
+      y1: isoY0 - 680,
+      x2: isoX0 + Math.round((systemSpan + dFull) * 0.87) + 950,
+      y2: isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 300,
+      label: 'FRONT ISOMETRIC VIEW',
+    },
+    boxFile: { x1: bfX - 240, y1: bfY - 720, x2: bfX + 1150, y2: bfY + 1200, label: 'BOX FILE' },
+  }
+
+  return {
+    rx1,
+    ry1,
+    ex0,
+    eyFloor,
+    isoX0,
+    isoY0,
+    bfX,
+    bfY,
+    rxT1,
+    rxT2,
+    systemSpan,
+    tableSpecsBox: { x1: rxT1, y1: 340, x2: rxT2, y2: 12350 },
+    viewBoxes,
+  }
+}
+
+export function hitTestCadViewBox(
+  cfg: CompactorCadResult | undefined,
+  x: number,
+  y: number,
+): { viewKey: CadViewKey; label: string; box: { x1: number; y1: number; x2: number; y2: number } } | null {
+  if (!cfg || cfg.zoneUnplaced) return null
+  const { viewBoxes } = getCadSheetLayoutCoords(cfg)
+  for (const k of ['boxFile', 'elev', 'iso', 'plan'] as CadViewKey[]) {
+    const b = viewBoxes[k]
+    if (x >= b.x1 && x <= b.x2 && y >= b.y1 && y <= b.y2) {
+      return { viewKey: k, label: b.label, box: { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 } }
+    }
+  }
+  return null
 }
 
 export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y: number, tolMm: number): CadHitPart | null {
   if (!cfg || cfg.zoneUnplaced) return null
-  const { rx1, ry1, ex0, eyFloor, systemSpan } = getCadSheetLayoutCoords(cfg)
+  const { rx1, ry1, ex0, eyFloor, systemSpan, tableSpecsBox, viewBoxes } = getCadSheetLayoutCoords(cfg)
   const rx = x - rx1
   const ry = y - ry1
   const barW = Math.max(10, Math.round(cfg.trackBarWidthMm ?? 28))
   const trackTol = Math.max(45, Math.min(85, tolMm))
   const bayCum = [0]
   for (const bw of cfg.bayWidths) bayCum.push(bayCum[bayCum.length - 1] + bw)
+
+  // 0. Right-hand Schedule Table, Technical Specification, Important Note & Title Block
+  if (x >= tableSpecsBox.x1 && x <= tableSpecsBox.x2 && y >= tableSpecsBox.y1 && y <= tableSpecsBox.y2) {
+    return { kind: 'table_specs', label: 'Table & Technical Specifications', box: tableSpecsBox }
+  }
+
+  // 0b. Box File or Front Isometric diagram block
+  if (x >= viewBoxes.boxFile.x1 && x <= viewBoxes.boxFile.x2 && y >= viewBoxes.boxFile.y1 && y <= viewBoxes.boxFile.y2) {
+    return { kind: 'view_box', viewKey: 'boxFile', label: 'BOX FILE Position', box: viewBoxes.boxFile }
+  }
+  if (x >= viewBoxes.iso.x1 && x <= viewBoxes.iso.x2 && y >= viewBoxes.iso.y1 && y <= viewBoxes.iso.y2) {
+    return { kind: 'view_box', viewKey: 'iso', label: 'FRONT ISOMETRIC Position', box: viewBoxes.iso }
+  }
 
   // 1. Front Elevation Bay or Elevation body
   if (x >= ex0 - 60 && x <= ex0 + systemSpan + 60 && y >= eyFloor - 40 && y <= eyFloor + cfg.heightMm + 320) {

@@ -39,10 +39,10 @@ export interface RoomZoneRect {
   h: number
 }
 
-export function getDxfRoomOrigin(roomWidthX: number, roomLengthY: number): { rx1: number; ry1: number } {
+export function getDxfRoomOrigin(roomWidthX: number, roomLengthY: number, viewOffsets?: CadViewOffsets): { rx1: number; ry1: number } {
   const widePlan = roomWidthX > 5200 && roomLengthY < 3200
-  const rx1 = 1850
-  const ry1 = widePlan ? Math.max(7600, 10800 - roomLengthY) : 2850
+  const rx1 = 1850 + Math.round(viewOffsets?.plan?.dx ?? 0)
+  const ry1 = (widePlan ? Math.max(7600, 10800 - roomLengthY) : 2850) + Math.round(viewOffsets?.plan?.dy ?? 0)
   return { rx1, ry1 }
 }
 
@@ -298,6 +298,40 @@ export interface CompactorCadParams {
   drawingName?: string
   sketchEntities?: CadSketchEntity[]
   extraNotes?: string[]
+  viewOffsets?: CadViewOffsets
+  tableOverrides?: CadTableOverrides
+}
+
+export interface CadViewOffsetXY {
+  dx: number
+  dy: number
+}
+
+export interface CadViewOffsets {
+  plan?: CadViewOffsetXY
+  elev?: CadViewOffsetXY
+  iso?: CadViewOffsetXY
+  boxFile?: CadViewOffsetXY
+}
+
+export interface CadTableRowOverride {
+  description?: string
+  size?: string
+  qty?: string
+}
+
+export interface CadTableOverrides {
+  headerNote?: string
+  rowOverrides?: Record<number, CadTableRowOverride>
+  extraRows?: Array<{ description: string; size: string; qty: string }>
+  footerLeft?: string
+  bodiesText?: string
+  shelvesText?: string
+  techSpecsText?: string
+  importantNotesText?: string
+  companyName?: string
+  companyAddress?: string
+  projectText?: string
 }
 
 export type CadSketchEntity =
@@ -377,6 +411,8 @@ export interface CompactorCadResult {
   trackOffsets: number[]
   sketchEntities?: CadSketchEntity[]
   extraNotes?: string[]
+  viewOffsets?: CadViewOffsets
+  tableOverrides?: CadTableOverrides
 }
 
 export interface DxfEntity {
@@ -1501,6 +1537,8 @@ function solveCandidate(
       trackOffsets: [],
       sketchEntities: params.sketchEntities,
       extraNotes: params.extraNotes,
+      viewOffsets: params.viewOffsets,
+      tableOverrides: params.tableOverrides,
     }
   }
   const bayWallRaw = orientation === 'vertical' ? roomY : roomX
@@ -2114,6 +2152,8 @@ function solveCandidate(
     trackOffsets,
     sketchEntities: params.sketchEntities,
     extraNotes: params.extraNotes,
+    viewOffsets: params.viewOffsets,
+    tableOverrides: params.tableOverrides,
   }
 }
 
@@ -2673,6 +2713,27 @@ class DxfBuilder {
   }
 }
 
+export function getDefaultTechSpecLines(cfg: CompactorCadResult): string[] {
+  return [
+    'STRUCTURE :-',
+    'DRIVE COVER MINIMUM 0.8 MM THK C.R.C.A.',
+    'VERTICAL PANELS MINIMUM 0.8 MM THK C.R.C.A.',
+    'CENTER PARTITION & TOP PANELS 0.8 MM THK C.R.C.A.',
+    'SHELVES & CHANNEL MINIMUM 0.8 MM THK C.R.C.A.',
+    'BASE FRAME / TROLLEY MINIMUM 2.5 MM THK HR',
+    `TRACK / GUIDE RAIL : MINIMUM ${Math.round(cfg.trackBarWidthMm ?? 28)} MM ROUND BAR`,
+    `HANDLE: ${cfg.handleDepthMm} MM 3-ARM (+${cfg.handleAfterMm} MM CLEAR) - WHEEL: CAST IRON`,
+    '',
+    'FINAL FINISH :-',
+    'IN-HOUSE 7 TANK POWDER COATED - PHOSPHATING ANTIRUST PROCESS',
+    '',
+    `LOAD LEVELS :- ${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES`,
+    '',
+    'LOAD PER LEVELS :- 60 KG APPROX UDL PER SHELVES (%%p 3 %)',
+    'ALL DIMENSION CONTAIN TOLERANCE %%p 3 %',
+  ]
+}
+
 export function buildCompactorDxfString(
   cfg: CompactorCadResult,
   sharedCtx?: {
@@ -2680,6 +2741,8 @@ export function buildCompactorDxfString(
     activeIdx?: number
     sketchEntities?: CadSketchEntity[]
     extraNotes?: string[]
+    viewOffsets?: CadViewOffsets
+    tableOverrides?: CadTableOverrides
   },
 ): string {
   const rawSystems =
@@ -2712,32 +2775,43 @@ export function buildCompactorDxfString(
   const trackTotal = systemSpan + 200
   const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
 
-  // Dynamic zone layout matching PLAN_LAYOUT_1940 (wide) & PLAN_LAYOUT_1935 (room/tall) without overlap
+  // Dynamic zone layout + user-draggable Plan / Front Elevation / Isometric / Box File viewOffsets
   const widePlan = cfg.roomWidthX > 5200 && cfg.roomLengthY < 3200
-  const px0 = 1850
-  const py0 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
+  const vo = sharedCtx?.viewOffsets ?? cfg.viewOffsets
+  const tov = sharedCtx?.tableOverrides ?? cfg.tableOverrides
+
+  const basePx0 = 1850
+  const basePy0 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
+  const baseEx0 = widePlan ? 7650 : Math.max(8200, basePx0 + cfg.roomWidthX + 1950)
+  const baseIsoX0 = widePlan ? 1950 : baseEx0
+  const baseIsoY0 = widePlan ? 1500 : 1650
+  const baseIsoTopY = baseIsoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
+  const baseEyFloor = widePlan ? 2200 : Math.max(7850, baseIsoTopY + 1350)
+
+  const px0 = basePx0 + Math.round(vo?.plan?.dx ?? 0)
+  const py0 = basePy0 + Math.round(vo?.plan?.dy ?? 0)
   const wallT = 220
   const rx1 = px0
   const rx2 = px0 + cfg.roomWidthX
   const ry1 = py0
   const ry2 = py0 + cfg.roomLengthY
 
-  const ex0 = widePlan ? 7650 : Math.max(8200, px0 + cfg.roomWidthX + 1950)
-  const isoX0 = widePlan ? 1950 : ex0
-  const isoY0 = widePlan ? 1500 : 1650
-  const isoTopY = isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
-  const eyFloor = widePlan
-    ? 2200
-    : Math.max(7850, isoTopY + 1350)
+  const ex0 = baseEx0 + Math.round(vo?.elev?.dx ?? 0)
+  const eyFloor = baseEyFloor + Math.round(vo?.elev?.dy ?? 0)
+  const isoX0 = baseIsoX0 + Math.round(vo?.iso?.dx ?? 0)
+  const isoY0 = baseIsoY0 + Math.round(vo?.iso?.dy ?? 0)
 
-  const isoProjRight = isoX0 + (systemSpan + dFull) * Math.cos(Math.PI / 6) + 1200
-  const elevRight = ex0 + systemSpan + 950
+  const isoProjRight = baseIsoX0 + (systemSpan + dFull) * Math.cos(Math.PI / 6) + 1200
+  const elevRight = baseEx0 + systemSpan + 950
   const boxFileX = Math.max(elevRight + 450, isoProjRight + 350)
-  const rxT1 = Math.max(13800, boxFileX + 1350, px0 + cfg.roomWidthX + 2000)
+  const bfBaseX = boxFileX + Math.round(vo?.boxFile?.dx ?? 0)
+  const bfBaseY = (widePlan ? 6800 : 5400) + Math.round(vo?.boxFile?.dy ?? 0)
+
+  const rxT1 = Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000)
   const rxT2 = rxT1 + 4900
   const rW = rxT2 - rxT1
-  const sheetW = rxT2 + 400
-  const sheetH = Math.max(12800, ry2 + 1600, eyFloor + cfg.heightMm + 1400)
+  const sheetW = Math.max(rxT2 + 400, rx2 + 1600, ex0 + systemSpan + 1200, isoX0 + (systemSpan + dFull) + 1400, bfBaseX + 1200)
+  const sheetH = Math.max(12800, ry2 + 1600, eyFloor + cfg.heightMm + 1400, isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 800, bfBaseY + 1200)
 
   dxf.rect(0, 0, sheetW, sheetH, 'BORDER', 7)
   dxf.rect(250, 250, sheetW - 500, sheetH - 500, 'BORDER', 7)
@@ -3589,8 +3663,8 @@ export function buildCompactorDxfString(
   dxf.line(isoBotCenter[0] - 1500, isoTitleY - 135, isoBotCenter[0] + 1500, isoTitleY - 135, 'DIMENSIONS', 1)
 
   // BOX FILE Isometric Inset Diagram (350 H x 290 D x 85 W mm — exact replica of PLAN_LAYOUT_1726.dwg with beveled inner top rim, spine ruled label + oval finger hole)
-  const bfX = boxFileX
-  const bfY = widePlan ? 6800 : 5400
+  const bfX = bfBaseX
+  const bfY = bfBaseY
   const bfS = 2.35
   const bfIso = (u: number, v: number, z: number): [number, number] => [
     bfX + (u + v) * cos30 * bfS,
@@ -3625,7 +3699,7 @@ export function buildCompactorDxfString(
   // Right Panel Schedule Table + Technical Specification + Important Note + Title Block (matching PLAN_LAYOUT_1940 / 1726)
   dxf.rect(rxT1, 10400, rW, 1950, 'TABLE', 7)
   dxf.line(rxT1, 12050, rxT2, 12050, 'TABLE', 7)
-  dxf.text((rxT1 + rxT2) / 2, 12180, 'ALL DIMENSION ARE IN MM', 86, 'TEXT', { hAlign: 1, vAlign: 2 })
+  dxf.text((rxT1 + rxT2) / 2, 12180, (tov?.headerNote ?? 'ALL DIMENSION ARE IN MM').trim() || 'ALL DIMENSION ARE IN MM', 86, 'TEXT', { hAlign: 1, vAlign: 2 })
   dxf.line(rxT1, 11750, rxT2, 11750, 'TABLE', 7)
   // Vertical column dividers matching PLAN_LAYOUT_1940 grid
   dxf.line(rxT1 + 380, 10810, rxT1 + 380, 12050, 'TABLE', 7)
@@ -3659,61 +3733,76 @@ export function buildCompactorDxfString(
     SFMU: 'SINGLE FACE MOVABLE UNIT(SFMU)',
     SFFU: 'SINGLE FACE FIX UNIT(SFFU)',
   }
-  let rIdx = 0
-  const rowPitch = grouped.size > 3 ? Math.max(120, Math.floor(840 / grouped.size)) : 230
-  const rowTextH = rowPitch < 165 ? 52 : 60
-  const startRowY = grouped.size > 3 ? 11560 : 11480
+  const tableRows: Array<{ desc: string; size: string; qty: string }> = []
+  let gIdx = 0
   grouped.forEach((g) => {
+    const ov = tov?.rowOverrides?.[gIdx + 1]
+    tableRows.push({
+      desc: ov?.description !== undefined ? ov.description : `${g.sysTag}${descMap[g.type] || g.type}`,
+      size: ov?.size !== undefined ? ov.size : `${g.h} X ${g.span} X ${g.depth}`,
+      qty: ov?.qty !== undefined ? ov.qty : String(g.count),
+    })
+    gIdx++
+  })
+  if (tov?.extraRows && tov.extraRows.length > 0) {
+    for (const er of tov.extraRows) {
+      if (er.description.trim() || er.size.trim() || er.qty.trim()) {
+        tableRows.push({ desc: er.description.trim(), size: er.size.trim(), qty: er.qty.trim() })
+      }
+    }
+  }
+  const rowCount = Math.max(1, tableRows.length)
+  const rowPitch = rowCount > 3 ? Math.max(115, Math.floor(840 / rowCount)) : 230
+  const rowTextH = rowPitch < 155 ? 48 : rowPitch < 185 ? 54 : 60
+  const startRowY = rowCount > 3 ? 11560 : 11480
+  tableRows.forEach((row, rIdx) => {
     const ry = startRowY - rIdx * rowPitch
-    if (ry < 10780) return
+    if (ry < 10840) return
     dxf.line(rxT1, ry - Math.round(rowPitch * 0.48), rxT2, ry - Math.round(rowPitch * 0.48), 'TABLE', 7)
     dxf.text(rxT1 + 190, ry, String(rIdx + 1), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 430, ry, `${g.sysTag}${descMap[g.type] || g.type}`, rowTextH, 'TEXT', { vAlign: 2 })
-    dxf.text(rxT1 + 3610, ry, `${g.h} X ${g.span} X ${g.depth}`, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 4560, ry, String(g.count), rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
-    rIdx++
+    dxf.text(rxT1 + 430, ry, row.desc, rowTextH, 'TEXT', { vAlign: 2 })
+    dxf.text(rxT1 + 3610, ry, row.size, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
+    dxf.text(rxT1 + 4560, ry, row.qty, rowTextH, 'TEXT', { hAlign: 1, vAlign: 2 })
   })
   const sumFiles = allPlanSystems.reduce((a, s) => a + s.approxFiles, 0)
   const sumUnits = allPlanSystems.reduce((a, s) => a + s.units.length, 0)
   const sumBodies = allPlanSystems.reduce((a, s) => a + s.bodies, 0)
   const sumShelves = allPlanSystems.reduce((a, s) => a + s.totalShelves, 0)
   dxf.line(rxT1, 10810, rxT2, 10810, 'TABLE', 7)
-  dxf.text(rxT1 + 140, 10690, `${sumFiles} APPROX BOX FILE 85MM STORE IN SYSTEM`, 66, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text(rxT1 + 140, 10690, tov?.footerLeft?.trim() || `${sumFiles} APPROX BOX FILE 85MM STORE IN SYSTEM`, 66, 'TEXT', { color: 1, vAlign: 2 })
   dxf.text(rxT1 + 3610, 10690, 'TOTAL', 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.text(rxT1 + 4560, 10690, `${sumUnits} NOS`, 76, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(rxT1, 10570, rxT2, 10570, 'TABLE', 7)
-  dxf.text(rxT1 + 1125, 10475, `${sumBodies} BODIES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3575, 10475, `TOTAL ${sumShelves} SHELVES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 1125, 10475, tov?.bodiesText?.trim() || `${sumBodies} BODIES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text(rxT1 + 3575, 10475, tov?.shelvesText?.trim() || `TOTAL ${sumShelves} SHELVES`, 84, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
   dxf.rect(rxT1, 5750, rW, 4500, 'TABLE', 7)
   dxf.text((rxT1 + rxT2) / 2, 10070, 'TECHNICAL SPECIFICATION', 96, 'TEXT', { hAlign: 1, vAlign: 2 })
-  ;[
-    'STRUCTURE :-',
-    'DRIVE COVER MINIMUM 0.8 MM THK C.R.C.A.',
-    'VERTICAL PANELS MINIMUM 0.8 MM THK C.R.C.A.',
-    'CENTER PARTITION & TOP PANELS 0.8 MM THK C.R.C.A.',
-    'SHELVES & CHANNEL MINIMUM 0.8 MM THK C.R.C.A.',
-    'BASE FRAME / TROLLEY MINIMUM 2.5 MM THK HR',
-    'TRACK / GUIDE RAIL : MINIMUM 28 MM ROUND BAR',
-    `HANDLE: ${cfg.handleDepthMm} MM 3-ARM (+${cfg.handleAfterMm} MM CLEAR) - WHEEL: CAST IRON`,
-    '',
-    'FINAL FINISH :-',
-    'IN-HOUSE 7 TANK POWDER COATED - PHOSPHATING ANTIRUST PROCESS',
-    '',
-    `LOAD LEVELS :- ${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES`,
-    '',
-    'LOAD PER LEVELS :- 60 KG APPROX UDL PER SHELVES (%%p 3 %)',
-    'ALL DIMENSION CONTAIN TOLERANCE %%p 3 %',
-  ].forEach((t, i) => {
-    if (!t) return
-    dxf.text(rxT1 + 140, 9800 - i * 255, t, 62, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 })
+  const specLines = tov?.techSpecsText?.trim()
+    ? tov.techSpecsText.split(/\r?\n/)
+    : getDefaultTechSpecLines(cfg)
+  const specLinePitch = specLines.length > 16 ? Math.max(150, Math.floor(3950 / specLines.length)) : 255
+  const specFontH = specLinePitch < 190 ? 52 : 62
+  specLines.forEach((t, i) => {
+    const yy = 9800 - i * specLinePitch
+    if (!t.trim() || yy < 5830) return
+    dxf.text(rxT1 + 140, yy, t, specFontH, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 })
   })
 
   dxf.rect(rxT1, 3350, rW, 2250, 'TABLE', 7)
   dxf.text(rxT1 + 140, 5350, 'FLOORING FOR IMPORTANT NOTE', 82, 'TEXT', { color: 1, vAlign: 2 })
-  dxf.text(rxT1 + 140, 4950, 'WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE ABOVE SYSTEM HEIGHT', 62, 'TEXT', { vAlign: 2 })
-  dxf.text(rxT1 + 140, 4600, 'LOAD BEARING CAPACITY BY THE CUSTOMER, NOT OUR RESPONSIBILITY', 62, 'TEXT', { vAlign: 2 })
-  dxf.text(rxT1 + 140, 4250, 'FOR GRID 1000X1000, DIFFERENCE IN FLOOR LEVEL < 4 MM (MAX < 10 MM)', 62, 'TEXT', { vAlign: 2 })
+  const impLines = tov?.importantNotesText?.trim()
+    ? tov.importantNotesText.split(/\r?\n/).filter((l) => l.trim())
+    : [
+        'WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE ABOVE SYSTEM HEIGHT',
+        'LOAD BEARING CAPACITY BY THE CUSTOMER, NOT OUR RESPONSIBILITY',
+        'FOR GRID 1000X1000, DIFFERENCE IN FLOOR LEVEL < 4 MM (MAX < 10 MM)',
+      ]
+  const impPitch = impLines.length > 4 ? Math.max(200, Math.floor(1100 / impLines.length)) : 340
+  impLines.forEach((line, lIdx) => {
+    const yy = 4950 - lIdx * impPitch
+    if (yy >= 3880) dxf.text(rxT1 + 140, yy, line.trim(), 62, 'TEXT', { vAlign: 2 })
+  })
   const mergedExtraNotes = (sharedCtx?.extraNotes ?? cfg.extraNotes ?? []).filter((n) => n && n.trim()).slice(0, 2)
   mergedExtraNotes.forEach((nText, nIdx) => {
     dxf.text(rxT1 + 140, 3960 - nIdx * 240, nText.trim().slice(0, 72), 62, 'TEXT', { color: 5, vAlign: 2 })
@@ -3733,19 +3822,20 @@ export function buildCompactorDxfString(
 
   const clientTxt = cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:'
   const clientH = clientTxt.length > 34 ? 105 : clientTxt.length > 26 ? 122 : 148
+  const projectLine = tov?.projectText?.trim() || (cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`)
   dxf.rect(rxT1, 2280, rW, 920, 'TITLE_BLOCK', 7)
   if (cfg.drawingName) {
     dxf.text((rxT1 + rxT2) / 2, 2960, clientTxt, Math.min(138, clientH), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
     dxf.text((rxT1 + rxT2) / 2, 2680, `DRAWING: ${cfg.drawingName}`, 115, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
-    dxf.text((rxT1 + rxT2) / 2, 2430, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 100, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2430, projectLine, 100, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   } else {
     dxf.text((rxT1 + rxT2) / 2, 2860, clientTxt, clientH, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.text((rxT1 + rxT2) / 2, 2500, cfg.systemLabel ? `PROJECT: ${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2500, projectLine, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   }
 
   // MYRIAD Company Brand Box + Filled Orange-Red Medallion Logo + Vasai Address
   dxf.rect(rxT1, 1140, rW, 1020, 'TITLE_BLOCK', 7)
-  dxf.text((rxT1 + rxT2) / 2, 1980, 'MYRIAD STORAGE SYSTEM LLP', 148, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text((rxT1 + rxT2) / 2, 1980, tov?.companyName?.trim() || 'MYRIAD STORAGE SYSTEM LLP', 148, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
   const logoCx = rxT1 + 760
   const logoCy = 1520
   const logoSegs = 16
@@ -3775,10 +3865,12 @@ export function buildCompactorDxfString(
     true,
     7,
   )
-  dxf.text(rxT1 + 1120, 1700, 'Gala No. 5, Vakan Compound,', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
-  dxf.text(rxT1 + 1120, 1560, 'Near Dynamic Co., Vakan Pada Road,', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
-  dxf.text(rxT1 + 1120, 1420, 'Vasai Phata, Vasai (E),', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
-  dxf.text(rxT1 + 1120, 1280, 'Dist. Palghar- 401208', 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  const addrLines = tov?.companyAddress?.trim()
+    ? tov.companyAddress.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4)
+    : ['Gala No. 5, Vakan Compound,', 'Near Dynamic Co., Vakan Pada Road,', 'Vasai Phata, Vasai (E),', 'Dist. Palghar- 401208']
+  addrLines.forEach((aLine, aIdx) => {
+    dxf.text(rxT1 + 1120, 1700 - aIdx * 140, aLine.trim(), 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+  })
 
   dxf.rect(rxT1, 740, rW, 330, 'TITLE_BLOCK', 7)
   dxf.text((rxT1 + rxT2) / 2, 905, `DATE: ${cfg.date}`, 120, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
@@ -3832,12 +3924,12 @@ export function buildCompactorDxfString(
  */
 export function buildSharedRoomCompactorDxfString(
   results: CompactorCadResult[],
-  opts?: { activeIdx?: number; sketchEntities?: CadSketchEntity[]; extraNotes?: string[] },
+  opts?: { activeIdx?: number; sketchEntities?: CadSketchEntity[]; extraNotes?: string[]; viewOffsets?: CadViewOffsets; tableOverrides?: CadTableOverrides },
 ): string {
   const valid = (results || []).filter(Boolean)
   if (valid.length === 0) return ''
   const placed = valid.filter((r) => !r.zoneUnplaced && r.positionedUnits.length > 0)
-  if (placed.length === 0) return buildCompactorDxfString(valid[0], { sketchEntities: opts?.sketchEntities, extraNotes: opts?.extraNotes })
+  if (placed.length === 0) return buildCompactorDxfString(valid[0], { sketchEntities: opts?.sketchEntities, extraNotes: opts?.extraNotes, viewOffsets: opts?.viewOffsets, tableOverrides: opts?.tableOverrides })
   const rawIdx = Math.min(valid.length - 1, Math.max(0, opts?.activeIdx ?? 0))
   const activeCfg = (!valid[rawIdx]?.zoneUnplaced && valid[rawIdx]?.positionedUnits.length ? valid[rawIdx] : placed[0])
   return buildCompactorDxfString(activeCfg, {
@@ -3845,6 +3937,8 @@ export function buildSharedRoomCompactorDxfString(
     activeIdx: rawIdx,
     sketchEntities: opts?.sketchEntities ?? activeCfg.sketchEntities,
     extraNotes: opts?.extraNotes ?? activeCfg.extraNotes,
+    viewOffsets: opts?.viewOffsets ?? activeCfg.viewOffsets,
+    tableOverrides: opts?.tableOverrides ?? activeCfg.tableOverrides,
   })
 }
 

@@ -1,6 +1,6 @@
 import type { Project } from './api'
 import type { SavedClient } from './clientDirectory'
-import type { CadSketchEntity, DoorSwing, DoorWall, EndUnitPref, OrientationPref, SidePref } from './cadLayoutEngine'
+import type { CadSketchEntity, CadTableOverrides, CadViewOffsets, DoorSwing, DoorWall, EndUnitPref, OrientationPref, SidePref } from './cadLayoutEngine'
 
 export interface EditableDoorSpec {
   wall: DoorWall
@@ -71,6 +71,8 @@ export interface CadSystemState {
   qtnFacesSummary?: string
   sketchEntities?: CadSketchEntity[]
   extraNotes?: string[]
+  viewOffsets?: CadViewOffsets
+  tableOverrides?: CadTableOverrides
 }
 
 export interface SavedCadSnapshot {

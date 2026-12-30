@@ -11,6 +11,8 @@ import {
   buildSharedRoomCompactorDxfString,
   buildQtnSystemOverridesFromCad,
   CadSketchEntity,
+  CadTableOverrides,
+  CadViewOffsets,
   checkSharedRoomSystemOverlaps,
   CompactorCadParams,
   CompactorCadResult,
@@ -23,6 +25,7 @@ import {
   findBestBayScenarios,
   findLargestRemainingRoomRect,
   solveBaysForCountAndWidth,
+  getDefaultTechSpecLines,
   getDoorClearDepth,
   getDoorSwingZone,
   getDxfRoomOrigin,
@@ -37,9 +40,12 @@ import {
 import {
   applyOrthoConstraint,
   CadHitPart,
+  CadViewKey,
   collectSnapPoints,
   findNearestSnap,
+  getCadSheetLayoutCoords,
   hitTestCadPart,
+  hitTestCadViewBox,
   hitTestSketchEntity,
   moveSketchEntity,
   pointAlongDirection,
@@ -230,6 +236,8 @@ function buildParamsForSystem(
     drawingName: drawingName.trim(),
     sketchEntities: sys.sketchEntities,
     extraNotes: sys.extraNotes,
+    viewOffsets: sys.viewOffsets,
+    tableOverrides: sys.tableOverrides,
   }
 }
 
@@ -323,13 +331,15 @@ export function CadLayoutPage({
   const [acadBridgeOnline, setAcadBridgeOnline] = useState<boolean>(false)
   const [acadConverting, setAcadConverting] = useState<'dwg' | 'pdf' | null>(null)
   const [showDrawTools, setShowDrawTools] = useState<boolean>(false)
-  const [sketchTool, setSketchTool] = useState<'pan' | 'select' | 'line' | 'rect' | 'circle' | 'text' | 'dim' | 'move_dp'>('pan')
+  const [sketchTool, setSketchTool] = useState<'pan' | 'select' | 'line' | 'rect' | 'circle' | 'text' | 'dim' | 'move_dp' | 'move_views'>('pan')
   const [sketchColor, setSketchColor] = useState<number>(3)
   const [sketchDashed, setSketchDashed] = useState<boolean>(false)
   const [orthoMode, setOrthoMode] = useState<boolean>(true)
   const [snapMode, setSnapMode] = useState<boolean>(true)
   const [selectedSketchId, setSelectedSketchId] = useState<string | null>(null)
   const [selectedCadPart, setSelectedCadPart] = useState<CadHitPart | null>(null)
+  const [showTableSpecsModal, setShowTableSpecsModal] = useState<boolean>(false)
+  const [tableSpecsDraft, setTableSpecsDraft] = useState<CadTableOverrides>({})
   const [typedLenBuf, setTypedLenBuf] = useState<string>('')
   const [pendingTextPrompt, setPendingTextPrompt] = useState<{ x: number; y: number; sx: number; sy: number; value: string } | null>(null)
   const [extraNoteDraft, setExtraNoteDraft] = useState<string>('')
@@ -352,6 +362,14 @@ export function CadLayoutPage({
     origX: number
     origY: number
     origOffset: number
+  } | null>(null)
+  const dragViewRef = useRef<{
+    active: boolean
+    viewKey: CadViewKey
+    startDxfX: number
+    startDxfY: number
+    origDx: number
+    origDy: number
   } | null>(null)
   const sketchUndoRef = useRef<CadSketchEntity[][]>([])
   const sketchRedoRef = useRef<CadSketchEntity[][]>([])
@@ -957,18 +975,20 @@ export function CadLayoutPage({
           activeIdx: safeSysIdx,
           sketchEntities: activeSys.sketchEntities,
           extraNotes: activeSys.extraNotes,
+          viewOffsets: activeSys.viewOffsets,
+          tableOverrides: activeSys.tableOverrides,
         })
       }
     }
     return chosen ? buildCompactorDxfString(chosen) : ''
-  }, [chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.sketchEntities, activeSys.extraNotes])
+  }, [chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.sketchEntities, activeSys.extraNotes, activeSys.viewOffsets, activeSys.tableOverrides])
   const activeDxfStr = importedDxfStr ?? generatedDxfStr
   const parsed = useMemo(() => parseDxfEntities(activeDxfStr), [activeDxfStr])
 
   const snapPoints = useMemo(() => {
-    const ro = chosen && chosen.hasRoom ? getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY) : { rx1: 900, ry1: 4200 }
+    const ro = chosen && chosen.hasRoom ? getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY, activeSys.viewOffsets) : { rx1: 1850, ry1: 4200 }
     return collectSnapPoints(chosen, ro, activeSys.sketchEntities)
-  }, [chosen, activeSys.sketchEntities])
+  }, [chosen, activeSys.sketchEntities, activeSys.viewOffsets])
 
   const commitSketchEntities = useCallback(
     (nextList: CadSketchEntity[]) => {
@@ -1111,7 +1131,7 @@ export function CadLayoutPage({
     // Highlight system zone outlines ONLY while dragging/editing zones or when systems overlap — keep clean AutoCAD sheet otherwise
     const hasZoneOverlapAlert = Object.keys(pairwiseSystemOverlaps).length > 0
     if (chosen && chosen.hasRoom) {
-      const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY)
+      const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY, activeSys.viewOffsets)
       if ((dragSelectZoneMode || showZoneNumbers || hasZoneOverlapAlert) && (sameRoomMode || activeSys.zoneRect) && allSystemLayouts.some((b) => !b.sys.zoneUnplaced)) {
         allSystemLayouts.forEach((b, sIdx) => {
           if (b.sys.zoneUnplaced) return
@@ -1246,6 +1266,31 @@ export function CadLayoutPage({
         })
         ctx.restore()
       }
+    }
+
+    // Move Views dashed grab frames when move_views tool is active
+    if (sketchTool === 'move_views' && chosen && !isFinalLocked) {
+      const { viewBoxes } = getCadSheetLayoutCoords(chosen)
+      ctx.save()
+      ctx.setLineDash([7, 4])
+      ctx.lineWidth = 2
+      ;(Object.keys(viewBoxes) as CadViewKey[]).forEach((vk) => {
+        const vb = viewBoxes[vk]
+        const vx1 = tx(vb.x1)
+        const vy1 = ty(vb.y2)
+        const vw = Math.max(30, tx(vb.x2) - vx1)
+        const vh = Math.max(30, ty(vb.y1) - vy1)
+        ctx.strokeStyle = '#06b6d4'
+        ctx.fillStyle = 'rgba(6, 182, 212, 0.08)'
+        ctx.fillRect(vx1, vy1, vw, vh)
+        ctx.strokeRect(vx1, vy1, vw, vh)
+        ctx.font = 'bold 11px sans-serif'
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)'
+        ctx.fillRect(vx1 + 4, vy1 + 4, ctx.measureText(`✥ Drag ${vb.label}`).width + 14, 19)
+        ctx.fillStyle = '#67e8f9'
+        ctx.fillText(`✥ Drag ${vb.label}`, vx1 + 9, vy1 + 17)
+      })
+      ctx.restore()
     }
 
     // Selected Sketch highlight + Live Mini-AutoCAD preview + OSNAP indicator
@@ -1393,7 +1438,7 @@ export function CadLayoutPage({
       }
       ctx.restore()
     }
-  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, activeSys.sketchEntities, dragSelectZoneMode, showZoneNumbers, pairwiseSystemOverlaps, sketchTool, sketchColor, sketchDashed, orthoMode, snapMode, showDrawTools, selectedSketchId, selectedCadPart, typedLenBuf, isFinalLocked])
+  }, [darkCad, hiddenLayers, parsed.entities, chosen, sameRoomMode, isMultiSystem, allSystemLayouts, safeSysIdx, activeSys.zoneRect, activeSys.systemName, activeSys.sketchEntities, activeSys.viewOffsets, dragSelectZoneMode, showZoneNumbers, pairwiseSystemOverlaps, sketchTool, sketchColor, sketchDashed, orthoMode, snapMode, showDrawTools, selectedSketchId, selectedCadPart, typedLenBuf, isFinalLocked])
 
   const applyCameraPreset = useCallback(
     (mode: CamMode) => {
@@ -2398,6 +2443,8 @@ export function CadLayoutPage({
               activeIdx: safeSysIdx,
               sketchEntities: activeSys.sketchEntities,
               extraNotes: activeSys.extraNotes,
+              viewOffsets: activeSys.viewOffsets,
+              tableOverrides: activeSys.tableOverrides,
             })
           : buildMultiSystemCompactorDxfString(validResults),
         exportedName,
@@ -2462,6 +2509,8 @@ export function CadLayoutPage({
                 activeIdx: safeSysIdx,
                 sketchEntities: activeSys.sketchEntities,
                 extraNotes: activeSys.extraNotes,
+                viewOffsets: activeSys.viewOffsets,
+                tableOverrides: activeSys.tableOverrides,
               }),
               hiddenLayers,
               drawingName: drawingName.trim(),
@@ -4939,6 +4988,7 @@ export function CadLayoutPage({
                     ['text', 'T Text (T)'],
                     ['dim', '↔ Dim (D)'],
                     ...(hasRoom ? ([['move_dp', '✥ Move Door/Pillar']] as Array<[typeof sketchTool, string]>) : []),
+                    ['move_views', '✥ Move Views'],
                   ] as Array<[typeof sketchTool, string]>
                 ).map(([toolId, label]) => (
                   <button
@@ -5062,6 +5112,23 @@ export function CadLayoutPage({
                   title="Toggle Dashed Hidden Shelves & Door Seams in Front Elevation / Isometric"
                 >
                   - - Dashed Elev
+                </button>
+                <button
+                  type="button"
+                  className={showTableSpecsModal ? 'btn primary xs' : 'btn ghost xs'}
+                  style={{ fontSize: 10.5, padding: '2px 6px', fontWeight: 600 }}
+                  onClick={() => {
+                    setTableSpecsDraft({
+                      ...(activeSys.tableOverrides || {}),
+                      techSpecsText:
+                        activeSys.tableOverrides?.techSpecsText ??
+                        (chosen ? getDefaultTechSpecLines(chosen).join('\n') : ''),
+                    })
+                    setShowTableSpecsModal(true)
+                  }}
+                  title="Edit Schedule Table rows, Technical Specification, Important Note & Title Block"
+                >
+                  📋 Edit Table & Specs
                 </button>
                 {selectedSketchId && (
                   <button
@@ -5328,7 +5395,92 @@ export function CadLayoutPage({
                           onChange={(e) => updateActiveSys({ compartmentsPref: e.target.value })}
                         />
                       </label>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10, padding: '1px 5px' }}
+                        onClick={() => setSketchTool('move_views')}
+                        title="Switch to Move Views tool to drag Plan, Front View, Isometric & Box File on sheet"
+                      >
+                        ✥ Move View
+                      </button>
                     </>
+                  )}
+                  {selectedCadPart.kind === 'view_box' && (
+                    <>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        X Shift (mm):
+                        <input
+                          type="number"
+                          step={50}
+                          className="cad-input font-mono"
+                          style={{ width: 66, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={String(activeSys.viewOffsets?.[selectedCadPart.viewKey]?.dx ?? 0)}
+                          onChange={(e) => {
+                            const dx = Math.round(Number(e.target.value) || 0)
+                            const curY = activeSys.viewOffsets?.[selectedCadPart.viewKey]?.dy ?? 0
+                            updateActiveSys({
+                              viewOffsets: { ...(activeSys.viewOffsets || {}), [selectedCadPart.viewKey]: { dx, dy: curY } },
+                            })
+                          }}
+                        />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Y Shift (mm):
+                        <input
+                          type="number"
+                          step={50}
+                          className="cad-input font-mono"
+                          style={{ width: 66, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={String(activeSys.viewOffsets?.[selectedCadPart.viewKey]?.dy ?? 0)}
+                          onChange={(e) => {
+                            const dy = Math.round(Number(e.target.value) || 0)
+                            const curX = activeSys.viewOffsets?.[selectedCadPart.viewKey]?.dx ?? 0
+                            updateActiveSys({
+                              viewOffsets: { ...(activeSys.viewOffsets || {}), [selectedCadPart.viewKey]: { dx: curX, dy } },
+                            })
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10.5, padding: '1px 6px' }}
+                        onClick={() =>
+                          updateActiveSys({
+                            viewOffsets: { ...(activeSys.viewOffsets || {}), [selectedCadPart.viewKey]: { dx: 0, dy: 0 } },
+                          })
+                        }
+                      >
+                        ↺ Reset Pos
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10.5, padding: '1px 6px' }}
+                        onClick={() => updateActiveSys({ viewOffsets: undefined })}
+                      >
+                        ↺ Reset All Views
+                      </button>
+                    </>
+                  )}
+                  {selectedCadPart.kind === 'table_specs' && (
+                    <button
+                      type="button"
+                      className="btn primary xs"
+                      style={{ fontSize: 10.5, padding: '2px 8px' }}
+                      onClick={() => {
+                        setTableSpecsDraft({
+                          ...(activeSys.tableOverrides || {}),
+                          techSpecsText:
+                            activeSys.tableOverrides?.techSpecsText ??
+                            (chosen ? getDefaultTechSpecLines(chosen).join('\n') : ''),
+                        })
+                        setShowTableSpecsModal(true)
+                      }}
+                    >
+                      📋 Open Table & Specs Editor
+                    </button>
                   )}
                   {selectedCadPart.kind === 'door' && activeSys.doors[selectedCadPart.doorIndex] && (
                     <>
@@ -5413,7 +5565,9 @@ export function CadLayoutPage({
                               ? 'Click ANY Track, Bay, Unit, Aisle, Door, Pillar, Elevation OR drawn sketch to edit its size in mm.'
                               : sketchTool === 'move_dp'
                                 ? 'Drag any green Door along its wall or amber Pillar directly inside the room.'
-                                : 'Scroll to Zoom in/out · Drag to Pan · Pick a tool above to draw.'}
+                                : sketchTool === 'move_views'
+                                  ? 'Drag PLAN, FRONT VIEW, FRONT ISOMETRIC, or BOX FILE directly on the sheet to reposition.'
+                                  : 'Scroll to Zoom in/out · Drag to Pan · Pick a tool above to draw.'}
                 </span>
                 <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
                   <input
@@ -5531,8 +5685,8 @@ export function CadLayoutPage({
                 cursor:
                   dragSelectZoneMode || sketchTool === 'line' || sketchTool === 'rect' || sketchTool === 'circle' || sketchTool === 'dim' || sketchTool === 'text'
                     ? 'crosshair'
-                    : sketchTool === 'select' || sketchTool === 'move_dp'
-                      ? 'pointer'
+                    : sketchTool === 'select' || sketchTool === 'move_dp' || sketchTool === 'move_views'
+                      ? 'move'
                       : 'grab',
               }}
               onContextMenu={(e) => {
@@ -5555,7 +5709,7 @@ export function CadLayoutPage({
                   const mx = e.clientX - rect.left
                   const my = e.clientY - rect.top
                   const cam = camRef.current
-                  const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY)
+                  const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY, activeSys.viewOffsets)
                   const roomXmm = Math.round(((mx - cam.ox) / cam.scale - rx1) / 10) * 10
                   const roomYmm = Math.round(((cam.oy - my) / cam.scale - ry1) / 10) * 10
                   zoneMarqueeRef.current = { active: true, x1: roomXmm, y1: roomYmm, x2: roomXmm, y2: roomYmm }
@@ -5564,7 +5718,7 @@ export function CadLayoutPage({
                 }
                 if (!isFinalLocked && sketchTool === 'move_dp' && chosen && chosen.hasRoom && canvasRef.current) {
                   const pt = screenToDxf(e.clientX, e.clientY, false)
-                  const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY)
+                  const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY, activeSys.viewOffsets)
                   const rx = pt.rawX - rx1
                   const ry = pt.rawY - ry1
                   const pilIdx = (chosen.pillars || []).findIndex(
@@ -5607,6 +5761,23 @@ export function CadLayoutPage({
                     }
                   }
                 }
+                if (!isFinalLocked && sketchTool === 'move_views' && chosen && canvasRef.current) {
+                  const pt = screenToDxf(e.clientX, e.clientY, false)
+                  const vh = hitTestCadViewBox(chosen, pt.rawX, pt.rawY)
+                  if (vh) {
+                    const curOff = activeSys.viewOffsets?.[vh.viewKey] || { dx: 0, dy: 0 }
+                    setSelectedCadPart({ kind: 'view_box', viewKey: vh.viewKey, label: vh.label, box: vh.box })
+                    dragViewRef.current = {
+                      active: true,
+                      viewKey: vh.viewKey,
+                      startDxfX: pt.rawX,
+                      startDxfY: pt.rawY,
+                      origDx: curOff.dx || 0,
+                      origDy: curOff.dy || 0,
+                    }
+                    return
+                  }
+                }
                 if (!isFinalLocked && sketchTool === 'select' && canvasRef.current) {
                   const pt = screenToDxf(e.clientX, e.clientY, false)
                   const tol = Math.max(40, 12 / Math.max(0.001, camRef.current.scale))
@@ -5629,7 +5800,35 @@ export function CadLayoutPage({
                   if (cadHit) {
                     setSelectedSketchId(null)
                     setSelectedCadPart(cadHit)
-                    if (cadHit.kind === 'pillar' && (activeSys.pillars || [])[cadHit.pillarIndex]) {
+                    if (cadHit.kind === 'view_box') {
+                      const curOff = activeSys.viewOffsets?.[cadHit.viewKey] || { dx: 0, dy: 0 }
+                      dragViewRef.current = {
+                        active: true,
+                        viewKey: cadHit.viewKey,
+                        startDxfX: pt.rawX,
+                        startDxfY: pt.rawY,
+                        origDx: curOff.dx || 0,
+                        origDy: curOff.dy || 0,
+                      }
+                    } else if (cadHit.kind === 'elevation') {
+                      const curOff = activeSys.viewOffsets?.elev || { dx: 0, dy: 0 }
+                      dragViewRef.current = {
+                        active: true,
+                        viewKey: 'elev',
+                        startDxfX: pt.rawX,
+                        startDxfY: pt.rawY,
+                        origDx: curOff.dx || 0,
+                        origDy: curOff.dy || 0,
+                      }
+                    } else if (cadHit.kind === 'table_specs') {
+                      setTableSpecsDraft({
+                        ...(activeSys.tableOverrides || {}),
+                        techSpecsText:
+                          activeSys.tableOverrides?.techSpecsText ??
+                          (chosen ? getDefaultTechSpecLines(chosen).join('\n') : ''),
+                      })
+                      setShowTableSpecsModal(true)
+                    } else if (cadHit.kind === 'pillar' && (activeSys.pillars || [])[cadHit.pillarIndex]) {
                       const p = (activeSys.pillars || [])[cadHit.pillarIndex]
                       dragDpRef.current = {
                         active: true,
@@ -5692,6 +5891,7 @@ export function CadLayoutPage({
               onMouseUp={(e) => {
                 dragRef.current.active = false
                 dragDpRef.current = null
+                dragViewRef.current = null
                 if (dragSketchRef.current) {
                   if (dragSketchRef.current.moved) {
                     sketchUndoRef.current = [...sketchUndoRef.current.slice(-39), dragSketchRef.current.startSnapshot]
@@ -5789,7 +5989,7 @@ export function CadLayoutPage({
                     const mx = e.clientX - rect.left
                     const my = e.clientY - rect.top
                     const cam = camRef.current
-                    const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY)
+                    const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY, activeSys.viewOffsets)
                     const rx = (mx - cam.ox) / cam.scale - rx1
                     const ry = (cam.oy - my) / cam.scale - ry1
                     const hitIdx = allSystemLayouts.findIndex((b) => {
@@ -5809,6 +6009,7 @@ export function CadLayoutPage({
               onMouseLeave={() => {
                 dragRef.current.active = false
                 dragDpRef.current = null
+                dragViewRef.current = null
                 dragSketchRef.current = null
                 hoverDxfRef.current = null
                 if (zoneMarqueeRef.current?.active) {
@@ -5822,10 +6023,24 @@ export function CadLayoutPage({
                   const mx = e.clientX - rect.left
                   const my = e.clientY - rect.top
                   const cam = camRef.current
-                  const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY)
+                  const { rx1, ry1 } = getDxfRoomOrigin(chosen.roomWidthX, chosen.roomLengthY, activeSys.viewOffsets)
                   zoneMarqueeRef.current.x2 = Math.round(((mx - cam.ox) / cam.scale - rx1) / 10) * 10
                   zoneMarqueeRef.current.y2 = Math.round(((cam.oy - my) / cam.scale - ry1) / 10) * 10
                   drawCanvas()
+                  return
+                }
+                if (dragViewRef.current?.active && !isFinalLocked) {
+                  const dv = dragViewRef.current
+                  const pt = screenToDxf(e.clientX, e.clientY, false)
+                  const ndx = dv.origDx + Math.round((pt.rawX - dv.startDxfX) / 25) * 25
+                  const ndy = dv.origDy + Math.round((pt.rawY - dv.startDxfY) / 25) * 25
+                  updateActiveSys((prev) => ({
+                    ...prev,
+                    viewOffsets: {
+                      ...(prev.viewOffsets || {}),
+                      [dv.viewKey]: { dx: ndx, dy: ndy },
+                    },
+                  }))
                   return
                 }
                 if (dragDpRef.current?.active && chosen && chosen.hasRoom && !isFinalLocked) {
@@ -6266,6 +6481,318 @@ export function CadLayoutPage({
                   onClick={() => fileInputRef.current?.click()}
                 >
                   Open External .DXF
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Schedule Table, Technical Specifications & Sheet Block Modal */}
+      {showTableSpecsModal && (
+        <div className="overlay" onMouseDown={() => setShowTableSpecsModal(false)}>
+          <div
+            className="dialog"
+            role="dialog"
+            aria-label="Edit Schedule Table & Technical Specifications"
+            style={{ maxWidth: 680, width: '95vw', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <strong style={{ fontSize: 15 }}>📋 Edit Schedule Table &amp; Technical Specifications</strong>
+                <div className="tiny muted">Changes update live on sheet preview, PDF export, and `.DXF`</div>
+              </div>
+              <button type="button" className="btn ghost sm" onClick={() => setShowTableSpecsModal(false)}>
+                ✕
+              </button>
+            </div>
+            <div className="dialog-body" style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Table Header Note</span>
+                  <input
+                    className="cad-input"
+                    placeholder="ALL DIMENSION ARE IN MM"
+                    value={tableSpecsDraft.headerNote ?? ''}
+                    onChange={(e) => setTableSpecsDraft((d) => ({ ...d, headerNote: e.target.value }))}
+                  />
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Bodies Summary</span>
+                  <input
+                    className="cad-input font-mono"
+                    placeholder={chosen ? `${chosen.bodies} BODIES` : 'BODIES'}
+                    value={tableSpecsDraft.bodiesText ?? ''}
+                    onChange={(e) => setTableSpecsDraft((d) => ({ ...d, bodiesText: e.target.value }))}
+                  />
+                </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Shelves Summary</span>
+                  <input
+                    className="cad-input font-mono"
+                    placeholder={chosen ? `TOTAL ${chosen.totalShelves} SHELVES` : 'TOTAL SHELVES'}
+                    value={tableSpecsDraft.shelvesText ?? ''}
+                    onChange={(e) => setTableSpecsDraft((d) => ({ ...d, shelvesText: e.target.value }))}
+                  />
+                </label>
+              </div>
+
+              <label style={fieldLabelStyle}>
+                <span style={captionStyle}>Schedule Footer Note (Box Files Line)</span>
+                <input
+                  className="cad-input font-mono"
+                  placeholder={chosen ? `${chosen.approxFiles} APPROX BOX FILE 85MM STORE IN SYSTEM` : ''}
+                  value={tableSpecsDraft.footerLeft ?? ''}
+                  onChange={(e) => setTableSpecsDraft((d) => ({ ...d, footerLeft: e.target.value }))}
+                />
+              </label>
+
+              {chosen && (() => {
+                const autoRows: Array<{ sr: number; description: string; size: string; qty: string }> = []
+                const map = new Map<string, { type: string; depth: number; count: number }>()
+                for (const u of chosen.units) {
+                  const k = `${u.type}_${u.depth}`
+                  map.set(k, { type: u.type, depth: u.depth, count: (map.get(k)?.count || 0) + 1 })
+                }
+                const dm: Record<string, string> = {
+                  DFMU: 'DOUBLE FACE MOVABLE UNIT(DFMU)',
+                  DFFU: 'DOUBLE FACE FIX UNIT(DFFU)',
+                  'DFMU-D': 'DOUBLE FACE WITH DOOR(DFMU-D)',
+                  SFMU: 'SINGLE FACE MOVABLE UNIT(SFMU)',
+                  SFFU: 'SINGLE FACE FIX UNIT(SFFU)',
+                }
+                let idx = 1
+                map.forEach((g) => {
+                  autoRows.push({
+                    sr: idx++,
+                    description: dm[g.type] || g.type,
+                    size: `${chosen.heightMm} X ${chosen.systemSpan} X ${g.depth}`,
+                    qty: String(g.count),
+                  })
+                })
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={captionStyle}>Schedule Table Rows</span>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        onClick={() =>
+                          setTableSpecsDraft((d) => ({
+                            ...d,
+                            extraRows: [...(d.extraRows || []), { description: '', size: '', qty: '1' }],
+                          }))
+                        }
+                      >
+                        + Add Row
+                      </button>
+                    </div>
+                    {autoRows.map((ar) => {
+                      const ov = tableSpecsDraft.rowOverrides?.[ar.sr] || {}
+                      return (
+                        <div key={ar.sr} style={{ display: 'grid', gridTemplateColumns: '32px 1fr 150px 56px', gap: 5, alignItems: 'center' }}>
+                          <span className="font-mono tiny" style={{ textAlign: 'center', fontWeight: 700 }}>{ar.sr}</span>
+                          <input
+                            className="cad-input"
+                            placeholder={ar.description}
+                            value={ov.description ?? ''}
+                            onChange={(e) =>
+                              setTableSpecsDraft((d) => ({
+                                ...d,
+                                rowOverrides: { ...(d.rowOverrides || {}), [ar.sr]: { ...(d.rowOverrides?.[ar.sr] || {}), description: e.target.value } },
+                              }))
+                            }
+                          />
+                          <input
+                            className="cad-input font-mono"
+                            placeholder={ar.size}
+                            value={ov.size ?? ''}
+                            onChange={(e) =>
+                              setTableSpecsDraft((d) => ({
+                                ...d,
+                                rowOverrides: { ...(d.rowOverrides || {}), [ar.sr]: { ...(d.rowOverrides?.[ar.sr] || {}), size: e.target.value } },
+                              }))
+                            }
+                          />
+                          <input
+                            className="cad-input font-mono"
+                            placeholder={ar.qty}
+                            value={ov.qty ?? ''}
+                            onChange={(e) =>
+                              setTableSpecsDraft((d) => ({
+                                ...d,
+                                rowOverrides: { ...(d.rowOverrides || {}), [ar.sr]: { ...(d.rowOverrides?.[ar.sr] || {}), qty: e.target.value } },
+                              }))
+                            }
+                          />
+                        </div>
+                      )
+                    })}
+                    {(tableSpecsDraft.extraRows || []).map((er, eIdx) => (
+                      <div key={`extra_${eIdx}`} style={{ display: 'grid', gridTemplateColumns: '32px 1fr 150px 56px 26px', gap: 5, alignItems: 'center' }}>
+                        <span className="font-mono tiny" style={{ textAlign: 'center' }}>+{eIdx + 1}</span>
+                        <input
+                          className="cad-input"
+                          placeholder="Custom Item Description"
+                          value={er.description}
+                          onChange={(e) =>
+                            setTableSpecsDraft((d) => ({
+                              ...d,
+                              extraRows: (d.extraRows || []).map((r, i) => (i === eIdx ? { ...r, description: e.target.value } : r)),
+                            }))
+                          }
+                        />
+                        <input
+                          className="cad-input font-mono"
+                          placeholder="HT X W X D"
+                          value={er.size}
+                          onChange={(e) =>
+                            setTableSpecsDraft((d) => ({
+                              ...d,
+                              extraRows: (d.extraRows || []).map((r, i) => (i === eIdx ? { ...r, size: e.target.value } : r)),
+                            }))
+                          }
+                        />
+                        <input
+                          className="cad-input font-mono"
+                          placeholder="1"
+                          value={er.qty}
+                          onChange={(e) =>
+                            setTableSpecsDraft((d) => ({
+                              ...d,
+                              extraRows: (d.extraRows || []).map((r, i) => (i === eIdx ? { ...r, qty: e.target.value } : r)),
+                            }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ color: '#dc2626', padding: 0 }}
+                          onClick={() =>
+                            setTableSpecsDraft((d) => ({
+                              ...d,
+                              extraRows: (d.extraRows || []).filter((_, i) => i !== eIdx),
+                            }))
+                          }
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )
+              })()}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={captionStyle}>Technical Specification Lines</span>
+                  {chosen && (
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      onClick={() => setTableSpecsDraft((d) => ({ ...d, techSpecsText: getDefaultTechSpecLines(chosen).join('\n') }))}
+                    >
+                      ↺ Reset Specs to Auto
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  className="cad-input font-mono"
+                  rows={8}
+                  style={{ height: 'auto', padding: 7, fontSize: 11.5, resize: 'vertical' }}
+                  value={tableSpecsDraft.techSpecsText ?? ''}
+                  onChange={(e) => setTableSpecsDraft((d) => ({ ...d, techSpecsText: e.target.value }))}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Flooring Important Note Lines</span>
+                  <textarea
+                    className="cad-input font-mono"
+                    rows={4}
+                    style={{ height: 'auto', padding: 7, fontSize: 11, resize: 'vertical' }}
+                    placeholder={'WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE ABOVE SYSTEM HEIGHT\nLOAD BEARING CAPACITY BY THE CUSTOMER, NOT OUR RESPONSIBILITY'}
+                    value={tableSpecsDraft.importantNotesText ?? ''}
+                    onChange={(e) => setTableSpecsDraft((d) => ({ ...d, importantNotesText: e.target.value }))}
+                  />
+                </label>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <label style={fieldLabelStyle}>
+                    <span style={captionStyle}>Company Name</span>
+                    <input
+                      className="cad-input"
+                      placeholder="MYRIAD STORAGE SYSTEM LLP"
+                      value={tableSpecsDraft.companyName ?? ''}
+                      onChange={(e) => setTableSpecsDraft((d) => ({ ...d, companyName: e.target.value }))}
+                    />
+                  </label>
+                  <label style={fieldLabelStyle}>
+                    <span style={captionStyle}>Company Address (up to 4 lines)</span>
+                    <textarea
+                      className="cad-input font-mono"
+                      rows={3}
+                      style={{ height: 'auto', padding: 6, fontSize: 11 }}
+                      placeholder={'Gala No. 5, Vakan Compound,\nVasai (E), Dist. Palghar - 401208'}
+                      value={tableSpecsDraft.companyAddress ?? ''}
+                      onChange={(e) => setTableSpecsDraft((d) => ({ ...d, companyAddress: e.target.value }))}
+                    />
+                  </label>
+                  <label style={fieldLabelStyle}>
+                    <span style={captionStyle}>Project Title Line</span>
+                    <input
+                      className="cad-input"
+                      placeholder="PROJECT: COMPACTOR STORAGE SYSTEM"
+                      value={tableSpecsDraft.projectText ?? ''}
+                      onChange={(e) => setTableSpecsDraft((d) => ({ ...d, projectText: e.target.value }))}
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 16px', borderTop: '1px solid #e2e8f0' }}>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => {
+                  updateActiveSys({ tableOverrides: undefined })
+                  setShowTableSpecsModal(false)
+                  toast('Reset Schedule Table & Technical Specs to default.')
+                }}
+              >
+                ↺ Reset All to Auto
+              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="btn ghost sm" onClick={() => setShowTableSpecsModal(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  onClick={() => {
+                    const cleanedRows: NonNullable<CadTableOverrides['rowOverrides']> = {}
+                    if (tableSpecsDraft.rowOverrides) {
+                      Object.entries(tableSpecsDraft.rowOverrides).forEach(([k, v]) => {
+                        if (v.description?.trim() || v.size?.trim() || v.qty?.trim()) {
+                          cleanedRows[Number(k)] = {
+                            ...(v.description?.trim() ? { description: v.description.trim() } : {}),
+                            ...(v.size?.trim() ? { size: v.size.trim() } : {}),
+                            ...(v.qty?.trim() ? { qty: v.qty.trim() } : {}),
+                          }
+                        }
+                      })
+                    }
+                    const nextOv: CadTableOverrides = {
+                      ...tableSpecsDraft,
+                      rowOverrides: Object.keys(cleanedRows).length ? cleanedRows : undefined,
+                    }
+                    updateActiveSys({ tableOverrides: nextOv })
+                    setShowTableSpecsModal(false)
+                    toast('Updated Schedule Table & Technical Specifications on drawing.')
+                  }}
+                >
+                  Apply to Drawing
                 </button>
               </div>
             </div>

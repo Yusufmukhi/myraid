@@ -13062,6 +13062,158 @@ async function runAllTests() {
     logResult(179, 'DFMU-D Hinged Bay Doors, Dashed Elevation/Iso Shelves, Custom Track Size & Sheet Hit-Testing', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 180: Custom View Offsets (Plan/Elev/Iso/BoxFile) & Editable Schedule Table / Technical Specs
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve180,
+      buildCompactorDxfString: dxf180,
+      getDefaultTechSpecLines: specs180,
+      parseDxfEntities: parse180,
+    } = await import('../src/lib/cadLayoutEngine')
+    const { hitTestCadPart, hitTestCadViewBox, getCadSheetLayoutCoords } = await import('../src/lib/cadSketchHelpers')
+    const { buildCadPdfDocument } = await import('../src/lib/cadPdfExport')
+
+    const failures180: string[] = []
+    const baseParams180 = {
+      roomX: 4850,
+      roomY: 3300,
+      roomH: 2240,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'right' as const, offset: 150, width: 900, swing: 'inward' as const }],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915],
+      autoUnits: true,
+      orientationPref: 'horizontal' as const,
+      aisleSidePref: 'end' as const,
+      handleSidePref: 'start' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'dfmu_door' as const,
+      manualDfmuQty: 2,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'View & Table Test Co',
+      dwgNo: 'MSSLP/26-27/TEST-180',
+    }
+    const baseRes = solve180(baseParams180)[0]
+    const movedRes = solve180({
+      ...baseParams180,
+      viewOffsets: {
+        plan: { dx: 300, dy: -200 },
+        elev: { dx: 450, dy: 350 },
+        iso: { dx: -250, dy: 200 },
+        boxFile: { dx: 200, dy: 400 },
+      },
+      tableOverrides: {
+        headerNote: 'DIMENSIONS IN MILLIMETERS ONLY',
+        rowOverrides: {
+          1: { description: 'CUSTOM SFFU UNIT A', size: '2200 X 1830 X 350', qty: '2' },
+        },
+        extraRows: [{ description: 'CENTRAL LOCK KIT', size: 'STANDARD', qty: '1 SET' }],
+        footerLeft: '1200 CUSTOM FILE CAPACITY',
+        bodiesText: '99 BODIES',
+        shelvesText: '495 SHELVES',
+        techSpecsText: 'CUSTOM SPEC :- 1.0 MM CRCA POWDER COATED\nTRACK :- HEAVY SOLID 30 MM BAR',
+        importantNotesText: 'SITE FLOOR NOTE CUSTOMIZED\nCLIENT TO CONFIRM ACCESS ROUTE',
+        companyName: 'MYRIAD CUSTOM BRANCH',
+        companyAddress: 'Plot 12, Industrial Estate\nMumbai 400001',
+        projectText: 'PROJECT: HEAVY DUTY MOBILE COMPACTOR',
+      },
+    })[0]
+
+    if (!baseRes || !movedRes) {
+      failures180.push('Failed to solve Test 180 layouts')
+    } else {
+      const cBase = getCadSheetLayoutCoords(baseRes)
+      const cMoved = getCadSheetLayoutCoords(movedRes)
+      if (
+        cMoved.rx1 !== cBase.rx1 + 300 ||
+        cMoved.ry1 !== cBase.ry1 - 200 ||
+        cMoved.ex0 !== cBase.ex0 + 450 ||
+        cMoved.eyFloor !== cBase.eyFloor + 350 ||
+        cMoved.isoX0 !== cBase.isoX0 - 250 ||
+        cMoved.bfY !== cBase.bfY + 400
+      ) {
+        failures180.push('getCadSheetLayoutCoords did not reflect plan/elev/iso/boxFile offsets accurately')
+      }
+
+      const dxfOut = dxf180(movedRes)
+      const parsedOut = parse180(dxfOut)
+      const elevTexts = parsedOut.entities.filter((e) => e.type === 'TEXT' && e.str === 'FRONT ELEVATION')
+      if (!elevTexts[0] || Math.abs((elevTexts[0].x2 ?? elevTexts[0].x1 ?? 0) - (cMoved.ex0 + cMoved.systemSpan / 2)) > 5) {
+        failures180.push('FRONT ELEVATION text did not move by elev.dx offset in DXF')
+      }
+
+      for (const expectedText of [
+        'DIMENSIONS IN MILLIMETERS ONLY',
+        'CUSTOM SFFU UNIT A',
+        '2200 X 1830 X 350',
+        'CENTRAL LOCK KIT',
+        '1200 CUSTOM FILE CAPACITY',
+        '99 BODIES',
+        '495 SHELVES',
+        'CUSTOM SPEC :- 1.0 MM CRCA POWDER COATED',
+        'SITE FLOOR NOTE CUSTOMIZED',
+        'MYRIAD CUSTOM BRANCH',
+        'Plot 12, Industrial Estate',
+        'PROJECT: HEAVY DUTY MOBILE COMPACTOR',
+      ]) {
+        if (!dxfOut.includes(expectedText)) {
+          failures180.push(`DXF missing overridden table/spec text: ${expectedText}`)
+        }
+      }
+
+      const defaultSpecs = specs180(movedRes)
+      if (defaultSpecs.length < 10) {
+        failures180.push('getDefaultTechSpecLines returned too few default spec lines')
+      }
+
+      const hitTbl = hitTestCadPart(movedRes, cMoved.rxT1 + 500, 9000, 50)
+      const hitIsoBox = hitTestCadViewBox(movedRes, cMoved.viewBoxes.iso.x1 + 200, cMoved.viewBoxes.iso.y1 + 200)
+      const hitBfBox = hitTestCadViewBox(movedRes, cMoved.viewBoxes.boxFile.x1 + 100, cMoved.viewBoxes.boxFile.y1 + 100)
+      if (hitTbl?.kind !== 'table_specs' || hitIsoBox?.viewKey !== 'iso' || hitBfBox?.viewKey !== 'boxFile') {
+        failures180.push(`Hit-testing failed: table=${hitTbl?.kind}, iso=${hitIsoBox?.viewKey}, boxFile=${hitBfBox?.viewKey}`)
+      }
+
+      const pdfBytes = buildCadPdfDocument([{ systemLabel: 'System A', result: movedRes, dxfStr: dxfOut }], { darkMode: false }).output('arraybuffer')
+      if (pdfBytes.byteLength < 2000) {
+        failures180.push('PDF export size unexpectedly small for Test 180')
+      }
+    }
+
+    const cadSrc180 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (
+      !cadSrc180.includes("'move_views'") ||
+      !cadSrc180.includes('showTableSpecsModal') ||
+      !cadSrc180.includes('tableOverrides') ||
+      !cadSrc180.includes('viewOffsets')
+    ) {
+      failures180.push('CadLayoutPage missing move_views tool, Table & Specs editor modal, or persistence wiring')
+    }
+
+    if (failures180.length === 0) {
+      logResult(180, 'Custom View Offsets (Plan/Elev/Iso/BoxFile) & Editable Schedule Table / Technical Specs', 'PASSED',
+        'Verified independent viewOffsets for Plan, Front Elevation, Isometric & Box File, full Table/Specs/Important Note/Title overrides in DXF/PDF, and UI/hit-test wiring.')
+    } else {
+      logResult(180, 'Custom View Offsets (Plan/Elev/Iso/BoxFile) & Editable Schedule Table / Technical Specs', 'FAILED', failures180.join(' | '))
+    }
+  } catch (e) {
+    logResult(180, 'Custom View Offsets (Plan/Elev/Iso/BoxFile) & Editable Schedule Table / Technical Specs', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
