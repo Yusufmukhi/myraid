@@ -14136,8 +14136,16 @@ async function runAllTests() {
     }
     const cadPageSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CadLayoutPage.tsx'), 'utf8')
     const pdfExportSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/cadPdfExport.ts'), 'utf8')
+    const workspaceSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    const { isChunkLoadError } = await import('../src/lib/lazyRetry')
     if (!cadPageSrc.includes('resolveDxfTextFontStyle') || !pdfExportSrc.includes('resolveDxfTextFontStyle')) {
       failures188.push('CadLayoutPage.tsx or cadPdfExport.ts is not wired to resolveDxfTextFontStyle')
+    }
+    if (!workspaceSrc.includes("import { CadDrawingsPage } from './pages/CadDrawingsPage'") || !workspaceSrc.includes("import { CadLayoutPage } from './pages/CadLayoutPage'")) {
+      failures188.push('Workspace.tsx should statically import CadDrawingsPage & CadLayoutPage to prevent post-deploy chunk errors')
+    }
+    if (!isChunkLoadError(new Error('Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of "text/html"'))) {
+      failures188.push('isChunkLoadError failed to detect MIME text/html SPA fallback error')
     }
 
     if (failures188.length === 0) {

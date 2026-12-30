@@ -42,6 +42,8 @@ import { Navigation, NavTab } from './Navigation'
 import { saveScrollPosition, restoreScrollPosition } from '../lib/viewState'
 import { setActiveSyncOrgId, startOrgSync, useOrgSync } from '../lib/orgSync'
 import { Dashboard } from './pages/Dashboard'
+import { CadDrawingsPage } from './pages/CadDrawingsPage'
+import { CadLayoutPage } from './pages/CadLayoutPage'
 const ActivityPage = lazy(() => import('./pages/ActivityPage').then((m) => ({ default: m.ActivityPage })))
 const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })))
 const CalculationDetails = lazy(() => import('./pages/CalculationDetails').then((m) => ({ default: m.CalculationDetails })))
@@ -56,8 +58,6 @@ const BusinessProfilePage = lazy(() => import('./pages/BusinessProfilePage').the
 const StaffPerformancePage = lazy(() => import('./pages/StaffPerformancePage').then((m) => ({ default: m.StaffPerformancePage })))
 const OrderProfitAnalyticsPage = lazy(() => import('./pages/OrderProfitAnalyticsPage').then((m) => ({ default: m.OrderProfitAnalyticsPage })))
 const OrderPipelinePage = lazy(() => import('./pages/OrderPipelinePage').then((m) => ({ default: m.OrderPipelinePage })))
-const CadDrawingsPage = lazy(() => import('./pages/CadDrawingsPage').then((m) => ({ default: m.CadDrawingsPage })))
-const CadLayoutPage = lazy(() => import('./pages/CadLayoutPage').then((m) => ({ default: m.CadLayoutPage })))
 import { Logo } from './Screens'
 import { Icon, Spinner, useCopy, useSavePulse, useUI } from './ui'
 import { NotificationsModal } from './ui/NotificationsModal'
