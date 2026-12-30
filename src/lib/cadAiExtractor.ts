@@ -36,6 +36,13 @@ export interface AiExtractedDoor {
   gap: number
 }
 
+export interface AiExtractedTargetArea {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
 export interface AiExtractedPlan {
   planName?: string
   roomX: number
@@ -43,6 +50,7 @@ export interface AiExtractedPlan {
   roomH: number
   doors: AiExtractedDoor[]
   pillars: PillarSpec[]
+  targetArea?: AiExtractedTargetArea
   notes?: string
 }
 
@@ -52,6 +60,7 @@ export interface AiExtractedCadRoom {
   roomH: number
   doors: AiExtractedDoor[]
   pillars: PillarSpec[]
+  targetArea?: AiExtractedTargetArea
   plans?: AiExtractedPlan[]
   clientName?: string
   drawingName?: string
@@ -116,6 +125,17 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
       }))
       .filter((p: PillarSpec) => p.w > 0 && p.h > 0)
 
+    const rawTa = src?.targetArea
+    const targetArea: AiExtractedTargetArea | undefined =
+      rawTa && typeof rawTa === 'object' && toPosInt(rawTa.w, 0) > 0 && toPosInt(rawTa.h, 0) > 0
+        ? {
+            x: toPosInt(rawTa.x, 0),
+            y: toPosInt(rawTa.y, 0),
+            w: toPosInt(rawTa.w, 0),
+            h: toPosInt(rawTa.h, 0),
+          }
+        : undefined
+
     return {
       planName: typeof src?.planName === 'string' && src.planName.trim() ? src.planName.trim() : fallbackName,
       roomX,
@@ -123,6 +143,7 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
       roomH,
       doors,
       pillars,
+      targetArea,
       notes: typeof src?.notes === 'string' ? src.notes.trim() : undefined,
     }
   }
@@ -145,6 +166,7 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
     roomH: primary.roomH,
     doors: primary.doors,
     pillars: primary.pillars,
+    targetArea: primary.targetArea,
     plans,
     clientName: typeof parsed.clientName === 'string' ? parsed.clientName.trim() : undefined,
     drawingName: typeof parsed.drawingName === 'string' ? parsed.drawingName.trim() : undefined,
@@ -165,6 +187,7 @@ Coordinate system per plan (in the oriented upright PLAN view, inner clear walls
 - Walls: "left" (x=0), "right" (x=roomX), "bottom" (y=0), "top" (y=roomY). Offset is measured in mm from 0 along that wall.
 - Doors: any angled door leaf triangle, swing arc, or door gap on a perimeter wall -> swing "inward", "double_inward", or "outward" (default width 900 mm if unlabelled). Note exact corner (e.g. top-right corner of top wall vs bottom-right).
 - Pillars / Columns / Obstructions: CRITICAL — verify WHICH wall the distance arrow is measured from! For example, if a door is at the TOP edge and a "15 ft" distance is measured upward from the BOTTOM edge to a box marked "pillar", then pillar y = 15 ft = 4572 mm (opposite end from the door, NOT 15 ft from the top door wall!). Default ~450x450 mm if exact column size isn't written.
+- Sub-Area / Partial Compactor Zone: If the drawing marks a specific hatched/shaded sub-zone OR the user prompt specifies a partial area inside the room (e.g. "room 9ft x 12ft, compactor only in 5ft x 12ft left"), ALSO output "targetArea": { "x": <mm>, "y": <mm>, "w": <mm>, "h": <mm> }. Otherwise omit targetArea or set null.
 
 If there are multiple pages or separate rooms/options (e.g. Plan A on page 1, Plan B on page 2), include ALL of them inside "plans" AND mirror Plan A at the top level.
 Return STRICT JSON ONLY:
@@ -174,6 +197,7 @@ Return STRICT JSON ONLY:
   "roomH": <integer mm or 0>,
   "doors": [{ "wall": "left"|"right"|"top"|"bottom", "offset": <mm>, "width": <mm>, "swing": "inward"|"double_inward"|"outward", "gap": 150 }],
   "pillars": [{ "x": <mm>, "y": <mm>, "w": <mm>, "h": <mm>, "label": "P1" }],
+  "targetArea": null,
   "plans": [
     {
       "planName": "Plan A",
@@ -201,11 +225,15 @@ export async function extractRoomLayoutWithGemini(
   file: File,
   apiKey: string,
   preferredModel?: string,
+  userInstruction?: string,
 ): Promise<AiExtractedCadRoom> {
   const cleanKey = apiKey.trim()
   if (!cleanKey) {
     throw new Error('Please enter your Gemini API key first.')
   }
+  const extraPrompt = userInstruction && userInstruction.trim()
+    ? `\n\nUSER REQUIREMENT / TARGET AREA:\n${userInstruction.trim()}`
+    : ''
 
   const mimeType =
     file.type && (file.type.startsWith('image/') || file.type === 'application/pdf')
@@ -232,7 +260,7 @@ export async function extractRoomLayoutWithGemini(
             {
               role: 'user',
               parts: [
-                { text: FLOOR_PLAN_EXTRACTION_PROMPT },
+                { text: FLOOR_PLAN_EXTRACTION_PROMPT + extraPrompt },
                 { inlineData: { mimeType, data: base64Data } },
               ],
             },

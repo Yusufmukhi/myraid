@@ -391,3 +391,124 @@ export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y
 
   return null
 }
+
+export type AreaAnchorSide = 'auto' | 'left' | 'right' | 'top' | 'bottom' | 'center'
+
+export interface ParsedAreaCommandResult {
+  ok: boolean
+  roomW?: number
+  roomL?: number
+  zoneRect?: { x: number; y: number; w: number; h: number }
+  anchorUsed: AreaAnchorSide
+  reason?: string
+}
+
+function toMmValue(rawVal: number, unit: string | undefined, fallbackUnit: 'ft' | 'mm'): number {
+  const u = (unit || '').toLowerCase().trim()
+  if (u === 'ft' || u === 'feet' || u === 'foot' || u === "'") return Math.round(rawVal * 304.8)
+  if (u === 'm') return Math.round(rawVal * 1000)
+  if (u === 'cm') return Math.round(rawVal * 10)
+  if (u === 'mm') return Math.round(rawVal)
+  return fallbackUnit === 'ft' || rawVal <= 65 ? Math.round(rawVal * 304.8) : Math.round(rawVal)
+}
+
+export function parseRoomAndAreaCommand(
+  input: string,
+  curRoomW: number,
+  curRoomL: number,
+  preferredAnchor: AreaAnchorSide = 'auto',
+): ParsedAreaCommandResult {
+  const raw = String(input || '').trim()
+  if (!raw) {
+    return { ok: false, anchorUsed: preferredAnchor, reason: 'Enter size like "5ft*12ft left" or "room 9ft*12ft only 5ft*12ft".' }
+  }
+
+  const lower = raw.toLowerCase()
+  const pairRegex = /(\d+(?:\.\d+)?)\s*(ft|feet|foot|'|mm|cm|m)?\s*(?:x|×|\*|by)\s*(\d+(?:\.\d+)?)\s*(ft|feet|foot|'|mm|cm|m)?/gi
+  const pairs: Array<{ w: number; h: number; idx: number }> = []
+  let m: RegExpExecArray | null
+  while ((m = pairRegex.exec(raw)) !== null) {
+    const v1 = parseFloat(m[1])
+    const v2 = parseFloat(m[3])
+    if (!Number.isFinite(v1) || !Number.isFinite(v2) || v1 <= 0 || v2 <= 0) continue
+    const u1 = m[2]
+    const u2 = m[4]
+    const fb: 'ft' | 'mm' = (u1 || u2 || '').toLowerCase().includes('ft') || (u1 || u2) === "'" ? 'ft' : v1 <= 65 && v2 <= 65 ? 'ft' : 'mm'
+    pairs.push({
+      w: toMmValue(v1, u1 || u2, fb),
+      h: toMmValue(v2, u2 || u1, fb),
+      idx: m.index,
+    })
+  }
+
+  if (pairs.length === 0) {
+    return { ok: false, anchorUsed: preferredAnchor, reason: 'Could not find dimensions (examples: "5ft * 12ft", "5x12 ft right", "room 9ft*12ft area 5ft*12ft").' }
+  }
+
+  let anchor: AreaAnchorSide = preferredAnchor
+  if (anchor === 'auto') {
+    if (/\bright\b/.test(lower)) anchor = 'right'
+    else if (/\bleft\b/.test(lower)) anchor = 'left'
+    else if (/\btop\b|\bup\b/.test(lower)) anchor = 'top'
+    else if (/\bbottom\b|\bbot\b|\bdown\b/.test(lower)) anchor = 'bottom'
+    else if (/\bcenter\b|\bcentre\b|\bmiddle\b/.test(lower)) anchor = 'center'
+  }
+
+  let roomW = curRoomW > 0 ? Math.round(curRoomW) : undefined
+  let roomL = curRoomL > 0 ? Math.round(curRoomL) : undefined
+  let targetPair: { w: number; h: number } | null = null
+
+  if (pairs.length >= 2) {
+    roomW = pairs[0].w
+    roomL = pairs[0].h
+    targetPair = { w: pairs[1].w, h: pairs[1].h }
+  } else {
+    const p = pairs[0]
+    if (roomW && roomL && roomW > 0 && roomL > 0 && !/\broom\s+size\b|\bfull\s+room\b/i.test(lower)) {
+      targetPair = { w: p.w, h: p.h }
+    } else {
+      roomW = p.w
+      roomL = p.h
+    }
+  }
+
+  if (!targetPair || !roomW || !roomL) {
+    return { ok: true, roomW, roomL, anchorUsed: anchor }
+  }
+
+  // Fit targetPair cleanly inside (roomW, roomL), auto-swapping if rotated dimensions fit cleanly
+  let zw = targetPair.w
+  let zh = targetPair.h
+  if ((zw > roomW + 50 || zh > roomL + 50) && zh <= roomW + 50 && zw <= roomL + 50) {
+    const tmp = zw
+    zw = zh
+    zh = tmp
+  }
+  zw = Math.max(600, Math.min(roomW, zw))
+  zh = Math.max(600, Math.min(roomL, zh))
+
+  let x = 0
+  let y = 0
+  const effAnchor: AreaAnchorSide = anchor === 'auto' ? 'left' : anchor
+  if (effAnchor === 'right') {
+    x = Math.max(0, roomW - zw)
+    y = 0
+  } else if (effAnchor === 'top') {
+    x = 0
+    y = Math.max(0, roomL - zh)
+  } else if (effAnchor === 'center') {
+    x = Math.max(0, Math.round((roomW - zw) / 2))
+    y = Math.max(0, Math.round((roomL - zh) / 2))
+  } else {
+    x = 0
+    y = 0
+  }
+
+  return {
+    ok: true,
+    roomW,
+    roomL,
+    zoneRect: { x, y, w: zw, h: zh },
+    anchorUsed: effAnchor,
+  }
+}

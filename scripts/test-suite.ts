@@ -13455,6 +13455,103 @@ async function runAllTests() {
     logResult(182, 'Door Hinge Opening Direction (Left->Right vs Right->Left / Start vs End on All 4 Walls)', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 183: Quick Typed Area Parser ("9ft*12ft only 5ft*12ft left/right") & AI targetArea
+  // -------------------------------------------------------------------------
+  try {
+    const { parseRoomAndAreaCommand } = await import('../src/lib/cadSketchHelpers')
+    const { parseAiRoomJson } = await import('../src/lib/cadAiExtractor')
+    const { placeCompactorInDraggedArea } = await import('../src/lib/cadLayoutEngine')
+
+    const failures183: string[] = []
+
+    const cmdBoth = parseRoomAndAreaCommand('room 9ft * 12ft only 5ft * 12ft right', 0, 0)
+    if (
+      !cmdBoth.ok ||
+      cmdBoth.roomW !== 2743 ||
+      cmdBoth.roomL !== 3658 ||
+      !cmdBoth.zoneRect ||
+      cmdBoth.zoneRect.w !== 1524 ||
+      cmdBoth.zoneRect.h !== 3658 ||
+      cmdBoth.zoneRect.x !== 2743 - 1524
+    ) {
+      failures183.push(`Failed combined room+area parse: ${JSON.stringify(cmdBoth)}`)
+    }
+
+    const cmdExisting = parseRoomAndAreaCommand('5ft * 12ft left', 2743, 3658)
+    if (!cmdExisting.ok || !cmdExisting.zoneRect || cmdExisting.zoneRect.w !== 1524 || cmdExisting.zoneRect.x !== 0) {
+      failures183.push(`Failed existing room left-area parse: ${JSON.stringify(cmdExisting)}`)
+    }
+
+    // Swapped dimensions auto-fit cleanly inside 9ft x 12ft room + solve realistic compactor layout inside partial 5ft x 12ft zone
+    const cmdSwapped = parseRoomAndAreaCommand('12ft * 5ft', 2743, 3658)
+    if (!cmdSwapped.ok || !cmdSwapped.zoneRect || cmdSwapped.zoneRect.w !== 1524 || cmdSwapped.zoneRect.h !== 3658) {
+      failures183.push(`Failed swapped auto-fit parse: ${JSON.stringify(cmdSwapped)}`)
+    } else {
+      const placed = placeCompactorInDraggedArea(
+        cmdSwapped.zoneRect,
+        {
+          roomX: 2743,
+          roomY: 3658,
+          roomH: 2500,
+          doors: [],
+          pillars: [],
+          allowedBays: [915, 750],
+          autoBays: true,
+          autoUnits: true,
+          orientationPref: 'auto',
+          aisleSidePref: 'auto',
+          handleSidePref: 'auto',
+          handleGapMm: 800,
+          backGapMm: 100,
+          sffuDepth: 330,
+          dfmuDepth: 610,
+          sfmuDepth: 475,
+          endUnitPref: 'auto',
+          manualDfmuQty: 2,
+          compartmentsPref: 5,
+          walkingMm: 900,
+          trackCount: 2,
+          trackSideOffset: 400,
+          clientName: 'Partial Zone',
+          dwgNo: '183',
+        },
+        { lockDepths: true },
+      )
+      if (!placed.ok || !placed.best) {
+        failures183.push(`Realistic placement inside 5ft x 12ft partial zone failed: ${placed.reason}`)
+      }
+    }
+
+    const aiParsed = parseAiRoomJson(
+      JSON.stringify({
+        roomX: 2743,
+        roomY: 3658,
+        roomH: 2500,
+        doors: [],
+        pillars: [],
+        targetArea: { x: 0, y: 0, w: 1524, h: 3658 },
+      }),
+    )
+    if (!aiParsed.targetArea || aiParsed.targetArea.w !== 1524 || aiParsed.targetArea.h !== 3658) {
+      failures183.push('parseAiRoomJson dropped targetArea')
+    }
+
+    const cadSrc183 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc183.includes('handleApplyAreaCommand') || !cadSrc183.includes('areaCommandInput')) {
+      failures183.push('CadLayoutPage missing quick typed area command input')
+    }
+
+    if (failures183.length === 0) {
+      logResult(183, 'Quick Typed Area Parser ("9ft*12ft only 5ft*12ft left/right") & AI targetArea', 'PASSED',
+        'Verified ft/mm natural-language room + sub-area parsing, swapped auto-fit, realistic compactor placement inside 5ftx12ft of 9ftx12ft, and AI targetArea extraction.')
+    } else {
+      logResult(183, 'Quick Typed Area Parser ("9ft*12ft only 5ft*12ft left/right") & AI targetArea', 'FAILED', failures183.join(' | '))
+    }
+  } catch (e) {
+    logResult(183, 'Quick Typed Area Parser ("9ft*12ft only 5ft*12ft left/right") & AI targetArea', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

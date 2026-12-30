@@ -470,10 +470,13 @@ export function filesPerShelfForBay(bayW: number): number {
 }
 
 export function computeTrackPositions(systemSpan: number, trackCount = 2, sideOffset = 400): number[] {
-  const safeSide = Math.min(Math.max(100, sideOffset), Math.max(100, systemSpan * 0.4))
+  const count = Math.max(2, trackCount)
+  // Keep at least ~300mm track spread on 1-bay systems so default 400mm edge offset stays realistic (>=250mm spacing)
+  const minSpread = Math.max(300, (count - 1) * 260)
+  const maxSafeSide = Math.max(100, Math.floor((systemSpan - minSpread) / 2))
+  const safeSide = Math.min(Math.max(100, sideOffset), maxSafeSide)
   const first = safeSide
   const last = Math.max(first + 100, systemSpan - safeSide)
-  const count = Math.max(2, trackCount)
   const out: number[] = []
   for (let i = 0; i < count; i++) {
     out.push(Math.round(first + ((last - first) * i) / (count - 1)))

@@ -39,6 +39,7 @@ import {
 } from '../../lib/cadLayoutEngine'
 import {
   applyOrthoConstraint,
+  AreaAnchorSide,
   CadHitPart,
   CadViewKey,
   collectSnapPoints,
@@ -48,6 +49,7 @@ import {
   hitTestCadViewBox,
   hitTestSketchEntity,
   moveSketchEntity,
+  parseRoomAndAreaCommand,
   pointAlongDirection,
   SnapPoint,
 } from '../../lib/cadSketchHelpers'
@@ -314,6 +316,8 @@ export function CadLayoutPage({
   const [showGeminiKey, setShowGeminiKey] = useState(false)
   const [aiExtracting, setAiExtracting] = useState(false)
   const [aiSummaryNote, setAiSummaryNote] = useState<string | null>(null)
+  const [areaCommandInput, setAreaCommandInput] = useState<string>('')
+  const [areaAnchorPref, setAreaAnchorPref] = useState<AreaAnchorSide>('auto')
   const [inspectorTab, setInspectorTab] = useState<'room' | 'layout' | 'layers'>('room')
   const [showFaceDepthEditor, setShowFaceDepthEditor] = useState<boolean>(false)
   const [sameRoomMode, setSameRoomMode] = useState<boolean>(() => Boolean(initialRestoredSession?.sameRoomMode))
@@ -574,6 +578,84 @@ export function CadLayoutPage({
     [activeSys, optimizeSystemToMaxFiles, updateActiveSys, toast],
   )
 
+  const otherPeerBoxesRef = useRef<PillarSpec[]>([])
+
+  const applyAreaToSystem = useCallback(
+    (baseSys: CadSystemState, rawRoomW: number, rawRoomL: number, rawZone: RoomZoneRect, cName?: string, dNo?: string, dName?: string) => {
+      const preparedSys: CadSystemState = {
+        ...baseSys,
+        roomX: String(rawRoomW),
+        roomY: String(rawRoomL),
+        zoneUnplaced: false,
+        zoneRect: rawZone,
+        selectedRankIdx: 0,
+      }
+      const otherPeerBoxes: PillarSpec[] = otherPeerBoxesRef.current
+      const rawParams = buildParamsForSystem(preparedSys, cName ?? clientName, dNo ?? dwgNo, isMultiSystem, dName ?? drawingName)
+      const placed = placeCompactorInDraggedArea(rawZone, { ...rawParams, otherSystemBoxes: otherPeerBoxes }, { lockDepths: true })
+      if (placed.ok && placed.best && placed.zoneRect) {
+        const best = placed.best
+        const finalZr = placed.zoneRect
+        const bestDfmuDepth = best.units.find((u) => u.type.startsWith('DFMU'))?.depth
+        updateActiveSys({
+          ...preparedSys,
+          zoneRect: finalZr,
+          autoBays: false,
+          manualBayWidths: best.bayWidths.map(String),
+          autoUnits: false,
+          manualDfmuQty: String(best.dfmuCount),
+          dfmuDepth: String(bestDfmuDepth || preparedSys.dfmuDepth || '610'),
+          orientationPref: best.orientation,
+          aisleSidePref: best.aisleSide,
+          splitParts: String(best.splitParts || 1),
+          splitAtPillarAsDffu: best.splitAtPillarAsDffu,
+          usePostPillarSpace: best.usePostPillarSpace,
+          handleSidePref: best.handleSide,
+          endUnitPref: best.endTypeMode,
+          selectedRankIdx: 0,
+        })
+        toast(`✓ Generated ${best.bodies} Body (${best.approxFiles} Files) inside ${finalZr.w}×${finalZr.h} mm of ${rawRoomW}×${rawRoomL} mm room.`)
+        return true
+      }
+      const { nextSys, best } = optimizeSystemToMaxFiles(preparedSys, { lockDepths: true }, cName ?? clientName, dNo ?? dwgNo, dName ?? drawingName)
+      updateActiveSys(nextSys)
+      if (best) toast(`✓ Placed ${best.bodies} Body inside ${rawZone.w}×${rawZone.h} mm area.`)
+      else toast(placed.reason || `Area ${rawZone.w}×${rawZone.h} mm set — adjust depth or clearance if needed.`, 'err')
+      return false
+    },
+    [clientName, dwgNo, isMultiSystem, drawingName, optimizeSystemToMaxFiles, updateActiveSys, toast],
+  )
+
+  const handleApplyAreaCommand = useCallback(
+    (overrideText?: string, overrideAnchor?: AreaAnchorSide) => {
+      const txt = (overrideText ?? areaCommandInput).trim()
+      const anchor = overrideAnchor ?? areaAnchorPref
+      const curW = parseNonNeg(activeSys.roomX, 0)
+      const curL = parseNonNeg(activeSys.roomY, 0)
+      const parsedCmd = parseRoomAndAreaCommand(txt, curW, curL, anchor)
+      if (!parsedCmd.ok) {
+        toast(parsedCmd.reason || 'Enter size like "5ft*12ft left" or "room 9ft*12ft only 5ft*12ft".', 'err')
+        return
+      }
+      const rW = parsedCmd.roomW ?? curW
+      const rL = parsedCmd.roomL ?? curL
+      if (parsedCmd.zoneRect && rW > 0 && rL > 0) {
+        applyAreaToSystem(activeSys, rW, rL, parsedCmd.zoneRect)
+      } else if (rW > 0 && rL > 0) {
+        const nextSys: CadSystemState = {
+          ...activeSys,
+          roomX: String(rW),
+          roomY: String(rL),
+          zoneUnplaced: false,
+          zoneRect: undefined,
+          selectedRankIdx: 0,
+        }
+        applyBestMaxCapacityLayout(nextSys, {})
+      }
+    },
+    [areaCommandInput, areaAnchorPref, activeSys, applyAreaToSystem, applyBestMaxCapacityLayout, toast],
+  )
+
   const handleAiFloorPlanUpload = async (file: File) => {
     const key = geminiKeyInput.trim()
     if (!key) {
@@ -584,7 +666,7 @@ export function CadLayoutPage({
     setAiExtracting(true)
     setAiSummaryNote(null)
     try {
-      const extracted = await extractRoomLayoutWithGemini(file, key)
+      const extracted = await extractRoomLayoutWithGemini(file, key, undefined, areaCommandInput.trim() || undefined)
       const nextClient = extracted.clientName && !clientName.trim() ? extracted.clientName : clientName
       const nextDwgName = extracted.drawingName && !drawingName.trim() ? extracted.drawingName : drawingName
       if (extracted.clientName && !clientName.trim()) setClientName(extracted.clientName)
@@ -658,10 +740,18 @@ export function CadLayoutPage({
         autoBays: true,
         autoUnits: true,
       }
+      const cmdArea = areaCommandInput.trim() && extracted.roomX > 0 && extracted.roomY > 0
+        ? parseRoomAndAreaCommand(areaCommandInput.trim(), extracted.roomX, extracted.roomY, areaAnchorPref).zoneRect
+        : undefined
+      const effectiveZone = extracted.targetArea || cmdArea
       setAiSummaryNote(
-        `Room ${extracted.roomX}×${extracted.roomY}${extracted.roomH ? `×${extracted.roomH}` : ''} mm · ${extracted.doors.length} door(s) · ${extracted.pillars.length} pillar(s)${extracted.notes ? ` — ${extracted.notes}` : ''}`,
+        `Room ${extracted.roomX}×${extracted.roomY}${extracted.roomH ? `×${extracted.roomH}` : ''} mm${effectiveZone ? ` → Area ${effectiveZone.w}×${effectiveZone.h} mm` : ''} · ${extracted.doors.length} door(s) · ${extracted.pillars.length} pillar(s)${extracted.notes ? ` — ${extracted.notes}` : ''}`,
       )
-      applyBestMaxCapacityLayout(nextSys, {}, nextClient, dwgNo, nextDwgName)
+      if (effectiveZone && extracted.roomX > 0 && extracted.roomY > 0) {
+        applyAreaToSystem(nextSys, extracted.roomX, extracted.roomY, effectiveZone, nextClient, dwgNo, nextDwgName)
+      } else {
+        applyBestMaxCapacityLayout(nextSys, {}, nextClient, dwgNo, nextDwgName)
+      }
     } catch (err) {
       toast(`AI floor-plan read failed: ${(err as Error).message}`, 'err')
     } finally {
@@ -776,6 +866,26 @@ export function CadLayoutPage({
   const activeBundle = allSystemLayouts[safeSysIdx] || allSystemLayouts[0]
   const rankedLayouts = activeBundle?.ranked || []
   const chosen = activeBundle?.chosen
+  otherPeerBoxesRef.current = sameRoomMode
+    ? allSystemLayouts
+        .filter((_, oIdx) => oIdx !== safeSysIdx && !allSystemLayouts[oIdx]?.sys.zoneUnplaced)
+        .map((b): PillarSpec | null => {
+          const us = b.chosen?.positionedUnits || []
+          if (us.length > 0) {
+            const ux1 = Math.min(...us.map((u) => u.x1))
+            const uy1 = Math.min(...us.map((u) => u.y1))
+            return {
+              x: ux1,
+              y: uy1,
+              w: Math.max(...us.map((u) => u.x2)) - ux1,
+              h: Math.max(...us.map((u) => u.y2)) - uy1,
+              label: b.sys.systemName,
+            }
+          }
+          return b.sys.zoneRect ? { ...b.sys.zoneRect, label: b.sys.systemName } : null
+        })
+        .filter((z): z is PillarSpec => Boolean(z))
+    : []
 
   const hasRoom = parseNonNeg(activeSys.roomX, 0) > 0 && parseNonNeg(activeSys.roomY, 0) > 0
 
@@ -3307,6 +3417,62 @@ export function CadLayoutPage({
                   <strong>AI Detected:</strong> {aiSummaryNote}
                 </div>
               )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  <input
+                    className="cad-input"
+                    style={{ flex: 1, fontSize: 11, background: '#fff', height: 26, padding: '2px 7px' }}
+                    placeholder="Write area e.g. 5ft*12ft left or room 9ft*12ft only 5ft*12ft"
+                    value={areaCommandInput}
+                    onChange={(e) => setAreaCommandInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && areaCommandInput.trim()) {
+                        e.preventDefault()
+                        handleApplyAreaCommand()
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn primary xs"
+                    style={{ fontSize: 10.5, height: 26, whiteSpace: 'nowrap' }}
+                    disabled={!areaCommandInput.trim()}
+                    onClick={() => handleApplyAreaCommand()}
+                    title="Create / place compactor inside the typed room or partial area size"
+                  >
+                    ⚡ Apply
+                  </button>
+                </div>
+                {(hasRoom || areaCommandInput.trim()) && (
+                  <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className="tiny muted" style={{ fontSize: 10 }}>Side:</span>
+                    {(['auto', 'left', 'right', 'top', 'bottom'] as AreaAnchorSide[]).map((side) => (
+                      <button
+                        key={side}
+                        type="button"
+                        className={areaAnchorPref === side ? 'btn primary xs' : 'btn ghost xs'}
+                        style={{ fontSize: 9.5, padding: '1px 5px', height: 19, textTransform: 'capitalize' }}
+                        onClick={() => {
+                          setAreaAnchorPref(side)
+                          if (areaCommandInput.trim()) handleApplyAreaCommand(areaCommandInput, side)
+                        }}
+                      >
+                        {side}
+                      </button>
+                    ))}
+                    {activeSys.zoneRect && (
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 9.5, padding: '1px 5px', height: 19, marginLeft: 'auto', color: '#475569' }}
+                        onClick={() => updateActiveSys({ zoneUnplaced: false, zoneRect: undefined, selectedRankIdx: 0 })}
+                      >
+                        Full Room
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Segmented Studio Inspector Tabs */}
