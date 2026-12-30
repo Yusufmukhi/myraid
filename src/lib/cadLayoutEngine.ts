@@ -4426,16 +4426,16 @@ export function buildCompactorDxfString(
   }
 
   // Full-Height 3D Drive Mechanism Cover Box on Right Side Cladding (trolley base zTr -> top zT+20, Black/White color 7)
-  const covD1 = Math.max(95, Math.round(dFull * 0.5 - 86))
-  const covD2 = Math.min(dFull - 95, covD1 + 172)
+  const covD1 = Math.max(85, Math.round(dFull * 0.5 - 60))
+  const covD2 = Math.min(dFull - 85, covD1 + 120)
   const covZ1 = zTr
   const covZ2 = zT + 18
   const covOut = 48
   dxf.polyline([iso(-covOut, covD1, covZ1), iso(-covOut, covD2, covZ1), iso(-covOut, covD2, covZ2), iso(-covOut, covD1, covZ2)], 'TRACKS', true, 7)
   dxf.polyline([iso(0, covD1, covZ1), iso(-covOut, covD1, covZ1), iso(-covOut, covD1, covZ2), iso(0, covD1, covZ2)], 'TRACKS', false, 7)
   dxf.polyline([iso(-covOut, covD1, covZ2), iso(0, covD1, covZ2), iso(0, covD2, covZ2), iso(-covOut, covD2, covZ2)], 'TRACKS', false, 7)
-  dxf.line(...iso(-covOut, covD1 + 26, covZ1), ...iso(-covOut, covD1 + 26, covZ2), 'TRACKS', 7)
-  dxf.line(...iso(-covOut, covD2 - 18, covZ1), ...iso(-covOut, covD2 - 18, covZ2), 'TRACKS', 7)
+  dxf.line(...iso(-covOut, covD1 + 18, covZ1), ...iso(-covOut, covD1 + 18, covZ2), 'TRACKS', 7)
+  dxf.line(...iso(-covOut, covD2 - 14, covZ1), ...iso(-covOut, covD2 - 14, covZ2), 'TRACKS', 7)
 
   // True 3D Isometric 3-Spoke Rotating Handle on Drive Mechanism Cover (aligned in d-z plane)
   const hCenterZ = zB + Math.round(cfg.bodyHeightMm * 0.27)
@@ -4459,56 +4459,81 @@ export function buildCompactorDxfString(
     dxf.circle(tip[0], tip[1], 13, 'TRACKS', 7)
   }
 
-  // Dual Index Holder Pockets cleanly positioned at mid-upper height (crisp double-bevel frames)
-  const idxZ1 = zB + Math.round(cfg.bodyHeightMm * 0.48)
-  const idxZ2 = idxZ1 + 180
-  const idxFront1 = Math.max(16, covD1 - 140)
-  const idxFront2 = Math.max(idxFront1 + 78, covD1 - 24)
-  dxf.polyline([iso(-6, idxFront1, idxZ1), iso(-6, idxFront2, idxZ1), iso(-6, idxFront2, idxZ2), iso(-6, idxFront1, idxZ2)], 'TEXT', true, 7)
-  dxf.polyline([iso(-6, idxFront1 + 16, idxZ1 + 16), iso(-6, idxFront2 - 16, idxZ1 + 16), iso(-6, idxFront2 - 16, idxZ2 - 16), iso(-6, idxFront1 + 16, idxZ2 - 16)], 'TEXT', true, 7)
-  const idxBack1 = Math.min(dFull - 105, covD2 + 24)
-  const idxBack2 = Math.min(dFull - 16, idxBack1 + 112)
-  if (idxBack2 - idxBack1 >= 60) {
-    dxf.polyline([iso(-6, idxBack1, idxZ1), iso(-6, idxBack2, idxZ1), iso(-6, idxBack2, idxZ2), iso(-6, idxBack1, idxZ2)], 'TEXT', true, 7)
-    dxf.polyline([iso(-6, idxBack1 + 16, idxZ1 + 16), iso(-6, idxBack2 - 16, idxZ1 + 16), iso(-6, idxBack2 - 16, idxZ2 - 16), iso(-6, idxBack1 + 16, idxZ2 - 16)], 'TEXT', true, 7)
+  // Dual Index Holder Pockets symmetrically centered on left & right halves of side cladding (exact reference bezel + slot)
+  const drawIndexPocket = (dA: number, dB: number, zA: number, zBtm: number) => {
+    dxf.polyline([iso(-6, dA, zA), iso(-6, dB, zA), iso(-6, dB, zBtm), iso(-6, dA, zBtm)], 'TEXT', true, 7)
+    dxf.polyline([iso(-6, dA + 4, zA + 4), iso(-6, dB - 4, zA + 4), iso(-6, dB - 4, zBtm - 4), iso(-6, dA + 4, zBtm - 4)], 'TEXT', true, 7)
+    dxf.polyline([iso(-6, dA + 20, zA + 22), iso(-6, dB - 20, zA + 22), iso(-6, dB - 20, zBtm - 22), iso(-6, dA + 20, zBtm - 22)], 'TEXT', true, 7)
+  }
+  const idxZ1 = zB + Math.round(cfg.bodyHeightMm * 0.46)
+  const idxZ2 = idxZ1 + 228
+  const idxFrontW = Math.max(72, Math.min(136, Math.round(covD1 * 0.56)))
+  const idxFront1 = Math.max(22, Math.round((covD1 - idxFrontW) * 0.5))
+  const idxFront2 = idxFront1 + idxFrontW
+  drawIndexPocket(idxFront1, idxFront2, idxZ1, idxZ2)
+
+  const rightClr = Math.max(0, dFull - covD2)
+  const idxBackW = Math.max(72, Math.min(136, Math.round(rightClr * 0.56)))
+  const idxBack1 = Math.min(dFull - idxBackW - 22, covD2 + Math.round((rightClr - idxBackW) * 0.5))
+  const idxBack2 = idxBack1 + idxBackW
+  if (idxBack2 - idxBack1 >= 60 && idxBack2 < dFull - 8) {
+    drawIndexPocket(idxBack1, idxBack2, idxZ1, idxZ2)
   }
 
-  // Clean Stair-Stepped 45° Diagonal Callouts Matching User Reference (Index, Mechanism Box, Handle, Shelf, Trolley, Track)
+  // Clean Stair-Stepped 45° Diagonal Callouts with Solid Arrowheads Matching User Reference (Index, Mechanism Box, Handle, Shelf, Trolley, Track)
+  const drawIsoLeader = (tipPt: [number, number], endPt: [number, number], labelTxt: string) => {
+    const dx = endPt[0] - tipPt[0]
+    const dy = endPt[1] - tipPt[1]
+    const len = Math.max(1, Math.hypot(dx, dy))
+    const ux = dx / len
+    const uy = dy / len
+    const px = -uy
+    const py = ux
+    const aLen = 68
+    const aHalf = 19
+    dxf.line(tipPt[0], tipPt[1], endPt[0], endPt[1], 'TEXT', 7)
+    dxf.solidTriangle(
+      tipPt[0],
+      tipPt[1],
+      tipPt[0] + ux * aLen + px * aHalf,
+      tipPt[1] + uy * aLen + py * aHalf,
+      tipPt[0] + ux * aLen - px * aHalf,
+      tipPt[1] + uy * aLen - py * aHalf,
+      'TEXT',
+      7,
+    )
+    dxf.text(endPt[0] + 24, endPt[1], labelTxt, 90, 'TEXT', { color: 7, vAlign: 2 })
+  }
+
   const rightMostIsoX = Math.max(iso(0, dFull, zB)[0], isoHub[0])
   const idxBackX = rightMostIsoX + 680
-  const isoIdxPt = iso(-6, idxBack2 > idxBack1 + 50 ? (idxBack1 + idxBack2) * 0.5 : (idxFront1 + idxFront2) * 0.5, (idxZ1 + idxZ2) * 0.5)
+  const isoIdxPt = iso(-6, idxBack2 > idxBack1 + 50 ? idxBack2 - 14 : idxFront2 - 14, (idxZ1 + idxZ2) * 0.5)
   const cY1 = isoIdxPt[1] - 620
-  dxf.line(isoIdxPt[0], isoIdxPt[1], idxBackX, cY1, 'TEXT', 7)
-  dxf.text(idxBackX + 20, cY1, 'Index', 88, 'TEXT', { color: 7, vAlign: 2 })
+  drawIsoLeader(isoIdxPt, [idxBackX, cY1], 'Index')
 
   const isoMechPt = iso(-covOut, covD2, zB + cfg.bodyHeightMm * 0.40)
   const cX2 = Math.max(rightMostIsoX + 560, isoMechPt[0] + 620)
   const cY2 = Math.min(cY1 - 260, isoMechPt[1] - 600)
-  dxf.line(isoMechPt[0], isoMechPt[1], cX2, cY2, 'TEXT', 7)
-  dxf.text(cX2 + 20, cY2, 'Mechanism Box', 88, 'TEXT', { color: 7, vAlign: 2 })
+  drawIsoLeader(isoMechPt, [cX2, cY2], 'Mechanism Box')
 
   const cX3 = Math.max(cX2 - 70, isoHub[0] + 640)
   const cY3 = Math.min(cY2 - 260, isoHub[1] - 600)
-  dxf.line(isoHub[0], isoHub[1], cX3, cY3, 'TEXT', 7)
-  dxf.text(cX3 + 20, cY3, 'Handle', 88, 'TEXT', { color: 7, vAlign: 2 })
+  drawIsoLeader(isoHub, [cX3, cY3], 'Handle')
 
   const isoShelfPt = iso(Math.min(Math.round(bayWidths[0] * 0.55), 420), 0, zB + cfg.compartmentPitchMm * 1.45)
   const cX4 = Math.min(cX3 - 120, Math.max(isoShelfPt[0] + 720, rightMostIsoX + 220))
   const cY4 = Math.min(cY3 - 260, isoShelfPt[1] - 680)
-  dxf.line(isoShelfPt[0], isoShelfPt[1], cX4, cY4, 'TEXT', 7)
-  dxf.text(cX4 + 20, cY4, 'Shelf', 88, 'TEXT', { color: 7, vAlign: 2 })
+  drawIsoLeader(isoShelfPt, [cX4, cY4], 'Shelf')
 
   const isoBasePt = iso(0, Math.round(dFull * 0.16), Math.round(zTr + cfg.baseHeightMm * 0.5))
   const cX5 = Math.max(isoBasePt[0] + 460, cX4 - 110)
   const cY5 = Math.min(cY4 - 260, isoBasePt[1] - 340)
-  dxf.line(isoBasePt[0], isoBasePt[1], cX5, cY5, 'TEXT', 7)
-  dxf.text(cX5 + 20, cY5, 'Trolley', 88, 'TEXT', { color: 7, vAlign: 2 })
+  drawIsoLeader(isoBasePt, [cX5, cY5], 'Trolley')
 
-  const isoTrackPt = iso(railPositions[0], -280, 0)
+  const isoTrackPt = iso(railPositions[0], -Math.round(isoTrackProj * 0.44), 0)
   const cX6 = Math.max(isoTrackPt[0] + 380, Math.min(cX5 - 440, isoBasePt[0] - 80))
   const cY6 = Math.min(cY5, isoTrackPt[1] - 240)
-  dxf.line(isoTrackPt[0], isoTrackPt[1], cX6, cY6, 'TEXT', 7)
-  dxf.text(cX6 + 20, cY6, 'Track', 88, 'TEXT', { color: 7, vAlign: 2 })
+  drawIsoLeader(isoTrackPt, [cX6, cY6], 'Track')
 
   // Oblique 30° Isometric Architectural Dimension Helper (Red extension/dim lines + ticks, Black/White label)
   const isoDim = (pA: [number, number], pB: [number, number], offX: number, offY: number, label: string, txtH = 85) => {

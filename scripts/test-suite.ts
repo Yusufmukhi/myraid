@@ -13301,6 +13301,12 @@ async function runAllTests() {
           failures181.push(`Missing Isometric/Elevation dimension text: ${expectedVal}`)
         }
       }
+      // 4) Dual nested Index pockets (>=6 TEXT polylines for 2x3 nested frames) and 6 filled leader arrowheads (SOLID on TEXT layer)
+      const idxFrames = parsedOut.entities.filter((e) => e.type === 'POLYLINE' && e.layer === 'TEXT' && e.color === 7 && e.closed && e.pts.length === 4)
+      const leaderArrows = parsedOut.entities.filter((e) => e.type === 'SOLID' && e.layer === 'TEXT' && e.color === 7)
+      if (idxFrames.length < 6 || leaderArrows.length < 6) {
+        failures181.push(`Expected >=6 nested Index frames & 6 leader arrowheads, got frames=${idxFrames.length}, arrows=${leaderArrows.length}`)
+      }
     }
 
     if (failures181.length === 0) {
