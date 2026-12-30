@@ -2952,79 +2952,89 @@ export function buildCompactorDxfString(
     dxf.circle(...p(85, 0), 10, 'TEXT', 2)
   }
 
-  // Side-profile standing operator in Front Elevation reaching to turn the handle (exact silhouette from PLAN_LAYOUT_1940 / 1935)
+  // Side-profile standing operator in Front Elevation reaching to turn the handle (clean slender architectural silhouette matching RAJLAXMI / PLAN_LAYOUT_1726)
   const drawOperatorElevation = (footX: number, floorY: number, handX: number, handY: number) => {
-    const sc = Math.min(1.12, Math.max(0.84, cfg.heightMm / 2200))
+    const sc = Math.min(1.1, Math.max(0.84, cfg.heightMm / 2200))
     const p = (dx: number, dy: number): [number, number] => [footX + dx * sc, floorY + dy * sc]
-    // Front & rear shoes resting flat on floor + trouser outline
+    // Clean single-profile dress shoes + slender tapered trousers (facing left)
     dxf.polyline(
       [
-        p(145, 0),
-        p(335, 0),
-        p(325, 42),
-        p(270, 58),
-        p(262, 460),
-        p(250, 860),
-        p(445, 860),
-        p(452, 440),
-        p(435, 58),
-        p(485, 42),
-        p(510, 0),
-        p(355, 0),
-        p(348, 52),
-        p(352, 760),
+        p(168, 0),
+        p(312, 0),
+        p(306, 26),
+        p(268, 42),
+        p(252, 68),
+        p(248, 390),
+        p(238, 620),
+        p(252, 855),
+        p(408, 855),
+        p(418, 610),
+        p(405, 340),
+        p(395, 58),
+        p(446, 28),
+        p(456, 0),
+        p(322, 0),
+        p(320, 42),
+        p(330, 380),
+        p(326, 720),
       ],
       'COMPACTOR_UNITS',
       false,
       5,
     )
-    // Shirt / polo torso back, collar & front chest facing left
+    // Shoe welt + subtle knee/seam crease + belt line
+    dxf.line(...p(174, 18), ...p(298, 18), 'COMPACTOR_UNITS', 5)
+    dxf.line(...p(250, 855), ...p(408, 855), 'COMPACTOR_UNITS', 5)
+    dxf.line(...p(250, 885), ...p(408, 885), 'COMPACTOR_UNITS', 5)
+    // Slender collared dress shirt torso
     dxf.polyline(
       [
-        p(250, 860),
-        p(236, 1140),
-        p(232, 1340),
-        p(272, 1435),
-        p(292, 1465),
-        p(388, 1462),
-        p(445, 1365),
-        p(475, 1120),
-        p(452, 860),
-        p(250, 860),
+        p(250, 885),
+        p(244, 1080),
+        p(242, 1270),
+        p(268, 1385),
+        p(282, 1445),
+        p(362, 1442),
+        p(412, 1365),
+        p(424, 1185),
+        p(408, 885),
       ],
       'COMPACTOR_UNITS',
       false,
       5,
     )
-    // Belt band & rolled sleeve cuff
-    dxf.line(...p(245, 895), ...p(450, 895), 'COMPACTOR_UNITS', 5)
-    dxf.polyline([p(290, 1410), p(215, 1295), p(255, 1245), p(315, 1335)], 'COMPACTOR_UNITS', false, 5)
-    // Anatomical side-profile head facing left (chin, nose, brow, hair crown, nape)
+    // Crisp shirt collar fold & back shoulder sleeve cap
+    dxf.polyline([p(282, 1445), p(266, 1392), p(318, 1368), p(362, 1442)], 'COMPACTOR_UNITS', false, 5)
+    dxf.polyline([p(292, 1360), p(338, 1345), p(352, 1235), p(296, 1218), p(272, 1285)], 'COMPACTOR_UNITS', false, 5)
+    // Natural bent arm + forearm + fingers gripping the handle spoke
+    dxf.polyline([p(348, 1270), p(286, 1148), p(145, 1105), [handX + 18, handY + 14], [handX, handY + 6]], 'COMPACTOR_UNITS', false, 5)
+    dxf.polyline([p(296, 1218), p(252, 1112), p(138, 1068), [handX + 14, handY - 14], [handX, handY - 6]], 'COMPACTOR_UNITS', false, 5)
+    dxf.polyline([[handX + 10, handY + 10], [handX - 6, handY], [handX + 10, handY - 10]], 'COMPACTOR_UNITS', false, 5)
+    // Smooth architectural side-profile head facing left (chin, lips, nose, brow, rounded hair crown, ear, nape)
     dxf.polyline(
       [
-        p(295, 1462),
-        p(292, 1500),
-        p(256, 1508),
-        p(248, 1545),
-        p(235, 1562),
-        p(252, 1595),
-        p(258, 1648),
-        p(305, 1695),
-        p(375, 1692),
-        p(412, 1645),
-        p(408, 1560),
-        p(375, 1462),
+        p(284, 1445),
+        p(282, 1488),
+        p(250, 1495),
+        p(246, 1515),
+        p(252, 1525),
+        p(244, 1534),
+        p(230, 1546),
+        p(246, 1582),
+        p(250, 1625),
+        p(292, 1668),
+        p(356, 1662),
+        p(392, 1612),
+        p(386, 1525),
+        p(362, 1442),
       ],
       'COMPACTOR_UNITS',
       false,
       5,
     )
-    // Hairline detail
-    dxf.polyline([p(262, 1640), p(305, 1652), p(358, 1615), p(375, 1545), p(406, 1562)], 'COMPACTOR_UNITS', false, 5)
-    // Extended forearm gripping the 3-arm handle
-    dxf.polyline([p(230, 1272), p(115, 1170), [handX + 8, handY + 14]], 'COMPACTOR_UNITS', false, 5)
-    dxf.polyline([p(262, 1235), p(128, 1135), [handX + 8, handY - 14]], 'COMPACTOR_UNITS', false, 5)
-    dxf.circle(handX, handY, 20, 'TEXT', 7)
+    // Hairline sweep + subtle ear arc
+    dxf.polyline([p(252, 1612), p(296, 1626), p(342, 1598), p(354, 1540), p(385, 1545)], 'COMPACTOR_UNITS', false, 5)
+    dxf.arc(footX + 345 * sc, floorY + 1542 * sc, 14 * sc, -70, 110, 'COMPACTOR_UNITS', 5)
   }
 
   let planTitleY = ry1 - 1080
@@ -3404,13 +3414,15 @@ export function buildCompactorDxfString(
   }
   const ehY = eyBaseTop + cfg.bodyHeightMm * 0.44
   const eHandleW = Math.max(80, Math.min(200, cfg.handleDepthMm || 200))
-  dxf.rect(ex0 + systemSpan, ehY - 110, 50, 220, 'TRACKS', 7)
-  dxf.line(ex0 + systemSpan + 50, ehY, ex0 + systemSpan + Math.round(eHandleW * 0.72), ehY, 'TRACKS', 7)
-  dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.72), ehY, ex0 + systemSpan + eHandleW, ehY + 95, 'TRACKS', 7)
-  dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.72), ehY, ex0 + systemSpan + eHandleW, ehY - 95, 'TRACKS', 7)
-  dxf.circle(ex0 + systemSpan + eHandleW, ehY + 95, 18, 'TRACKS', 7)
-  dxf.circle(ex0 + systemSpan + eHandleW, ehY - 95, 18, 'TRACKS', 7)
-  drawOperatorElevation(ex0 + systemSpan + eHandleW + 60, eyFloor, ex0 + systemSpan + eHandleW, ehY)
+  dxf.rect(ex0 + systemSpan, ehY - 105, 42, 210, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + 42, ehY, ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, ex0 + systemSpan + eHandleW, ehY + 105, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, ex0 + systemSpan + eHandleW, ehY, 'TRACKS', 7)
+  dxf.line(ex0 + systemSpan + Math.round(eHandleW * 0.56), ehY, ex0 + systemSpan + eHandleW, ehY - 105, 'TRACKS', 7)
+  dxf.circle(ex0 + systemSpan + eHandleW, ehY + 105, 14, 'TRACKS', 7)
+  dxf.circle(ex0 + systemSpan + eHandleW, ehY, 14, 'TRACKS', 7)
+  dxf.circle(ex0 + systemSpan + eHandleW, ehY - 105, 14, 'TRACKS', 7)
+  drawOperatorElevation(ex0 + systemSpan + eHandleW + 30, eyFloor, ex0 + systemSpan + eHandleW, ehY)
 
   for (let b = 0; b < numBays; b++) dxf.dimH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 240, String(bayWidths[b]), 'DIMENSIONS', 100, 1)
   dxf.dimH(ex0, ex0 + systemSpan, eyTop, eyTop + 470, String(systemSpan), 'DIMENSIONS', 115, 1)
