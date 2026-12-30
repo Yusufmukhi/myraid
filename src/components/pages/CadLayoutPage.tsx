@@ -337,6 +337,7 @@ export function CadLayoutPage({
   const [acadBridgeOnline, setAcadBridgeOnline] = useState<boolean>(false)
   const [acadConverting, setAcadConverting] = useState<'dwg' | 'pdf' | null>(null)
   const [showDrawTools, setShowDrawTools] = useState<boolean>(false)
+  const [showPolygonEditor, setShowPolygonEditor] = useState<boolean>(false)
   const [sketchTool, setSketchTool] = useState<'pan' | 'select' | 'line' | 'rect' | 'circle' | 'text' | 'dim' | 'move_dp' | 'move_views'>('pan')
   const [sketchColor, setSketchColor] = useState<number>(3)
   const [sketchDashed, setSketchDashed] = useState<boolean>(false)
@@ -692,6 +693,7 @@ export function CadLayoutPage({
             roomY: pl.roomY > 0 ? String(pl.roomY) : '',
             roomH: pl.roomH > 0 ? String(pl.roomH) : '',
             roomPolygon: pl.roomPolygon,
+            sketchEntities: undefined,
             zoneRect: undefined,
             zoneUnplaced: false,
             doors: pl.doors.map((d) => ({
@@ -731,6 +733,7 @@ export function CadLayoutPage({
         roomY: extracted.roomY > 0 ? String(extracted.roomY) : activeSys.roomY,
         roomH: extracted.roomH > 0 ? String(extracted.roomH) : activeSys.roomH,
         roomPolygon: extracted.roomPolygon,
+        sketchEntities: undefined,
         zoneRect: undefined,
         zoneUnplaced: false,
         doors: extracted.doors.map((d) => ({
@@ -3596,18 +3599,96 @@ export function CadLayoutPage({
               </div>
 
               {Array.isArray(activeSys.roomPolygon) && activeSys.roomPolygon.length >= 3 && (
-                <div style={{ padding: '5px 8px', borderRadius: 7, background: '#ecfdf5', border: '1px solid #a7f3d0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 11 }}>
-                  <span style={{ color: '#065f46', fontWeight: 700 }}>
-                    ◿ Sloped / Cutout Boundary Active ({activeSys.roomPolygon.length} corners)
-                  </span>
-                  <button
-                    type="button"
-                    className="btn ghost xs"
-                    style={{ fontSize: 10.5, padding: '1px 6px', color: '#047857', borderColor: '#6ee7b7' }}
-                    onClick={() => updateActiveSys({ roomPolygon: undefined, selectedRankIdx: 0 })}
-                  >
-                    ✕ Reset to Rect
-                  </button>
+                <div style={{ padding: '5px 8px', borderRadius: 7, background: '#ecfdf5', border: '1px solid #a7f3d0', display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ color: '#065f46', fontWeight: 700 }}>
+                      ◿ Sloped / Cutout Boundary Active ({activeSys.roomPolygon.length} corners)
+                    </span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10.5, padding: '1px 6px', color: '#047857', borderColor: '#6ee7b7' }}
+                        onClick={() => setShowPolygonEditor((v) => !v)}
+                      >
+                        {showPolygonEditor ? '▾ Hide' : '✎ Edit Corners'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10.5, padding: '1px 6px', color: '#047857', borderColor: '#6ee7b7' }}
+                        onClick={() => updateActiveSys({ roomPolygon: undefined, selectedRankIdx: 0 })}
+                      >
+                        ✕ Reset to Rect
+                      </button>
+                    </div>
+                  </div>
+                  {showPolygonEditor && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid #bbf7d0', paddingTop: 5 }}>
+                      {activeSys.roomPolygon.map((pt, pIdx) => (
+                        <div key={pIdx} style={{ display: 'grid', gridTemplateColumns: '28px 1fr 1fr 24px', gap: 4, alignItems: 'center' }}>
+                          <span className="font-mono" style={{ fontSize: 10, color: '#065f46', fontWeight: 700 }}>#{pIdx + 1}</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            value={pt.x}
+                            onChange={(e) => {
+                              const vx = Math.max(0, Math.round(Number(e.target.value) || 0))
+                              updateActiveSys((prev) => {
+                                const pts = (prev.roomPolygon || []).map((q, qi) => (qi === pIdx ? { ...q, x: vx } : q))
+                                const mx = pts.length ? Math.max(...pts.map((q) => q.x)) : 0
+                                return { ...prev, roomPolygon: pts, ...(mx > 0 ? { roomX: String(mx) } : {}) }
+                              })
+                            }}
+                          />
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            value={pt.y}
+                            onChange={(e) => {
+                              const vy = Math.max(0, Math.round(Number(e.target.value) || 0))
+                              updateActiveSys((prev) => {
+                                const pts = (prev.roomPolygon || []).map((q, qi) => (qi === pIdx ? { ...q, y: vy } : q))
+                                const my = pts.length ? Math.max(...pts.map((q) => q.y)) : 0
+                                return { ...prev, roomPolygon: pts, ...(my > 0 ? { roomY: String(my) } : {}) }
+                              })
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            style={{ color: '#dc2626', padding: 0, height: 22 }}
+                            title="Delete corner"
+                            onClick={() =>
+                              updateActiveSys((prev) => {
+                                const pts = (prev.roomPolygon || []).filter((_, qi) => qi !== pIdx)
+                                return { ...prev, roomPolygon: pts.length >= 3 ? pts : undefined, selectedRankIdx: 0 }
+                              })
+                            }
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 6px', color: '#047857' }}
+                          onClick={() =>
+                            updateActiveSys((prev) => {
+                              const cur = prev.roomPolygon || []
+                              const last = cur[cur.length - 1] || { x: 0, y: 0 }
+                              return { ...prev, roomPolygon: [...cur, { x: last.x, y: last.y }] }
+                            })
+                          }
+                        >
+                          + Add Corner
+                        </button>
+                        <span style={{ fontSize: 10, color: '#047857' }}>CCW inner (X, Y) mm</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

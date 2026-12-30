@@ -13688,8 +13688,8 @@ async function runAllTests() {
         failures184.push(`Expected PLAN title (${planY}) cleanly below outward double door swing (${doorLowY})`)
       }
       const cadPageSrc184 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
-      if (!cadPageSrc184.includes('zoneRect: best.zoneRect ?? preparedSys.zoneRect')) {
-        failures184.push('optimizeSystemToMaxFiles must preserve best.zoneRect on nextSys')
+      if (!cadPageSrc184.includes('zoneRect: best.zoneRect ?? preparedSys.zoneRect') || !cadPageSrc184.includes('showPolygonEditor')) {
+        failures184.push('optimizeSystemToMaxFiles must preserve best.zoneRect and expose showPolygonEditor')
       }
       const pdfDoc = buildCadPdfDocument([{ systemLabel: 'Slanted', result: best, drawingName: 'SLANT_184' }], { darkMode: true })
       if (!pdfDoc || pdfDoc.getNumberOfPages() < 1) {
