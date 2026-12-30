@@ -5,6 +5,7 @@ import type { CadSketchEntity, CadTableOverrides, CadViewOffsets, DoorSwing, Doo
 export interface EditableDoorSpec {
   wall: DoorWall
   swing: DoorSwing
+  hingeSide?: 'start' | 'end'
   offset: string
   width: string
   gap: string
@@ -221,7 +222,8 @@ export function rotateCadSystemState(
         wall = 'top'
         newOff = rx > 0 ? Math.max(0, Math.round(rx - off - w)) : off
       }
-      return { ...d, wall, offset: String(newOff) }
+      const curH: 'start' | 'end' = d.hingeSide ?? (d.wall === 'right' ? 'end' : 'start')
+      return { ...d, wall, hingeSide: curH === 'start' ? 'end' : 'start', offset: String(newOff) }
     })
 
     const nextPillars: EditablePillarSpec[] = (sys.pillars || []).map((p) => {
@@ -251,22 +253,28 @@ export function rotateCadSystemState(
   const nextDoors: EditableDoorSpec[] = (sys.doors || []).map((d) => {
     const off = Math.max(0, Number(d.offset) || 0)
     const w = Math.max(300, Number(d.width) || 900)
+    const curHinge: 'start' | 'end' = d.hingeSide ?? (d.wall === 'right' ? 'end' : 'start')
     let wall: DoorWall = d.wall
     let newOff = off
+    let nextHinge: 'start' | 'end' = curHinge
     if (d.wall === 'left') {
       wall = 'top'
       newOff = off
+      nextHinge = curHinge
     } else if (d.wall === 'top') {
       wall = 'right'
       newOff = rx > 0 ? Math.max(0, Math.round(rx - off - w)) : off
+      nextHinge = curHinge === 'start' ? 'end' : 'start'
     } else if (d.wall === 'right') {
       wall = 'bottom'
       newOff = off
+      nextHinge = curHinge
     } else {
       wall = 'left'
       newOff = rx > 0 ? Math.max(0, Math.round(rx - off - w)) : off
+      nextHinge = curHinge === 'start' ? 'end' : 'start'
     }
-    return { ...d, wall, offset: String(newOff) }
+    return { ...d, wall, hingeSide: nextHinge, offset: String(newOff) }
   })
 
   const nextPillars: EditablePillarSpec[] = (sys.pillars || []).map((p) => {

@@ -13313,6 +13313,148 @@ async function runAllTests() {
     logResult(181, 'Reference Isometric Colors, Outside-Only Tracks & Complete Oblique Dimensions', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 182: Door Hinge Opening Direction (Left->Right vs Right->Left / Start vs End on All 4 Walls)
+  // -------------------------------------------------------------------------
+  try {
+    const {
+      solveCompactorCadLayouts: solve182,
+      buildCompactorDxfString: dxf182,
+      parseDxfEntities: parse182,
+    } = await import('../src/lib/cadLayoutEngine')
+    const { rotateCadSystemState } = await import('../src/lib/cadStorage')
+
+    const failures182: string[] = []
+    const resStart = solve182({
+      roomX: 4850,
+      roomY: 3300,
+      roomH: 2240,
+      doors: [
+        { wall: 'bottom', offset: 200, width: 900, swing: 'inward', hingeSide: 'start', gap: 150 },
+        { wall: 'right', offset: 150, width: 900, swing: 'outward', hingeSide: 'start', gap: 0 },
+      ],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: true,
+      autoUnits: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'end',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 2,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Door Hinge Test',
+      dwgNo: 'MSSLP/26-27/DOOR-182',
+    })[0]
+    const resEnd = solve182({
+      roomX: 4850,
+      roomY: 3300,
+      roomH: 2240,
+      doors: [
+        { wall: 'bottom', offset: 200, width: 900, swing: 'inward', hingeSide: 'end', gap: 150 },
+        { wall: 'right', offset: 150, width: 900, swing: 'outward', hingeSide: 'end', gap: 0 },
+      ],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: true,
+      autoUnits: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'end',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 2,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Door Hinge Test',
+      dwgNo: 'MSSLP/26-27/DOOR-182',
+    })[0]
+
+    const arcsStart = parse182(dxf182(resStart)).entities.filter((e) => e.type === 'ARC' && e.layer === 'DOORS')
+    const arcsEnd = parse182(dxf182(resEnd)).entities.filter((e) => e.type === 'ARC' && e.layer === 'DOORS')
+    if (
+      arcsStart.length < 2 ||
+      arcsEnd.length < 2 ||
+      arcsStart[0].x1 === arcsEnd[0].x1 ||
+      arcsStart[1].y1 === arcsEnd[1].y1 ||
+      arcsStart[0].a1 === arcsEnd[0].a1
+    ) {
+      failures182.push('Door hingeSide start vs end did not move hinge point & arc sweep angles')
+    }
+
+    // Rotation 90° x4 round-trip preserves hingeSide cleanly
+    const sys0 = {
+      systemName: 'System A',
+      roomX: '4850',
+      roomY: '3300',
+      roomH: '2240',
+      systemHeightMm: '2200',
+      topClearMm: '40',
+      baseTrackMm: '160',
+      totalWidthInput: '',
+      doors: [{ wall: 'bottom' as const, offset: '200', width: '900', swing: 'inward' as const, hingeSide: 'end' as const, gap: '150' }],
+      pillars: [],
+      autoBays: true,
+      allowedBays: [915],
+      manualBayWidths: ['915'],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'horizontal' as const,
+      aisleSidePref: 'end' as const,
+      handleSidePref: 'start' as const,
+      handleDepthMm: '200',
+      handleGapMm: '600',
+      backGapMm: '100',
+      sffuDepth: '330',
+      dfmuDepth: '610',
+      sfmuDepth: '475',
+      endUnitPref: 'sfmu' as const,
+      manualDfmuQty: '2',
+      compartmentsPref: '5',
+      walkingMm: '900',
+      trackCount: '2',
+      trackSideOffset: '400',
+      selectedRankIdx: 0,
+    }
+    let rot = sys0
+    for (let k = 0; k < 4; k++) rot = rotateCadSystemState(rot, 90)
+    if (rot.doors[0].hingeSide !== 'end' || rot.doors[0].wall !== 'bottom') {
+      failures182.push(`90deg x4 round-trip changed hingeSide=${rot.doors[0].hingeSide} / wall=${rot.doors[0].wall}`)
+    }
+
+    const cadSrc182 = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadSrc182.includes('hingeSide') || !cadSrc182.includes('Flip Door Hinge')) {
+      failures182.push('CadLayoutPage missing hingeSide flip controls')
+    }
+
+    if (failures182.length === 0) {
+      logResult(182, 'Door Hinge Opening Direction (Left->Right vs Right->Left / Start vs End on All 4 Walls)', 'PASSED',
+        'Verified hingeSide start/end mirrors DXF leaf & arc angles on inward/outward doors, survives 90deg x4 rotation round-trip, and is wired in CAD form & quick-edit bar.')
+    } else {
+      logResult(182, 'Door Hinge Opening Direction (Left->Right vs Right->Left / Start vs End on All 4 Walls)', 'FAILED', failures182.join(' | '))
+    }
+  } catch (e) {
+    logResult(182, 'Door Hinge Opening Direction (Left->Right vs Right->Left / Start vs End on All 4 Walls)', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

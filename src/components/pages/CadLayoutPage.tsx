@@ -164,6 +164,7 @@ function buildParamsForSystem(
   const doors: DoorSpec[] = (sys.doors || []).map((d) => ({
     wall: d.wall,
     swing: d.swing,
+    hingeSide: d.hingeSide,
     offset: parseNonNeg(d.offset, 0),
     width: Math.max(300, parseNum(d.width, 900)),
     gap: parseNonNeg(d.gap, 0),
@@ -3656,19 +3657,43 @@ export function CadLayoutPage({
                             <strong>Door {idx + 1}</strong>{' '}
                             <span className="font-mono" style={{ color: '#64748b' }}>(Clear: {getDoorClearDepth(numDoor)} mm)</span>
                           </span>
-                          <button
-                            type="button"
-                            className="btn ghost xs"
-                            style={{ color: '#dc2626', padding: '0 6px' }}
-                            onClick={() =>
-                              updateActiveSys((prev) => ({
-                                ...prev,
-                                doors: prev.doors.filter((_, i) => i !== idx),
-                              }))
-                            }
-                          >
-                            ✕
-                          </button>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            {d.swing !== 'double_inward' && (
+                              <button
+                                type="button"
+                                className="btn ghost xs"
+                                style={{ fontSize: 10.5, padding: '0 6px' }}
+                                title="Switch door hinge side (Left <-> Right or Bottom <-> Top)"
+                                onClick={() =>
+                                  updateActiveSys((prev) => ({
+                                    ...prev,
+                                    doors: prev.doors.map((x, i) => {
+                                      if (i !== idx) return x
+                                      const cur: 'start' | 'end' = x.hingeSide ?? (x.wall === 'right' ? 'end' : 'start')
+                                      return { ...x, hingeSide: cur === 'start' ? 'end' : 'start' }
+                                    }),
+                                  }))
+                                }
+                              >
+                                ⇄ {(d.hingeSide ?? (d.wall === 'right' ? 'end' : 'start')) === 'start'
+                                  ? (d.wall === 'top' || d.wall === 'bottom' ? 'Left→Right' : 'Bot→Top')
+                                  : (d.wall === 'top' || d.wall === 'bottom' ? 'Right→Left' : 'Top→Bot')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn ghost xs"
+                              style={{ color: '#dc2626', padding: '0 6px' }}
+                              onClick={() =>
+                                updateActiveSys((prev) => ({
+                                  ...prev,
+                                  doors: prev.doors.filter((_, i) => i !== idx),
+                                }))
+                              }
+                            >
+                              ✕
+                            </button>
+                          </div>
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                           <label style={fieldLabelStyle}>
@@ -5514,6 +5539,23 @@ export function CadLayoutPage({
                           }
                         />
                       </label>
+                      <button
+                        type="button"
+                        className="btn ghost xs"
+                        style={{ fontSize: 10.5, padding: '1px 6px' }}
+                        onClick={() =>
+                          updateActiveSys((prev) => ({
+                            ...prev,
+                            doors: prev.doors.map((d, di) => {
+                              if (di !== selectedCadPart.doorIndex) return d
+                              const cur: 'start' | 'end' = d.hingeSide ?? (d.wall === 'right' ? 'end' : 'start')
+                              return { ...d, hingeSide: cur === 'start' ? 'end' : 'start' }
+                            }),
+                          }))
+                        }
+                      >
+                        ⇄ Flip Door Hinge
+                      </button>
                       <span className="tiny muted">(or drag door on canvas)</span>
                     </>
                   )}

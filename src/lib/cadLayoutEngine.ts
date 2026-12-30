@@ -21,6 +21,7 @@ export interface DoorSpec {
   offset: number
   width: number
   swing: DoorSwing
+  hingeSide?: 'start' | 'end'
   gap: number
 }
 
@@ -2880,10 +2881,11 @@ export function buildCompactorDxfString(
     dxf.line(rx2 + wallT, ry2, rx2 + wallT, ry2 + wallT, 'WALLS', 3)
   }
 
-  // Doors + Swing Arcs (gap is used purely for collision/clearance solver; never rendered as a CAD box)
+  // Doors + Swing Arcs (supports left/right or bottom/top hingeSide opening direction; gap is never rendered as a box)
   cfg.doors.forEach((d, dIdx) => {
     const w = d.width
     const leaf = d.swing === 'double_inward' ? w * 0.5 : w
+    const effHinge: 'start' | 'end' = d.hingeSide ?? (d.wall === 'right' ? 'end' : 'start')
     const dCol = cfg.clashes.length > 0 && getDoorClearDepth(d) > 0 ? 1 : 3
     if (d.wall === 'left') {
       const dy1 = ry1 + d.offset
@@ -2896,11 +2898,21 @@ export function buildCompactorDxfString(
         dxf.line(rx1, dy2, rx1 + leaf, dy2, 'DOORS', dCol)
         dxf.arc(rx1, dy2, leaf, 270, 360, 'DOORS', dCol)
       } else if (d.swing === 'inward') {
-        dxf.line(rx1, dy1, rx1 + w, dy1, 'DOORS', dCol)
-        dxf.arc(rx1, dy1, w, 0, 90, 'DOORS', dCol)
+        if (effHinge === 'start') {
+          dxf.line(rx1, dy1, rx1 + w, dy1, 'DOORS', dCol)
+          dxf.arc(rx1, dy1, w, 0, 90, 'DOORS', dCol)
+        } else {
+          dxf.line(rx1, dy2, rx1 + w, dy2, 'DOORS', dCol)
+          dxf.arc(rx1, dy2, w, 270, 360, 'DOORS', dCol)
+        }
       } else {
-        dxf.line(rx1 - wallT, dy1, rx1 - wallT - w, dy1, 'DOORS', dCol)
-        dxf.arc(rx1 - wallT, dy1, w, 90, 180, 'DOORS', dCol)
+        if (effHinge === 'start') {
+          dxf.line(rx1 - wallT, dy1, rx1 - wallT - w, dy1, 'DOORS', dCol)
+          dxf.arc(rx1 - wallT, dy1, w, 90, 180, 'DOORS', dCol)
+        } else {
+          dxf.line(rx1 - wallT, dy2, rx1 - wallT - w, dy2, 'DOORS', dCol)
+          dxf.arc(rx1 - wallT, dy2, w, 180, 270, 'DOORS', dCol)
+        }
       }
       dxf.text(rx1 + (d.swing !== 'outward' ? leaf * 0.55 : -w * 0.45), (dy1 + dy2) / 2, `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     } else if (d.wall === 'right') {
@@ -2914,11 +2926,21 @@ export function buildCompactorDxfString(
         dxf.line(rx2, dy2, rx2 - leaf, dy2, 'DOORS', dCol)
         dxf.arc(rx2, dy2, leaf, 180, 270, 'DOORS', dCol)
       } else if (d.swing === 'inward') {
-        dxf.line(rx2, dy2, rx2 - w, dy2, 'DOORS', dCol)
-        dxf.arc(rx2, dy2, w, 180, 270, 'DOORS', dCol)
+        if (effHinge === 'end') {
+          dxf.line(rx2, dy2, rx2 - w, dy2, 'DOORS', dCol)
+          dxf.arc(rx2, dy2, w, 180, 270, 'DOORS', dCol)
+        } else {
+          dxf.line(rx2, dy1, rx2 - w, dy1, 'DOORS', dCol)
+          dxf.arc(rx2, dy1, w, 90, 180, 'DOORS', dCol)
+        }
       } else {
-        dxf.line(rx2 + wallT, dy2, rx2 + wallT + w, dy2, 'DOORS', dCol)
-        dxf.arc(rx2 + wallT, dy2, w, 270, 360, 'DOORS', dCol)
+        if (effHinge === 'end') {
+          dxf.line(rx2 + wallT, dy2, rx2 + wallT + w, dy2, 'DOORS', dCol)
+          dxf.arc(rx2 + wallT, dy2, w, 270, 360, 'DOORS', dCol)
+        } else {
+          dxf.line(rx2 + wallT, dy1, rx2 + wallT + w, dy1, 'DOORS', dCol)
+          dxf.arc(rx2 + wallT, dy1, w, 0, 90, 'DOORS', dCol)
+        }
       }
       dxf.text(rx2 + (d.swing !== 'outward' ? -leaf * 0.55 : w * 0.45), (dy1 + dy2) / 2, `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     } else if (d.wall === 'top') {
@@ -2932,11 +2954,21 @@ export function buildCompactorDxfString(
         dxf.line(dx2, ry2, dx2, ry2 - leaf, 'DOORS', dCol)
         dxf.arc(dx2, ry2, leaf, 180, 270, 'DOORS', dCol)
       } else if (d.swing === 'inward') {
-        dxf.line(dx1, ry2, dx1, ry2 - w, 'DOORS', dCol)
-        dxf.arc(dx1, ry2, w, 270, 360, 'DOORS', dCol)
+        if (effHinge === 'start') {
+          dxf.line(dx1, ry2, dx1, ry2 - w, 'DOORS', dCol)
+          dxf.arc(dx1, ry2, w, 270, 360, 'DOORS', dCol)
+        } else {
+          dxf.line(dx2, ry2, dx2, ry2 - w, 'DOORS', dCol)
+          dxf.arc(dx2, ry2, w, 180, 270, 'DOORS', dCol)
+        }
       } else {
-        dxf.line(dx1, ry2 + wallT, dx1, ry2 + wallT + w, 'DOORS', dCol)
-        dxf.arc(dx1, ry2 + wallT, w, 0, 90, 'DOORS', dCol)
+        if (effHinge === 'start') {
+          dxf.line(dx1, ry2 + wallT, dx1, ry2 + wallT + w, 'DOORS', dCol)
+          dxf.arc(dx1, ry2 + wallT, w, 0, 90, 'DOORS', dCol)
+        } else {
+          dxf.line(dx2, ry2 + wallT, dx2, ry2 + wallT + w, 'DOORS', dCol)
+          dxf.arc(dx2, ry2 + wallT, w, 90, 180, 'DOORS', dCol)
+        }
       }
       dxf.text((dx1 + dx2) / 2, ry2 + (d.swing !== 'outward' ? -leaf * 0.55 : w * 0.45), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     } else {
@@ -2950,11 +2982,21 @@ export function buildCompactorDxfString(
         dxf.line(dx2, ry1, dx2, ry1 + leaf, 'DOORS', dCol)
         dxf.arc(dx2, ry1, leaf, 90, 180, 'DOORS', dCol)
       } else if (d.swing === 'inward') {
-        dxf.line(dx1, ry1, dx1, ry1 + w, 'DOORS', dCol)
-        dxf.arc(dx1, ry1, w, 0, 90, 'DOORS', dCol)
+        if (effHinge === 'start') {
+          dxf.line(dx1, ry1, dx1, ry1 + w, 'DOORS', dCol)
+          dxf.arc(dx1, ry1, w, 0, 90, 'DOORS', dCol)
+        } else {
+          dxf.line(dx2, ry1, dx2, ry1 + w, 'DOORS', dCol)
+          dxf.arc(dx2, ry1, w, 90, 180, 'DOORS', dCol)
+        }
       } else {
-        dxf.line(dx1, ry1 - wallT, dx1, ry1 - wallT - w, 'DOORS', dCol)
-        dxf.arc(dx1, ry1 - wallT, w, 270, 360, 'DOORS', dCol)
+        if (effHinge === 'start') {
+          dxf.line(dx1, ry1 - wallT, dx1, ry1 - wallT - w, 'DOORS', dCol)
+          dxf.arc(dx1, ry1 - wallT, w, 270, 360, 'DOORS', dCol)
+        } else {
+          dxf.line(dx2, ry1 - wallT, dx2, ry1 - wallT - w, 'DOORS', dCol)
+          dxf.arc(dx2, ry1 - wallT, w, 180, 270, 'DOORS', dCol)
+        }
       }
       dxf.text((dx1 + dx2) / 2, ry1 + (d.swing !== 'outward' ? leaf * 0.55 : -w * 0.45), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     }
