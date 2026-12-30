@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf'
-import { ACI_DARK, ACI_LIGHT, buildCompactorDxfString, CompactorCadResult, parseDxfEntities } from './cadLayoutEngine'
+import { ACI_DARK, ACI_LIGHT, buildCompactorDxfString, CompactorCadResult, parseDxfEntities, resolveDxfTextFontStyle } from './cadLayoutEngine'
 
 export interface CadPdfSheetInput {
   systemLabel: string
@@ -158,7 +158,8 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
         const ptSize = Math.max(1.9, Math.min(16, e.h * scale * 2.83465))
         const rawX = e.hAlign ? (e.x2 ?? e.x1 ?? 0) : (e.x1 ?? 0)
         const rawY = e.hAlign ? (e.y2 ?? e.y1 ?? 0) : (e.y1 ?? 0)
-        pdf.setFont('helvetica', e.layer === 'TITLE_BLOCK' || e.str === 'PLAN' || e.str.startsWith('FRONT ELEVATION') || e.str === 'BOX FILE' ? 'bold' : 'normal')
+        const fontStyle = resolveDxfTextFontStyle(e.str, e.layer)
+        pdf.setFont(fontStyle.family === 'serif' ? 'times' : 'helvetica', fontStyle.bold ? 'bold' : 'normal')
         pdf.setFontSize(ptSize)
         const cleanStr = e.str.replace(/%%p/gi, '±').replace(/%%d/gi, '°').replace(/%%c/gi, 'Ø')
         pdf.text(cleanStr, tx(rawX), ty(rawY), {

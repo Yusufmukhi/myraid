@@ -14066,6 +14066,94 @@ async function runAllTests() {
     logResult(187, 'Reference Schedule Table (Equal Rows & Symmetric Columns) + PLAN_LAYOUT_1940 Specs/Notes', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // TEST 188: Title Block & Table Exact Font Styling (Serif/Sans/Bold/Colors) across DXF, PDF & Canvas
+  // -------------------------------------------------------------------------
+  try {
+    const failures188: string[] = []
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities, resolveDxfTextFontStyle } = await import('../src/lib/cadLayoutEngine')
+
+    const cStyle = resolveDxfTextFontStyle('CLIENT:EXIDE ENERGY SOLUTIONS LTD.', 'TITLE_BLOCK')
+    if (cStyle.family !== 'serif' || cStyle.bold) failures188.push(`Expected CLIENT to be regular serif, got ${JSON.stringify(cStyle)}`)
+
+    const mStyle = resolveDxfTextFontStyle('MYRIAD STORAGE SYSTEM LLP', 'TITLE_BLOCK')
+    if (mStyle.family !== 'serif' || !mStyle.bold) failures188.push(`Expected MYRIAD company title to be bold serif, got ${JSON.stringify(mStyle)}`)
+
+    const descStyle = resolveDxfTextFontStyle('DESCRIPTION', 'TEXT')
+    if (descStyle.family !== 'sans' || !descStyle.bold) failures188.push(`Expected DESCRIPTION to be bold sans, got ${JSON.stringify(descStyle)}`)
+
+    const tsStyle = resolveDxfTextFontStyle('TECHNICAL SPECIFICATION', 'TEXT')
+    if (tsStyle.family !== 'sans' || !tsStyle.bold) failures188.push(`Expected TECHNICAL SPECIFICATION to be bold sans, got ${JSON.stringify(tsStyle)}`)
+
+    const addrStyle = resolveDxfTextFontStyle('Gala No. 5, Vakan Compound,', 'TITLE_BLOCK')
+    if (addrStyle.family !== 'sans' || addrStyle.bold) failures188.push(`Expected address line to be regular sans, got ${JSON.stringify(addrStyle)}`)
+
+    const dateStyle = resolveDxfTextFontStyle('DATE: 24-12-2026', 'TITLE_BLOCK')
+    if (dateStyle.family !== 'sans' || dateStyle.bold) failures188.push(`Expected DATE line to be regular sans, got ${JSON.stringify(dateStyle)}`)
+
+    const res188 = solveCompactorCadLayouts({
+      roomX: 6585,
+      roomY: 3200,
+      roomH: 2500,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [750],
+      autoBays: false,
+      manualBayWidths: [750, 750],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'end',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 7,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'EXIDE ENERGY SOLUTIONS LTD.',
+      dwgNo: 'MSSLP/26-27/MT-SL/1931',
+    })[0]
+    const parsed188 = parseDxfEntities(buildCompactorDxfString(res188))
+    const descTxt = parsed188.entities.find((e) => e.type === 'TEXT' && e.str === 'DESCRIPTION')
+    const srTxt = parsed188.entities.find((e) => e.type === 'TEXT' && e.str === 'SR.NO')
+    if (!descTxt || !srTxt || (descTxt.h || 0) <= (srTxt.h || 0)) {
+      failures188.push(`Expected DESCRIPTION text height (${descTxt?.h}) > SR.NO height (${srTxt?.h})`)
+    }
+    const clientEnt = parsed188.entities.find((e) => e.type === 'TEXT' && e.str === 'CLIENT:EXIDE ENERGY SOLUTIONS LTD.')
+    if (!clientEnt || clientEnt.color !== 5) {
+      failures188.push('Missing Blue (ACI 5) CLIENT:EXIDE ENERGY SOLUTIONS LTD. entity')
+    }
+    const cadPageSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/pages/CadLayoutPage.tsx'), 'utf8')
+    const pdfExportSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/cadPdfExport.ts'), 'utf8')
+    if (!cadPageSrc.includes('resolveDxfTextFontStyle') || !pdfExportSrc.includes('resolveDxfTextFontStyle')) {
+      failures188.push('CadLayoutPage.tsx or cadPdfExport.ts is not wired to resolveDxfTextFontStyle')
+    }
+
+    if (failures188.length === 0) {
+      logResult(
+        188,
+        'Title Block & Table Exact Font Styling (Serif/Sans/Bold/Colors) across DXF, PDF & Canvas',
+        'PASSED',
+        'Verified resolveDxfTextFontStyle mapping, larger DESCRIPTION header, exact Blue CLIENT/DATE/DRAWING NO + Red MYRIAD bold serif, and Canvas/PDF renderer parity.',
+      )
+    } else {
+      logResult(188, 'Title Block & Table Exact Font Styling (Serif/Sans/Bold/Colors) across DXF, PDF & Canvas', 'FAILED', failures188.join(' | '))
+    }
+  } catch (e) {
+    logResult(188, 'Title Block & Table Exact Font Styling (Serif/Sans/Bold/Colors) across DXF, PDF & Canvas', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

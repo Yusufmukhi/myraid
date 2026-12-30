@@ -28,6 +28,7 @@ import {
   getDefaultTechSpecLines,
   getDoorClearDepth,
   getDoorSwingZone,
+  resolveDxfTextFontStyle,
   getDxfRoomOrigin,
   OrientationPref,
   parseDxfEntities,
@@ -1244,7 +1245,9 @@ export function CadLayoutPage({
         const rawY = e.hAlign ? (e.y2 ?? e.y1 ?? 0) : (e.y1 ?? 0)
         ctx.translate(tx(rawX), ty(rawY))
         if (e.a1) ctx.rotate((-e.a1 * Math.PI) / 180)
-        ctx.font = `${pxSize}px Arial, Helvetica, sans-serif`
+        const fontStyle = resolveDxfTextFontStyle(e.str, e.layer)
+        const fontFamily = fontStyle.family === 'serif' ? 'Georgia, "Times New Roman", serif' : 'Arial, Helvetica, sans-serif'
+        ctx.font = `${fontStyle.bold ? 'bold ' : ''}${pxSize}px ${fontFamily}`
         ctx.textAlign = e.hAlign === 1 ? 'center' : e.hAlign === 2 ? 'right' : 'left'
         ctx.textBaseline = 'middle'
         const displayStr = e.str.replace(/%%p/gi, '±').replace(/%%d/gi, '°').replace(/%%c/gi, 'Ø')
