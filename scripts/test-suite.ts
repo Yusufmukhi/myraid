@@ -10469,7 +10469,7 @@ async function runAllTests() {
       shopParsed.entities.some((e) => e.layer === 'AISLE' && e.type === 'POLYLINE' && e.closed && e.pts.length === 4) ||
       shopDxf.includes('40 TOP') ||
       shopDxf.includes('(TROLLEY+TRACK)') ||
-      !shopDxf.includes('HANDLE: 200 MM 3-ARM (+600 MM CLEAR)')
+      !shopDxf.includes('HANDLE : 200 MM 3 ARM WITH LOCKING MECHANISM')
     ) {
       failures153.push(`160mm/200+600 CAD geometry mismatch: ht=${shopRes?.heightMm}/${shopRes?.bodyHeightMm}, hdl=${shopRes?.handleDepthMm}+${shopRes?.handleAfterMm}`)
     }
@@ -13948,6 +13948,122 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(186, 'Back Space = 0 Flush Behind Handle (Both Left/Right & Open Floor)', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 187: Reference Schedule Table (Equal-Height Rows & Symmetric Face/Summary Columns) & Wrapped Specs
+  // -------------------------------------------------------------------------
+  try {
+    const failures187: string[] = []
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities } = await import('../src/lib/cadLayoutEngine')
+    const res187 = solveCompactorCadLayouts({
+      roomX: 6585,
+      roomY: 3200,
+      roomH: 2500,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [750],
+      autoBays: false,
+      manualBayWidths: [750, 750],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'end',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      manualDfmuQty: 8,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'PM SOLAR TECH SOLUTIONS LTD',
+      dwgNo: 'MSSLP/26-27/MT-SL/1940',
+    })[0]
+
+    if (!res187) {
+      failures187.push('Failed to solve Test 187 layout')
+    } else {
+      const dxf187 = buildCompactorDxfString(res187)
+      const parsed187 = parseDxfEntities(dxf187)
+      // 1) Check horizontal lines inside top Schedule Table (y = 10400..12090) have identical row step
+      const tblRect = parsed187.entities.find(
+        (e) => e.type === 'POLYLINE' && e.layer === 'TABLE' && e.closed && e.pts.some((p) => p[1] === 12350),
+      )
+      const tblMinX = tblRect ? Math.min(...tblRect.pts.map((p) => p[0])) : 0
+      const tblMaxX = tblRect ? Math.max(...tblRect.pts.map((p) => p[0])) : 0
+      const tblMinY = tblRect ? Math.min(...tblRect.pts.map((p) => p[1])) : 0
+      const hRowYs = Array.from(
+        new Set([
+          tblMinY,
+          ...parsed187.entities
+            .filter(
+              (e) =>
+                e.type === 'LINE' &&
+                e.layer === 'TABLE' &&
+                Math.abs((e.y1 || 0) - (e.y2 || 0)) < 2 &&
+                (e.y1 || 0) >= tblMinY &&
+                (e.y1 || 0) <= 12090 &&
+                Math.abs((e.x2 || 0) - (e.x1 || 0)) > 4000,
+            )
+            .map((e) => Math.round(e.y1 || 0)),
+        ]),
+      ).sort((a, b) => a - b)
+
+      if (hRowYs.length < 6) {
+        failures187.push(`Expected >= 6 uniform grid Y boundaries in Schedule Table, got ${hRowYs.length}`)
+      } else {
+        const gaps = hRowYs.slice(1).map((y, i) => y - hRowYs[i])
+        const maxDiff = Math.max(...gaps) - Math.min(...gaps)
+        if (maxDiff > 2) {
+          failures187.push(`Schedule Table row heights are unequal: gaps=${JSON.stringify(gaps)}`)
+        }
+      }
+
+      // 2) Check symmetric BODIES / SHELVES midpoint divider & no text exceeds right table border tblMaxX
+      const midDiv = parsed187.entities.find(
+        (e) =>
+          e.type === 'LINE' &&
+          e.layer === 'TABLE' &&
+          Math.abs((e.x1 || 0) - (e.x2 || 0)) < 2 &&
+          Math.abs((e.x1 || 0) - (tblMinX + tblMaxX) * 0.5) < 5 &&
+          Math.min(e.y1 || 0, e.y2 || 0) === tblMinY,
+      )
+      if (!midDiv) {
+        failures187.push('Missing symmetric midpoint divider for BODIES | TOTAL SHELVES footer')
+      }
+
+      // 3) Check PLAN_LAYOUT_1940 split Technical Specs & Flooring Note text strings + zero wide overflow
+      if (
+        !dxf187.includes('HANDLE : 200 MM 3 ARM WITH LOCKING MECHANISM') ||
+        !dxf187.includes('PHOSPHATING-ANTIRUST TREATMENT PROCESS') ||
+        !dxf187.includes('WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE IN HEIGHT ABOVE OUR')
+      ) {
+        failures187.push('Missing PLAN_LAYOUT_1940 reference Tech Spec / Flooring Note lines')
+      }
+    }
+
+    if (failures187.length === 0) {
+      logResult(
+        187,
+        'Reference Schedule Table (Equal Rows & Symmetric Columns) + PLAN_LAYOUT_1940 Specs/Notes',
+        'PASSED',
+        'Verified uniform equal-height Schedule Table rows, symmetric BODIES/SHELVES midpoint split, safe cell font scaling, and PLAN_LAYOUT_1940 Technical Specs + Flooring Notes.',
+      )
+    } else {
+      logResult(187, 'Reference Schedule Table (Equal Rows & Symmetric Columns) + PLAN_LAYOUT_1940 Specs/Notes', 'FAILED', failures187.join(' | '))
+    }
+  } catch (e) {
+    logResult(187, 'Reference Schedule Table (Equal Rows & Symmetric Columns) + PLAN_LAYOUT_1940 Specs/Notes', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

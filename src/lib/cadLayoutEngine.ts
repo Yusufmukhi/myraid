@@ -3114,18 +3114,24 @@ export function getDefaultTechSpecLines(cfg: CompactorCadResult): string[] {
     'STRUCTURE :-',
     'DRIVE COVER MINIMUM 0.8 MM THK C.R.C.A.',
     'VERTICAL PANELS MINIMUM 0.8 MM THK C.R.C.A.',
-    'CENTER PARTITION & TOP PANELS 0.8 MM THK C.R.C.A.',
-    'SHELVES & CHANNEL MINIMUM 0.8 MM THK C.R.C.A.',
+    'CENTER PARTITION MINIMUM 0.8 MM THK C.R.C.A.',
+    'TOP PANELS MINIMUM 0.8 MM THK C.R.C.A.',
+    'SHELVES MINIMUM 0.8 MM THK C.R.C.A.',
+    'CHANNEL : MINIMUM 0.8 MM THK C.R.C.A.',
     'BASE FRAME / TROLLEY MINIMUM 2.5 MM THK HR',
     `TRACK / GUIDE RAIL : MINIMUM ${Math.round(cfg.trackBarWidthMm ?? 28)} MM ROUND BAR`,
-    `HANDLE: ${cfg.handleDepthMm} MM 3-ARM (+${cfg.handleAfterMm} MM CLEAR) - WHEEL: CAST IRON`,
+    'WHEEL : CAST IRON',
+    `HANDLE : ${cfg.handleDepthMm} MM 3 ARM WITH LOCKING MECHANISM`,
     '',
     'FINAL FINISH :-',
-    'IN-HOUSE 7 TANK POWDER COATED - PHOSPHATING ANTIRUST PROCESS',
+    'IN-HOUSE 7 TANK POWDER COATED',
+    'PHOSPHATING-ANTIRUST TREATMENT PROCESS',
     '',
-    `LOAD LEVELS :- ${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES`,
+    'LOAD LEVELS :-',
+    `${cfg.compartments} COMPARTMENT / ${Math.max(1, cfg.compartments - 1)} SHELVES`,
     '',
-    'LOAD PER LEVELS :- 60 KG APPROX UDL PER SHELVES (%%p 3 %)',
+    'LOAD PER LEVELS :-',
+    '60 KG APPROX UDL PER SHELVES',
     'ALL DIMENSION CONTAIN TOLERANCE %%p 3 %',
   ]
 }
@@ -4527,20 +4533,11 @@ export function buildCompactorDxfString(
   dxf.text(bfX + 260, bfY - 460, 'BOX FILE', 175, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(bfX - 160, bfY - 580, bfX + 680, bfY - 580, 'DIMENSIONS', 1)
 
-  // Right Panel Schedule Table + Technical Specification + Important Note + Title Block (matching PLAN_LAYOUT_1940 / 1726)
-  dxf.rect(rxT1, 10400, rW, 1950, 'TABLE', 7)
-  dxf.line(rxT1, 12050, rxT2, 12050, 'TABLE', 7)
-  dxf.text((rxT1 + rxT2) / 2, 12185, (tov?.headerNote ?? 'ALL DIMENSION ARE IN MM').trim() || 'ALL DIMENSION ARE IN MM', 92, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
-  dxf.line(rxT1, 11750, rxT2, 11750, 'TABLE', 7)
-  // Vertical column dividers matching PLAN_LAYOUT_1940 grid
-  dxf.line(rxT1 + 380, 10810, rxT1 + 380, 12050, 'TABLE', 7)
-  dxf.line(rxT1 + 3000, 10570, rxT1 + 3000, 12050, 'TABLE', 7)
-  dxf.line(rxT1 + 4220, 10570, rxT1 + 4220, 12050, 'TABLE', 7)
-  dxf.line(rxT1 + 2250, 10400, rxT1 + 2250, 10570, 'TABLE', 7)
-  dxf.text(rxT1 + 190, 11885, 'SR.NO', 76, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 1690, 11885, 'DESCRIPTION', 84, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3610, 11885, 'SIZE (HT X W X D)%%p3%', 68, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 4560, 11885, 'QTY', 82, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+  // Right Panel Schedule Table + Technical Specification + Important Note + Title Block (1:1 match to PLAN_LAYOUT_1940)
+  const fitCellTextH = (txt: string, maxCellW: number, maxH: number): number => {
+    const cleanLen = Math.max(1, txt.replace(/%%p/gi, ' ').length)
+    return Math.max(36, Math.min(maxH, Math.floor(maxCellW / (cleanLen * 0.72))))
+  }
 
   const grouped = new Map<string, { sysTag: string; type: UnitType; depth: number; span: number; h: number; count: number }>()
   allPlanSystems.forEach((sCfg, sIdx) => {
@@ -4582,71 +4579,121 @@ export function buildCompactorDxfString(
       }
     }
   }
-  const rowCount = Math.max(1, tableRows.length)
-  const rowPitch = rowCount > 3 ? Math.max(115, Math.floor(840 / rowCount)) : 230
-  const rowTextH = rowPitch < 155 ? 54 : rowPitch < 190 ? 64 : 74
-  const startRowY = rowCount > 3 ? 11560 : 11480
+
+  // Uniform equal-height grid rows across Col Header + Face/Unit Data Rows + 2 Footer Rows
+  const tblTopY = 12350
+  const hdrNoteH = 260
+  const colHdrTopY = tblTopY - hdrNoteH
+  const totalGridRows = 1 + Math.max(1, tableRows.length) + 2
+  const uniformRowH = Math.min(285, Math.floor((colHdrTopY - 10400) / totalGridRows))
+  const tblBotY = colHdrTopY - totalGridRows * uniformRowH
+  const yColHdrMid = colHdrTopY - uniformRowH * 0.5
+  const yDataTop = colHdrTopY - uniformRowH
+  const yTotalTop = yDataTop - Math.max(1, tableRows.length) * uniformRowH
+  const yBodiesTop = yTotalTop - uniformRowH
+  const col1X = rxT1 + 380
+  const col2X = rxT1 + 3120
+  const col3X = rxT1 + 4360
+  const colMidX = rxT1 + Math.round(rW * 0.5)
+
+  dxf.rect(rxT1, tblBotY, rW, tblTopY - tblBotY, 'TABLE', 7)
+  dxf.line(rxT1, colHdrTopY, rxT2, colHdrTopY, 'TABLE', 7)
+  const hdrNoteTxt = (tov?.headerNote ?? 'ALL DIMENSION ARE IN MM').trim() || 'ALL DIMENSION ARE IN MM'
+  dxf.text(colMidX, colHdrTopY + hdrNoteH * 0.5, hdrNoteTxt, fitCellTextH(hdrNoteTxt, rW - 300, 68), 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+
+  // Column dividers & horizontal equal-height row lines
+  dxf.line(rxT1, yDataTop, rxT2, yDataTop, 'TABLE', 7)
+  dxf.line(col1X, yTotalTop, col1X, colHdrTopY, 'TABLE', 7)
+  dxf.line(col2X, yBodiesTop, col2X, colHdrTopY, 'TABLE', 7)
+  dxf.line(col3X, yBodiesTop, col3X, colHdrTopY, 'TABLE', 7)
+  dxf.line(colMidX, tblBotY, colMidX, yBodiesTop, 'TABLE', 7)
+
+  dxf.text(rxT1 + 190, yColHdrMid, 'SR.NO', 54, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+  dxf.text((col1X + col2X) * 0.5, yColHdrMid, 'DESCRIPTION', 68, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+  dxf.text((col2X + col3X) * 0.5, yColHdrMid, 'SIZE (HT X W X D)%%p3%', fitCellTextH('SIZE (HT X W X D)%%p3%', col3X - col2X - 80, 56), 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+  dxf.text((col3X + rxT2) * 0.5, yColHdrMid, 'QTY', 58, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+
+  const rowBaseTextH = uniformRowH < 170 ? 44 : uniformRowH < 220 ? 50 : 56
   tableRows.forEach((row, rIdx) => {
-    const ry = startRowY - rIdx * rowPitch
-    if (ry < 10840) return
-    dxf.line(rxT1, ry - Math.round(rowPitch * 0.48), rxT2, ry - Math.round(rowPitch * 0.48), 'TABLE', 7)
-    dxf.text(rxT1 + 190, ry, String(rIdx + 1), rowTextH, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 430, ry, row.desc, rowTextH, 'TEXT', { color: 7, vAlign: 2 })
-    dxf.text(rxT1 + 3610, ry, row.size, rowTextH, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
-    dxf.text(rxT1 + 4560, ry, row.qty, rowTextH, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+    const rTop = yDataTop - rIdx * uniformRowH
+    const rBot = rTop - uniformRowH
+    const rMid = (rTop + rBot) * 0.5
+    dxf.line(rxT1, rBot, rxT2, rBot, 'TABLE', 7)
+    dxf.text(rxT1 + 190, rMid, String(rIdx + 1), rowBaseTextH, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+    dxf.text(col1X + 55, rMid, row.desc, fitCellTextH(row.desc, col2X - col1X - 110, rowBaseTextH), 'TEXT', { color: 7, vAlign: 2 })
+    dxf.text((col2X + col3X) * 0.5, rMid, row.size, fitCellTextH(row.size, col3X - col2X - 90, rowBaseTextH), 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+    dxf.text((col3X + rxT2) * 0.5, rMid, row.qty, fitCellTextH(row.qty, rxT2 - col3X - 70, rowBaseTextH), 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
   })
+
   const sumFiles = allPlanSystems.reduce((a, s) => a + s.approxFiles, 0)
   const sumUnits = allPlanSystems.reduce((a, s) => a + s.units.length, 0)
   const sumBodies = allPlanSystems.reduce((a, s) => a + s.bodies, 0)
   const sumShelves = allPlanSystems.reduce((a, s) => a + s.totalShelves, 0)
-  dxf.line(rxT1, 10810, rxT2, 10810, 'TABLE', 7)
-  dxf.text(rxT1 + 140, 10690, tov?.footerLeft?.trim() || `${sumFiles} APPROX BOX FILE 85MM STORE IN SYSTEM`, 74, 'TEXT', { color: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3610, 10690, 'TOTAL', 82, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 4560, 10690, `${sumUnits} NOS`, 82, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.line(rxT1, 10570, rxT2, 10570, 'TABLE', 7)
-  dxf.text(rxT1 + 1125, 10475, tov?.bodiesText?.trim() || `${sumBodies} BODIES`, 90, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.text(rxT1 + 3575, 10475, tov?.shelvesText?.trim() || `TOTAL ${sumShelves} SHELVES`, 90, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  const yTotalMid = yTotalTop - uniformRowH * 0.5
+  const yBodiesMid = yBodiesTop - uniformRowH * 0.5
+  const footerLeftTxt = tov?.footerLeft?.trim() || `${sumFiles} APPROX BOX FILE 85MM STORE IN SYSTEM`
+  dxf.line(rxT1, yBodiesTop, rxT2, yBodiesTop, 'TABLE', 7)
+  dxf.text(rxT1 + 110, yTotalMid, footerLeftTxt, fitCellTextH(footerLeftTxt, col2X - rxT1 - 180, rowBaseTextH), 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text((col2X + col3X) * 0.5, yTotalMid, 'TOTAL', 60, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text((col3X + rxT2) * 0.5, yTotalMid, `${sumUnits} NOS`, fitCellTextH(`${sumUnits} NOS`, rxT2 - col3X - 70, 58), 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
-  dxf.rect(rxT1, 5750, rW, 4500, 'TABLE', 7)
-  dxf.text((rxT1 + rxT2) / 2, 10060, 'TECHNICAL SPECIFICATION', 105, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+  const bodiesTxt = tov?.bodiesText?.trim() || `${sumBodies} BODIES`
+  const shelvesTxt = tov?.shelvesText?.trim() || `TOTAL ${sumShelves} SHELVES`
+  dxf.text((rxT1 + colMidX) * 0.5, yBodiesMid, bodiesTxt, fitCellTextH(bodiesTxt, colMidX - rxT1 - 140, 64), 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.text((colMidX + rxT2) * 0.5, yBodiesMid, shelvesTxt, fitCellTextH(shelvesTxt, rxT2 - colMidX - 140, 64), 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+
+  const specBoxBot = 5750
+  const specBoxTop = Math.min(10250, tblBotY - 140)
+  dxf.rect(rxT1, specBoxBot, rW, specBoxTop - specBoxBot, 'TABLE', 7)
+  dxf.text(colMidX, specBoxTop - 190, 'TECHNICAL SPECIFICATION', 88, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
   const specLines = tov?.techSpecsText?.trim()
     ? tov.techSpecsText.split(/\r?\n/)
     : getDefaultTechSpecLines(cfg)
-  const specLinePitch = specLines.length > 16 ? Math.max(150, Math.floor(3950 / specLines.length)) : 248
-  const specFontH = specLinePitch < 190 ? 60 : 74
+  const specAvailH = Math.max(1200, specBoxTop - specBoxBot - 440)
+  const specLinePitch = specLines.length > 0 ? Math.min(185, Math.floor(specAvailH / specLines.length)) : 185
+  const maxSpecFont = specLinePitch < 155 ? 50 : 60
+  const longestSpec = specLines.reduce((m, s) => Math.max(m, s.replace(/%%p/gi, ' ').length), 1)
+  const specFontH = Math.max(38, Math.min(maxSpecFont, Math.floor((rW - 280) / (longestSpec * 0.72))))
   specLines.forEach((t, i) => {
-    const yy = 9780 - i * specLinePitch
-    if (!t.trim() || yy < 5830) return
-    dxf.text(rxT1 + 140, yy, t, specFontH, 'TEXT', { color: t.includes(':-') ? 1 : 7, vAlign: 2 })
+    const yy = specBoxTop - 420 - i * specLinePitch
+    if (!t.trim() || yy < specBoxBot + 80) return
+    const isHeading = t.includes(':-')
+    dxf.text(rxT1 + 140, yy, t, specFontH, 'TEXT', { color: isHeading ? 1 : 7, vAlign: 2 })
   })
 
   dxf.rect(rxT1, 3350, rW, 2250, 'TABLE', 7)
-  dxf.text(rxT1 + 140, 5340, 'FLOORING FOR IMPORTANT NOTE', 90, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.text(rxT1 + 140, 5365, 'FLOORING FOR IMPORTANT NOTE', 74, 'TEXT', { color: 1, vAlign: 2 })
   const impLines = tov?.importantNotesText?.trim()
     ? tov.importantNotesText.split(/\r?\n/).filter((l) => l.trim())
     : [
-        'WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE ABOVE SYSTEM HEIGHT',
+        'WE REQUIRED MINIMUM 4" (100 MM) CLEARANCE IN HEIGHT ABOVE OUR',
+        'MENTION HEIGHT OF COMPACTOR SYSTEM',
         'LOAD BEARING CAPACITY BY THE CUSTOMER, NOT OUR RESPONSIBILITY',
-        'FOR GRID 1000X1000, DIFFERENCE IN FLOOR LEVEL < 4 MM (MAX < 10 MM)',
+        'FOR A MINIMUM GRID SIZE OF 1000 X 1000, THE DIFFERENCE IN FLOOR',
+        'LEVEL BETWEEN ANY TWO SURVEY POINT SHOULD BE LESS THAN 4 MM',
+        'THE MAX VARIATION BETWEEN ANY TWO SURVEY POINT SHOULD NOT EXCEED 10 MM',
       ]
-  const impPitch = impLines.length > 4 ? Math.max(210, Math.floor(1150 / impLines.length)) : 350
+  const impPitch = impLines.length > 6 ? Math.max(175, Math.floor(1240 / impLines.length)) : 210
+  const longestImp = impLines.reduce((m, s) => Math.max(m, s.trim().length), 1)
+  const impFontH = Math.max(38, Math.min(58, Math.floor((rW - 280) / (longestImp * 0.72))))
   impLines.forEach((line, lIdx) => {
-    const yy = 4930 - lIdx * impPitch
-    if (yy >= 3880) dxf.text(rxT1 + 140, yy, line.trim(), 72, 'TEXT', { color: 7, vAlign: 2 })
+    const yy = 5040 - lIdx * impPitch
+    if (yy >= 3900) dxf.text(rxT1 + 140, yy, line.trim(), impFontH, 'TEXT', { color: 7, vAlign: 2 })
   })
   const mergedExtraNotes = (sharedCtx?.extraNotes ?? cfg.extraNotes ?? []).filter((n) => n && n.trim()).slice(0, 2)
   mergedExtraNotes.forEach((nText, nIdx) => {
-    dxf.text(rxT1 + 140, 3960 - nIdx * 240, nText.trim().slice(0, 72), 70, 'TEXT', { color: 5, vAlign: 2 })
+    dxf.text(rxT1 + 140, 3920 - nIdx * 210, nText.trim().slice(0, 72), 54, 'TEXT', { color: 5, vAlign: 2 })
   })
+  const roomStatusTxt = cfg.hasRoom
+    ? cfg.clashes.length === 0
+      ? `ROOM: ${cfg.roomWidthX} X ${cfg.roomLengthY} X ${cfg.roomHeightH} MM - DOOR CLEAR`
+      : cfg.clashes[0]
+    : 'OPEN FLOOR (NO ROOM) - SYSTEM FOOTPRINT ONLY'
   dxf.text(
     rxT1 + 140,
-    mergedExtraNotes.length > 0 ? 3500 : 3800,
-    cfg.hasRoom
-      ? cfg.clashes.length === 0
-        ? `ROOM: ${cfg.roomWidthX} X ${cfg.roomLengthY} X ${cfg.roomHeightH} MM - DOOR CLEAR`
-        : cfg.clashes[0]
-      : 'OPEN FLOOR (NO ROOM) - SYSTEM FOOTPRINT ONLY',
-    72,
+    mergedExtraNotes.length > 0 ? 3500 : 3620,
+    roomStatusTxt,
+    fitCellTextH(roomStatusTxt, rW - 280, 56),
     'TEXT',
     { color: cfg.clashes.length === 0 ? 3 : 1, vAlign: 2 },
   )
@@ -4700,7 +4747,8 @@ export function buildCompactorDxfString(
     ? tov.companyAddress.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4)
     : ['Gala No. 5, Vakan Compound,', 'Near Dynamic Co., Vakan Pada Road,', 'Vasai Phata, Vasai (E),', 'Dist. Palghar- 401208']
   addrLines.forEach((aLine, aIdx) => {
-    dxf.text(rxT1 + 1120, 1700 - aIdx * 140, aLine.trim(), 68, 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+    const t = aLine.trim()
+    dxf.text(rxT1 + 1120, 1720 - aIdx * 135, t, fitCellTextH(t, rW - 1280, 62), 'TITLE_BLOCK', { color: 5, vAlign: 2 })
   })
 
   dxf.rect(rxT1, 740, rW, 330, 'TITLE_BLOCK', 7)
