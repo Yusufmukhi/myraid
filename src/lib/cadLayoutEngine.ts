@@ -9,12 +9,17 @@ import { parseAddr, type Overrides, type Workbook } from './engine'
 import { extractTemplateDefaults } from './model'
 
 export type DoorWall = 'left' | 'right' | 'top' | 'bottom'
-export type DoorSwing = 'inward' | 'double_inward' | 'outward'
+export type DoorSwing = 'inward' | 'double_inward' | 'outward' | 'double_outward'
 export type UnitType = 'SFFU' | 'DFMU' | 'DFFU' | 'SFMU' | 'DFMU-D'
 export type EndUnitPref = 'auto' | 'sfmu' | 'dual_sfmu' | 'dfmu_door' | 'dual_sffu' | 'none'
 export type OrientationPref = 'auto' | 'horizontal' | 'vertical'
 export type SidePref = 'auto' | 'start' | 'end'
 export type AisleGapMode = 'auto' | 'end' | 'before_last'
+
+export interface RoomVertex {
+  x: number
+  y: number
+}
 
 export interface DoorSpec {
   wall: DoorWall
@@ -255,6 +260,7 @@ export interface CompactorCadParams {
   roomX: number
   roomY: number
   roomH: number
+  roomPolygon?: RoomVertex[]
   zoneRect?: RoomZoneRect
   zoneUnplaced?: boolean
   doors: DoorSpec[]
@@ -343,7 +349,7 @@ export type CadSketchEntity =
   | { id: string; kind: 'dim'; x1: number; y1: number; x2: number; y2: number; offsetMm?: number; color: number }
 
 export interface CadValidationItem {
-  key: 'room_width' | 'room_length' | 'room_height' | 'doors' | 'pillars' | 'system_overlap' | 'handle_side' | 'aisle' | 'bays' | 'compartments' | 'tracks'
+  key: 'room_width' | 'room_length' | 'room_height' | 'slanted_wall' | 'doors' | 'pillars' | 'system_overlap' | 'handle_side' | 'aisle' | 'bays' | 'compartments' | 'tracks'
   label: string
   status: 'ok' | 'warn' | 'error'
   message: string
@@ -373,6 +379,7 @@ export interface CompactorCadResult {
   roomWidthX: number
   roomLengthY: number
   roomHeightH: number
+  roomPolygon?: RoomVertex[]
   zoneRect?: RoomZoneRect
   zoneUnplaced?: boolean
   hasRoom: boolean
@@ -504,6 +511,261 @@ export function getDoorSwingZone(door: DoorSpec, roomX: number, roomY: number) {
   if (door.wall === 'right') return { x1: roomX - dDepth, y1: Math.max(0, off - gap), x2: roomX, y2: Math.min(roomY, off + w + gap) }
   if (door.wall === 'top') return { x1: Math.max(0, off - gap), y1: roomY - dDepth, x2: Math.min(roomX, off + w + gap), y2: roomY }
   return { x1: Math.max(0, off - gap), y1: 0, x2: Math.min(roomX, off + w + gap), y2: dDepth }
+}
+
+function orient2d(ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+/**
+ * Validates and normalizes an optional arbitrary 2D room boundary polygon into
+ * clean CCW winding order so outward wall normals always point exterior to the room.
+ */
+export function normalizeRoomPolygon(poly?: RoomVertex[]): RoomVertex[] | undefined {
+  if (!Array.isArray(poly) || poly.length < 3) return undefined
+  const pts: RoomVertex[] = []
+  for (const raw of poly) {
+    const x = Math.round(Number(raw?.x))
+    const y = Math.round(Number(raw?.y))
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    const prev = pts[pts.length - 1]
+    if (!prev || Math.hypot(x - prev.x, y - prev.y) > 5) {
+      pts.push({ x, y })
+    }
+  }
+  if (pts.length >= 2 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= 5) {
+    pts.pop()
+  }
+  if (pts.length < 3) return undefined
+  let area2 = 0
+  for (let i = 0; i < pts.length; i++) {
+    const p1 = pts[i]
+    const p2 = pts[(i + 1) % pts.length]
+    area2 += p1.x * p2.y - p2.x * p1.y
+  }
+  if (Math.abs(area2) < 1000) return undefined
+  return area2 < 0 ? [...pts].reverse() : pts
+}
+
+export function pointInRoomPolygon(px: number, py: number, poly: RoomVertex[], eps = 3): boolean {
+  const n = poly.length
+  if (n < 3) return false
+  for (let i = 0; i < n; i++) {
+    const a = poly[i]
+    const b = poly[(i + 1) % n]
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const lenSq = dx * dx + dy * dy
+    if (lenSq > 0) {
+      const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lenSq))
+      const projX = a.x + t * dx
+      const projY = a.y + t * dy
+      if (Math.hypot(px - projX, py - projY) <= eps) return true
+    }
+  }
+  let inside = false
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = poly[i].x
+    const yi = poly[i].y
+    const xj = poly[j].x
+    const yj = poly[j].y
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
+function segmentsCrossStrict(a1: RoomVertex, a2: RoomVertex, b1: RoomVertex, b2: RoomVertex, eps = 3): boolean {
+  if (
+    Math.max(a1.x, a2.x) <= Math.min(b1.x, b2.x) + eps ||
+    Math.max(b1.x, b2.x) <= Math.min(a1.x, a2.x) + eps ||
+    Math.max(a1.y, a2.y) <= Math.min(b1.y, b2.y) + eps ||
+    Math.max(b1.y, b2.y) <= Math.min(a1.y, a2.y) + eps
+  ) {
+    return false
+  }
+  const o1 = orient2d(a1.x, a1.y, a2.x, a2.y, b1.x, b1.y)
+  const o2 = orient2d(a1.x, a1.y, a2.x, a2.y, b2.x, b2.y)
+  const o3 = orient2d(b1.x, b1.y, b2.x, b2.y, a1.x, a1.y)
+  const o4 = orient2d(b1.x, b1.y, b2.x, b2.y, a2.x, a2.y)
+  return o1 * o2 < 0 && o3 * o4 < 0
+}
+
+/**
+ * Checks whether an axis-aligned rectangle [x1..x2, y1..y2] fits strictly inside a room polygon
+ * (handles sloped diagonal ceilings, corner chamfers, and inward L/stepped notches).
+ */
+export function isRectInsideRoomPolygon(x1: number, y1: number, x2: number, y2: number, poly: RoomVertex[]): boolean {
+  if (x2 <= x1 || y2 <= y1 || poly.length < 3) return false
+  const mx = (x1 + x2) * 0.5
+  const my = (y1 + y2) * 0.5
+  const probes: Array<[number, number]> = [
+    [x1, y1],
+    [x2, y1],
+    [x2, y2],
+    [x1, y2],
+    [mx, y1],
+    [mx, y2],
+    [x1, my],
+    [x2, my],
+    [mx, my],
+  ]
+  for (const [px, py] of probes) {
+    if (!pointInRoomPolygon(px, py, poly, 3)) return false
+  }
+  const eps = 4
+  for (const v of poly) {
+    if (v.x > x1 + eps && v.x < x2 - eps && v.y > y1 + eps && v.y < y2 - eps) return false
+  }
+  const boxEdges: Array<[RoomVertex, RoomVertex]> = [
+    [{ x: x1, y: y1 }, { x: x2, y: y1 }],
+    [{ x: x2, y: y1 }, { x: x2, y: y2 }],
+    [{ x: x2, y: y2 }, { x: x1, y: y2 }],
+    [{ x: x1, y: y2 }, { x: x1, y: y1 }],
+  ]
+  for (let i = 0; i < poly.length; i++) {
+    const p1 = poly[i]
+    const p2 = poly[(i + 1) % poly.length]
+    for (const [e1, e2] of boxEdges) {
+      if (segmentsCrossStrict(p1, p2, e1, e2)) return false
+    }
+  }
+  return true
+}
+
+function getPolygonVerticalSpanAtX(poly: RoomVertex[], x: number): [number, number] | null {
+  const ys: number[] = []
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]
+    const b = poly[(i + 1) % poly.length]
+    if (Math.abs(a.x - b.x) < 1) {
+      if (Math.abs(a.x - x) <= 2) {
+        ys.push(a.y, b.y)
+      }
+      continue
+    }
+    const minX = Math.min(a.x, b.x)
+    const maxX = Math.max(a.x, b.x)
+    if (x >= minX - 1 && x <= maxX + 1) {
+      const t = Math.max(0, Math.min(1, (x - a.x) / (b.x - a.x)))
+      ys.push(a.y + t * (b.y - a.y))
+    }
+  }
+  if (ys.length < 2) return null
+  return [Math.round(Math.min(...ys)), Math.round(Math.max(...ys))]
+}
+
+/**
+ * Generates maximal axis-aligned clear candidate sub-zones strictly inside a sloped/polygonal room
+ * (ignoring narrow cutouts/slope wings) while clearing door swing zones & pillars.
+ */
+export function findLargestClearPolygonRects(
+  roomX: number,
+  roomY: number,
+  poly: RoomVertex[],
+  pillars: PillarSpec[] = [],
+  doors: DoorSpec[] = [],
+  otherBoxes: PillarSpec[] = [],
+): RoomZoneRect[] {
+  const xs = new Set<number>([0, roomX])
+  for (const v of poly) xs.add(Math.max(0, Math.min(roomX, Math.round(v.x))))
+  for (const p of [...pillars, ...otherBoxes]) {
+    if (p.w <= 0 || p.h <= 0) continue
+    xs.add(Math.max(0, Math.round(p.x)))
+    xs.add(Math.min(roomX, Math.round(p.x + p.w)))
+  }
+  for (const d of doors) {
+    const clearD = getDoorClearDepth(d)
+    if (clearD > 0) {
+      const z = getDoorSwingZone(d, roomX, roomY)
+      xs.add(Math.max(0, Math.round(z.x1)))
+      xs.add(Math.min(roomX, Math.round(z.x2)))
+    }
+  }
+  for (const frac of [0.35, 0.5, 0.65, 0.78, 0.88]) xs.add(Math.round(roomX * frac))
+
+  const xList = Array.from(xs).sort((a, b) => a - b)
+  const yCandidates = new Set<number>([0, roomY])
+  for (const v of poly) yCandidates.add(Math.max(0, Math.min(roomY, Math.round(v.y))))
+  for (const p of [...pillars, ...otherBoxes]) {
+    if (p.w <= 0 || p.h <= 0) continue
+    yCandidates.add(Math.max(0, Math.round(p.y)))
+    yCandidates.add(Math.min(roomY, Math.round(p.y + p.h)))
+  }
+  for (const d of doors) {
+    const clearD = getDoorClearDepth(d)
+    if (clearD > 0) {
+      const z = getDoorSwingZone(d, roomX, roomY)
+      yCandidates.add(Math.max(0, Math.round(z.y1)))
+      yCandidates.add(Math.min(roomY, Math.round(z.y2)))
+    }
+  }
+
+  const obstacles: Array<{ x1: number; y1: number; x2: number; y2: number }> = [
+    ...pillars.filter((p) => p.w > 0 && p.h > 0).map((p) => ({ x1: p.x, y1: p.y, x2: p.x + p.w, y2: p.y + p.h })),
+    ...otherBoxes.filter((p) => p.w > 0 && p.h > 0).map((p) => ({ x1: p.x, y1: p.y, x2: p.x + p.w, y2: p.y + p.h })),
+    ...doors.filter((d) => getDoorClearDepth(d) > 0).map((d) => getDoorSwingZone(d, roomX, roomY)),
+  ]
+
+  const found: RoomZoneRect[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < xList.length; i++) {
+    for (let j = i + 1; j < xList.length; j++) {
+      const x1 = xList[i]
+      const x2 = xList[j]
+      if (x2 - x1 < 1400) continue
+      const ySamps = [x1 + 10, (x1 + x2) * 0.5, x2 - 10]
+      let minTop = roomY
+      let maxBot = 0
+      let validSpan = true
+      for (const sx of ySamps) {
+        const sp = getPolygonVerticalSpanAtX(poly, sx)
+        if (!sp) {
+          validSpan = false
+          break
+        }
+        maxBot = Math.max(maxBot, sp[0])
+        minTop = Math.min(minTop, sp[1])
+      }
+      if (!validSpan) continue
+      for (const v of poly) {
+        if (v.x > x1 + 5 && v.x < x2 - 5) {
+          const sp = getPolygonVerticalSpanAtX(poly, v.x)
+          if (sp) {
+            maxBot = Math.max(maxBot, sp[0])
+            minTop = Math.min(minTop, sp[1])
+          }
+        }
+      }
+      const ysHere = Array.from(new Set([maxBot, minTop, ...Array.from(yCandidates).filter((y) => y >= maxBot && y <= minTop)])).sort((a, b) => a - b)
+      for (let yi = 0; yi < ysHere.length; yi++) {
+        for (let yj = yi + 1; yj < ysHere.length; yj++) {
+          const y1 = ysHere[yi]
+          const y2 = ysHere[yj]
+          if (y2 - y1 < 1400) continue
+          const box = { x1: x1 + 2, y1: y1 + 2, x2: x2 - 2, y2: y2 - 2 }
+          if (obstacles.some((ob) => rectsOverlap(box, ob))) continue
+          if (!isRectInsideRoomPolygon(box.x1, box.y1, box.x2, box.y2, poly)) continue
+          const zr: RoomZoneRect = { x: Math.round(x1), y: Math.round(y1), w: Math.round(x2 - x1), h: Math.round(y2 - y1) }
+          const k = `${zr.x}|${zr.y}|${zr.w}|${zr.h}`
+          if (!seen.has(k)) {
+            seen.add(k)
+            found.push(zr)
+          }
+        }
+      }
+    }
+  }
+  found.sort((a, b) => b.w * b.h - a.w * a.h)
+  const picked: RoomZoneRect[] = []
+  for (const r of found) {
+    const dup = picked.some(
+      (p) => Math.abs(p.x - r.x) <= 250 && Math.abs(p.y - r.y) <= 250 && Math.abs(p.w - r.w) <= 350 && Math.abs(p.h - r.h) <= 350,
+    )
+    if (!dup) picked.push(r)
+    if (picked.length >= 6) break
+  }
+  return picked
 }
 
 function rectsOverlap(a: { x1: number; y1: number; x2: number; y2: number }, b: { x1: number; y1: number; x2: number; y2: number }): boolean {
@@ -1314,11 +1576,15 @@ function solveCandidate(
           : effHandleNeedZ
     const localHandleDepth = outsideHandleGap >= effHandleDepthZ + 100 ? 0 : Math.max(0, effHandleDepthZ - outsideHandleGap)
 
+    const cleanPolyZ = normalizeRoomPolygon(params.roomPolygon)
+    const localPolyZ = cleanPolyZ ? cleanPolyZ.map((pt) => ({ x: pt.x - zx1, y: pt.y - zy1 })) : undefined
+
     const localRes = solveCandidate(
       {
         ...params,
         roomX: zw,
         roomY: zh,
+        roomPolygon: localPolyZ,
         zoneRect: undefined,
         doors: localDoors,
         pillars: localPillars,
@@ -1405,6 +1671,7 @@ function solveCandidate(
       handleAfterMm: masterAfterMm,
       roomWidthX: masterX,
       roomLengthY: masterY,
+      ...(cleanPolyZ ? { roomPolygon: cleanPolyZ } : {}),
       zoneRect: { x: zx1, y: zy1, w: zw, h: zh },
       positionedUnits: shiftedUnits,
       aisleBoxes: shiftedAisles,
@@ -1873,10 +2140,28 @@ function solveCandidate(
     }
   }
 
+  const cleanRoomPoly = hasRoom ? normalizeRoomPolygon(params.roomPolygon) : undefined
   const clashes =
     hasRoom || activeDoors.length > 0 || activePillars.length > 0 || peerSysObstacles.length > 0
       ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors, allLayoutObstacles, trackObstructionRects)
       : []
+  if (cleanRoomPoly && cleanRoomPoly.length >= 3) {
+    for (const u of positionedUnits) {
+      if (!isRectInsideRoomPolygon(u.x1, u.y1, u.x2, u.y2, cleanRoomPoly)) {
+        clashes.push(`Unit ${u.label} crosses slanted/cutout room wall!`)
+        break
+      }
+    }
+    if (!isRectInsideRoomPolygon(handleBox.x1, handleBox.y1, handleBox.x2, handleBox.y2, cleanRoomPoly)) {
+      clashes.push('Handle reach/standing space crosses slanted/cutout room wall!')
+    }
+    for (const tr of trackObstructionRects) {
+      if (!isRectInsideRoomPolygon(tr.x1, tr.y1, tr.x2, tr.y2, cleanRoomPoly)) {
+        clashes.push(`${tr.label} crosses slanted/cutout room wall!`)
+        break
+      }
+    }
+  }
   const minTrackStart = handleSide === 'start' ? (handleDepthMm <= 0 ? Math.min(100, effBackGap) : 100) : Math.min(100, effBackGap)
   const minTrackEnd = handleSide === 'end' ? (handleDepthMm <= 0 ? Math.min(100, effBackGap) : 100) : Math.min(100, effBackGap)
   if (hasRoom) {
@@ -2001,6 +2286,18 @@ function solveCandidate(
           ? 'No door added (clear perimeter).'
           : `All ${activeDoors.length} ${activeDoors.length === 1 ? 'door' : 'doors'} clear — zero swing/gap interference.`),
     },
+    ...(cleanRoomPoly
+      ? [
+          {
+            key: 'slanted_wall' as const,
+            label: 'Angled / Cutout Room Wall',
+            status: clashes.some((c) => c.includes('slanted/cutout')) ? ('error' as const) : ('ok' as const),
+            message:
+              clashes.find((c) => c.includes('slanted/cutout')) ||
+              `Fits cleanly inside ${cleanRoomPoly.length}-point sloped/cutout room boundary.`,
+          },
+        ]
+      : []),
     ...(activePillars.length > 0
       ? [
           {
@@ -2119,6 +2416,7 @@ function solveCandidate(
     roomWidthX: effRoomX,
     roomLengthY: effRoomY,
     roomHeightH: safeRoomH,
+    ...(cleanRoomPoly ? { roomPolygon: cleanRoomPoly } : {}),
     hasRoom,
     hasRoomHeight,
     bayWidths,
@@ -2294,23 +2592,41 @@ export function autoOptimizeBestMaxFiles(
   const allCandidates: CompactorCadResult[] = []
   const seenKey = new Set<string>()
 
+  const cleanPoly = normalizeRoomPolygon(baseParams.roomPolygon)
+  const zoneVariants: Array<RoomZoneRect | undefined> = [baseParams.zoneRect]
+  if (cleanPoly && !baseParams.zoneRect && !baseParams.zoneUnplaced && baseParams.roomX > 0 && baseParams.roomY > 0) {
+    const clearSubZones = findLargestClearPolygonRects(
+      baseParams.roomX,
+      baseParams.roomY,
+      cleanPoly,
+      baseParams.pillars || [],
+      baseParams.doors || [],
+      baseParams.otherSystemBoxes || [],
+    )
+    for (const cz of clearSubZones) zoneVariants.push(cz)
+  }
+
   for (const dDepth of dfmuDepthCandidates) {
-    for (const splitDffu of splitDffuVariants) {
-      for (const postPillar of (splitDffu ? [false] : postPillarVariants)) {
-        const candidateParams: CompactorCadParams = {
-          ...baseParams,
-          dfmuDepth: dDepth,
-          splitAtPillarAsDffu: splitDffu,
-          usePostPillarSpace: postPillar,
-          autoBays: locks.lockBays ? baseParams.autoBays : true,
-          autoUnits: locks.lockUnits ? baseParams.autoUnits : true,
-        }
-        const solved = solveCompactorCadLayouts(candidateParams)
-        for (const r of solved) {
-          const key = `${r.orientation}|${r.endTypeMode}|${r.aisleSide}|${r.aisleGapMode}|${r.splitParts}|${r.splitAtPillarAsDffu}|${r.usePostPillarSpace}|${r.handleSide}|${r.bayWidths.join('+')}|${r.units.map((u) => `${u.type}:${u.depth}`).join(',')}`
-          if (!seenKey.has(key)) {
-            seenKey.add(key)
-            allCandidates.push(r)
+    for (const zVar of zoneVariants) {
+      for (const splitDffu of splitDffuVariants) {
+        for (const postPillar of (splitDffu ? [false] : postPillarVariants)) {
+          const candidateParams: CompactorCadParams = {
+            ...baseParams,
+            ...(zVar ? { zoneRect: zVar, zoneUnplaced: false } : {}),
+            dfmuDepth: dDepth,
+            splitAtPillarAsDffu: splitDffu,
+            usePostPillarSpace: postPillar,
+            autoBays: locks.lockBays ? baseParams.autoBays : true,
+            autoUnits: locks.lockUnits ? baseParams.autoUnits : true,
+          }
+          const solved = solveCompactorCadLayouts(candidateParams)
+          for (const r of solved) {
+            const zKey = zVar ? `${zVar.x},${zVar.y},${zVar.w},${zVar.h}` : 'full'
+            const key = `${zKey}|${r.orientation}|${r.endTypeMode}|${r.aisleSide}|${r.aisleGapMode}|${r.splitParts}|${r.splitAtPillarAsDffu}|${r.usePostPillarSpace}|${r.handleSide}|${r.bayWidths.join('+')}|${r.units.map((u) => `${u.type}:${u.depth}`).join(',')}`
+            if (!seenKey.has(key)) {
+              seenKey.add(key)
+              allCandidates.push(r)
+            }
           }
         }
       }
@@ -2414,6 +2730,19 @@ export function placeCompactorInDraggedArea(
   }
   if (pillarZones.length > 0) {
     pushCand(trimZoneClearOfObstacles(clampedRaw, roomX, roomY, [...otherZones, ...doorZones, ...pillarZones], 50))
+  }
+  const dragPoly = normalizeRoomPolygon(baseParams.roomPolygon)
+  if (dragPoly && !isRectInsideRoomPolygon(clampedRaw.x, clampedRaw.y, clampedRaw.x + clampedRaw.w, clampedRaw.y + clampedRaw.h, dragPoly)) {
+    const clearSub = findLargestClearPolygonRects(roomX, roomY, dragPoly, baseParams.pillars || [], baseParams.doors || [], baseParams.otherSystemBoxes || [])
+    for (const r of clearSub) {
+      const ix1 = Math.max(clampedRaw.x, r.x)
+      const iy1 = Math.max(clampedRaw.y, r.y)
+      const ix2 = Math.min(clampedRaw.x + clampedRaw.w, r.x + r.w)
+      const iy2 = Math.min(clampedRaw.y + clampedRaw.h, r.y + r.h)
+      if (ix2 - ix1 >= 950 && iy2 - iy1 >= 950) {
+        pushCand({ x: ix1, y: iy1, w: ix2 - ix1, h: iy2 - iy1 })
+      }
+    }
   }
 
   const isRealisticValid = (r: CompactorCadResult) =>
@@ -2846,7 +3175,182 @@ export function buildCompactorDxfString(
     return segs
   }
 
-  if (cfg.hasRoom) {
+  // Quad-clipped 45-degree diagonal hatch for arbitrary angled / rectangular wall bands
+  const drawWallHatchQuad = (qPts: Array<{ x: number; y: number }>, step = 110) => {
+    const fs = qPts.map((p) => p.x - p.y)
+    const cMin = Math.min(...fs)
+    const cMax = Math.max(...fs)
+    for (let c = Math.ceil(cMin / step) * step; c <= cMax; c += step) {
+      const hits: Array<{ x: number; y: number }> = []
+      for (let i = 0; i < qPts.length; i++) {
+        const a = qPts[i]
+        const b = qPts[(i + 1) % qPts.length]
+        const fa = a.x - a.y - c
+        const fb = b.x - b.y - c
+        const denom = fa - fb
+        if (Math.abs(denom) < 1e-6) continue
+        const t = fa / denom
+        if (t >= -1e-4 && t <= 1 + 1e-4) {
+          const ct = Math.max(0, Math.min(1, t))
+          hits.push({ x: a.x + ct * (b.x - a.x), y: a.y + ct * (b.y - a.y) })
+        }
+      }
+      if (hits.length >= 2) {
+        hits.sort((p, q) => p.x - q.x || p.y - q.y)
+        const pA = hits[0]
+        const pB = hits[hits.length - 1]
+        if (Math.hypot(pB.x - pA.x, pB.y - pA.y) > 2) {
+          dxf.line(pA.x, pA.y, pB.x, pB.y, 'WALLS', 3)
+        }
+      }
+    }
+  }
+
+  // Polygon door attachment lookup (if stepped/angled polygon walls move left/right edge inward)
+  const roomPoly = cfg.hasRoom ? normalizeRoomPolygon(cfg.roomPolygon) : undefined
+  const findDoorAttachEdge = (d: DoorSpec): { coordX?: number; coordY?: number } => {
+    if (!roomPoly || roomPoly.length < 3) return {}
+    const d0 = d.offset
+    const d1 = d.offset + d.width
+    if (d.wall === 'left' || d.wall === 'right') {
+      const targetX = d.wall === 'left' ? 0 : cfg.roomWidthX
+      const candidates: Array<{ x: number; overlap: number; dist: number }> = []
+      for (let i = 0; i < roomPoly.length; i++) {
+        const a = roomPoly[i]
+        const b = roomPoly[(i + 1) % roomPoly.length]
+        if (Math.abs(a.x - b.x) < 8) {
+          const ey1 = Math.min(a.y, b.y)
+          const ey2 = Math.max(a.y, b.y)
+          const ov = Math.min(d1, ey2) - Math.max(d0, ey1)
+          if (ov > 50) candidates.push({ x: (a.x + b.x) * 0.5, overlap: ov, dist: Math.abs(a.x - targetX) })
+        }
+      }
+      candidates.sort((u, v) => v.overlap - u.overlap || u.dist - v.dist)
+      if (candidates[0]) return { coordX: candidates[0].x }
+    } else {
+      const targetY = d.wall === 'bottom' ? 0 : cfg.roomLengthY
+      const candidates: Array<{ y: number; overlap: number; dist: number }> = []
+      for (let i = 0; i < roomPoly.length; i++) {
+        const a = roomPoly[i]
+        const b = roomPoly[(i + 1) % roomPoly.length]
+        if (Math.abs(a.y - b.y) < 8) {
+          const ex1 = Math.min(a.x, b.x)
+          const ex2 = Math.max(a.x, b.x)
+          const ov = Math.min(d1, ex2) - Math.max(d0, ex1)
+          if (ov > 50) candidates.push({ y: (a.y + b.y) * 0.5, overlap: ov, dist: Math.abs(a.y - targetY) })
+        }
+      }
+      candidates.sort((u, v) => v.overlap - u.overlap || u.dist - v.dist)
+      if (candidates[0]) return { coordY: candidates[0].y }
+    }
+    return {}
+  }
+
+  if (cfg.hasRoom && roomPoly && roomPoly.length >= 3) {
+    const nPoly = roomPoly.length
+    const absPts = roomPoly.map((p) => ({ x: rx1 + p.x, y: ry1 + p.y }))
+    // Outward unit normals for CCW polygon: edge (a -> b) has outward normal (dy/L, -dx/L)
+    const edgeNormals = absPts.map((a, i) => {
+      const b = absPts[(i + 1) % nPoly]
+      const dx = b.x - a.x
+      const dy = b.y - a.y
+      const len = Math.hypot(dx, dy) || 1
+      return { nx: dy / len, ny: -dx / len }
+    })
+    // Compute mitered outer corner points (clamped at 2.4*wallT so sharp wedges don't spike)
+    const outerPts = absPts.map((p, i) => {
+      const nPrev = edgeNormals[(i - 1 + nPoly) % nPoly]
+      const nCur = edgeNormals[i]
+      const sumX = nPrev.nx + nCur.nx
+      const sumY = nPrev.ny + nCur.ny
+      const denom = nPrev.nx * nCur.nx + nPrev.ny * nCur.ny + 1
+      if (Math.hypot(sumX, sumY) < 0.1 || denom < 0.35) {
+        return { x: p.x + nCur.nx * wallT, y: p.y + nCur.ny * wallT }
+      }
+      const scale = Math.min(2.4, 1 / denom)
+      return { x: p.x + sumX * wallT * scale, y: p.y + sumY * wallT * scale }
+    })
+
+    for (let i = 0; i < nPoly; i++) {
+      const a = absPts[i]
+      const b = absPts[(i + 1) % nPoly]
+      const oa = outerPts[i]
+      const ob = outerPts[(i + 1) % nPoly]
+      const localA = roomPoly[i]
+      const localB = roomPoly[(i + 1) % nPoly]
+      const edgeLen = Math.hypot(b.x - a.x, b.y - a.y) || 1
+
+      // Find doors matching this polygon edge
+      const gapIntervals: Array<[number, number]> = []
+      const isVert = Math.abs(localA.x - localB.x) < 8
+      const isHoriz = Math.abs(localA.y - localB.y) < 8
+      const localMidX = (localA.x + localB.x) * 0.5
+      const localMidY = (localA.y + localB.y) * 0.5
+      for (const d of cfg.doors) {
+        const att = findDoorAttachEdge(d)
+        if ((d.wall === 'left' || d.wall === 'right') && isVert) {
+          const matchX = att.coordX ?? (d.wall === 'left' ? 0 : cfg.roomWidthX)
+          if (Math.abs(localMidX - matchX) <= 10) {
+            const minY = Math.min(localA.y, localB.y)
+            const maxY = Math.max(localA.y, localB.y)
+            const ov1 = Math.max(minY, d.offset)
+            const ov2 = Math.min(maxY, d.offset + d.width)
+            if (ov2 > ov1 + 20) {
+              const t1 = (ov1 - localA.y) / (localB.y - localA.y)
+              const t2 = (ov2 - localA.y) / (localB.y - localA.y)
+              gapIntervals.push([Math.max(0, Math.min(t1, t2)), Math.min(1, Math.max(t1, t2))])
+            }
+          }
+        } else if ((d.wall === 'bottom' || d.wall === 'top') && isHoriz) {
+          const matchY = att.coordY ?? (d.wall === 'bottom' ? 0 : cfg.roomLengthY)
+          if (Math.abs(localMidY - matchY) <= 10) {
+            const minX = Math.min(localA.x, localB.x)
+            const maxX = Math.max(localA.x, localB.x)
+            const ov1 = Math.max(minX, d.offset)
+            const ov2 = Math.min(maxX, d.offset + d.width)
+            if (ov2 > ov1 + 20) {
+              const t1 = (ov1 - localA.x) / (localB.x - localA.x)
+              const t2 = (ov2 - localA.x) / (localB.x - localA.x)
+              gapIntervals.push([Math.max(0, Math.min(t1, t2)), Math.min(1, Math.max(t1, t2))])
+            }
+          }
+        }
+      }
+      gapIntervals.sort((u, v) => u[0] - v[0])
+      const solidSegs: Array<[number, number]> = []
+      let curT = 0
+      for (const [g1, g2] of gapIntervals) {
+        if (g1 > curT + 1e-4) solidSegs.push([curT, g1])
+        curT = Math.max(curT, g2)
+      }
+      if (curT < 1 - 1e-4) solidSegs.push([curT, 1])
+
+      const lerpPt = (p1: { x: number; y: number }, p2: { x: number; y: number }, t: number) => ({
+        x: p1.x + t * (p2.x - p1.x),
+        y: p1.y + t * (p2.y - p1.y),
+      })
+      for (const [t1, t2] of solidSegs) {
+        if ((t2 - t1) * edgeLen < 4) continue
+        const sA = lerpPt(a, b, t1)
+        const sB = lerpPt(a, b, t2)
+        const oA = lerpPt(oa, ob, t1)
+        const oB = lerpPt(oa, ob, t2)
+        dxf.line(sA.x, sA.y, sB.x, sB.y, 'WALLS', 3)
+        dxf.line(oA.x, oA.y, oB.x, oB.y, 'WALLS', 3)
+        drawWallHatchQuad([sA, sB, oB, oA])
+      }
+    }
+
+    // Add right-side wall vertical dim whenever sloped ceiling drops below bounding roomLengthY
+    const rightSpanPts = roomPoly.filter((p) => p.x >= cfg.roomWidthX - 20)
+    if (rightSpanPts.length >= 2) {
+      const rYMin = Math.min(...rightSpanPts.map((p) => p.y))
+      const rYMax = Math.max(...rightSpanPts.map((p) => p.y))
+      if (rYMax - rYMin >= 400 && Math.abs((rYMax - rYMin) - cfg.roomLengthY) >= 120) {
+        dxf.dimV(rx2, rx2 + 390, ry1 + rYMin, ry1 + rYMax, String(Math.round(rYMax - rYMin)), 'DIMENSIONS', 110, 1)
+      }
+    }
+  } else if (cfg.hasRoom) {
     // Bottom wall & Top wall
     for (const [sx1, sx2] of subtractDoorGaps(0, cfg.roomWidthX, 'bottom')) {
       dxf.line(rx1 + sx1, ry1, rx1 + sx2, ry1, 'WALLS', 3)
@@ -2884,124 +3388,152 @@ export function buildCompactorDxfString(
     dxf.line(rx2 + wallT, ry2, rx2 + wallT, ry2 + wallT, 'WALLS', 3)
   }
 
-  // Doors + Swing Arcs (supports left/right or bottom/top hingeSide opening direction; gap is never rendered as a box)
+  // Doors + Swing Arcs (supports inward/outward, single + double_inward + double_outward, hingeSide, and polygon edge walls)
   cfg.doors.forEach((d, dIdx) => {
     const w = d.width
-    const leaf = d.swing === 'double_inward' ? w * 0.5 : w
+    const isDouble = d.swing === 'double_inward' || d.swing === 'double_outward'
+    const isOutward = d.swing === 'outward' || d.swing === 'double_outward'
+    const leaf = isDouble ? w * 0.5 : w
     const effHinge: 'start' | 'end' = d.hingeSide ?? (d.wall === 'right' ? 'end' : 'start')
     const dCol = cfg.clashes.length > 0 && getDoorClearDepth(d) > 0 ? 1 : 3
+    const att = findDoorAttachEdge(d)
+    const dLeftX = rx1 + (att.coordX ?? 0)
+    const dRightX = rx1 + (att.coordX ?? cfg.roomWidthX)
+    const dTopY = ry1 + (att.coordY ?? cfg.roomLengthY)
+    const dBotY = ry1 + (att.coordY ?? 0)
+
     if (d.wall === 'left') {
       const dy1 = ry1 + d.offset
       const dy2 = dy1 + w
-      dxf.line(rx1 - wallT, dy1, rx1, dy1, 'DOORS', dCol)
-      dxf.line(rx1 - wallT, dy2, rx1, dy2, 'DOORS', dCol)
+      dxf.line(dLeftX - wallT, dy1, dLeftX, dy1, 'DOORS', dCol)
+      dxf.line(dLeftX - wallT, dy2, dLeftX, dy2, 'DOORS', dCol)
       if (d.swing === 'double_inward') {
-        dxf.line(rx1, dy1, rx1 + leaf, dy1, 'DOORS', dCol)
-        dxf.arc(rx1, dy1, leaf, 0, 90, 'DOORS', dCol)
-        dxf.line(rx1, dy2, rx1 + leaf, dy2, 'DOORS', dCol)
-        dxf.arc(rx1, dy2, leaf, 270, 360, 'DOORS', dCol)
+        dxf.line(dLeftX, dy1, dLeftX + leaf, dy1, 'DOORS', dCol)
+        dxf.arc(dLeftX, dy1, leaf, 0, 90, 'DOORS', dCol)
+        dxf.line(dLeftX, dy2, dLeftX + leaf, dy2, 'DOORS', dCol)
+        dxf.arc(dLeftX, dy2, leaf, 270, 360, 'DOORS', dCol)
+      } else if (d.swing === 'double_outward') {
+        dxf.line(dLeftX - wallT, dy1, dLeftX - wallT - leaf, dy1, 'DOORS', dCol)
+        dxf.arc(dLeftX - wallT, dy1, leaf, 90, 180, 'DOORS', dCol)
+        dxf.line(dLeftX - wallT, dy2, dLeftX - wallT - leaf, dy2, 'DOORS', dCol)
+        dxf.arc(dLeftX - wallT, dy2, leaf, 180, 270, 'DOORS', dCol)
       } else if (d.swing === 'inward') {
         if (effHinge === 'start') {
-          dxf.line(rx1, dy1, rx1 + w, dy1, 'DOORS', dCol)
-          dxf.arc(rx1, dy1, w, 0, 90, 'DOORS', dCol)
+          dxf.line(dLeftX, dy1, dLeftX + w, dy1, 'DOORS', dCol)
+          dxf.arc(dLeftX, dy1, w, 0, 90, 'DOORS', dCol)
         } else {
-          dxf.line(rx1, dy2, rx1 + w, dy2, 'DOORS', dCol)
-          dxf.arc(rx1, dy2, w, 270, 360, 'DOORS', dCol)
+          dxf.line(dLeftX, dy2, dLeftX + w, dy2, 'DOORS', dCol)
+          dxf.arc(dLeftX, dy2, w, 270, 360, 'DOORS', dCol)
         }
       } else {
         if (effHinge === 'start') {
-          dxf.line(rx1 - wallT, dy1, rx1 - wallT - w, dy1, 'DOORS', dCol)
-          dxf.arc(rx1 - wallT, dy1, w, 90, 180, 'DOORS', dCol)
+          dxf.line(dLeftX - wallT, dy1, dLeftX - wallT - w, dy1, 'DOORS', dCol)
+          dxf.arc(dLeftX - wallT, dy1, w, 90, 180, 'DOORS', dCol)
         } else {
-          dxf.line(rx1 - wallT, dy2, rx1 - wallT - w, dy2, 'DOORS', dCol)
-          dxf.arc(rx1 - wallT, dy2, w, 180, 270, 'DOORS', dCol)
+          dxf.line(dLeftX - wallT, dy2, dLeftX - wallT - w, dy2, 'DOORS', dCol)
+          dxf.arc(dLeftX - wallT, dy2, w, 180, 270, 'DOORS', dCol)
         }
       }
-      dxf.text(rx1 + (d.swing !== 'outward' ? leaf * 0.55 : -w * 0.45), (dy1 + dy2) / 2, `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
+      dxf.text(dLeftX + (!isOutward ? leaf * 0.55 : -leaf * 0.45 - wallT * 0.5), (dy1 + dy2) / 2, `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     } else if (d.wall === 'right') {
       const dy1 = ry1 + d.offset
       const dy2 = dy1 + w
-      dxf.line(rx2, dy1, rx2 + wallT, dy1, 'DOORS', dCol)
-      dxf.line(rx2, dy2, rx2 + wallT, dy2, 'DOORS', dCol)
+      dxf.line(dRightX, dy1, dRightX + wallT, dy1, 'DOORS', dCol)
+      dxf.line(dRightX, dy2, dRightX + wallT, dy2, 'DOORS', dCol)
       if (d.swing === 'double_inward') {
-        dxf.line(rx2, dy1, rx2 - leaf, dy1, 'DOORS', dCol)
-        dxf.arc(rx2, dy1, leaf, 90, 180, 'DOORS', dCol)
-        dxf.line(rx2, dy2, rx2 - leaf, dy2, 'DOORS', dCol)
-        dxf.arc(rx2, dy2, leaf, 180, 270, 'DOORS', dCol)
+        dxf.line(dRightX, dy1, dRightX - leaf, dy1, 'DOORS', dCol)
+        dxf.arc(dRightX, dy1, leaf, 90, 180, 'DOORS', dCol)
+        dxf.line(dRightX, dy2, dRightX - leaf, dy2, 'DOORS', dCol)
+        dxf.arc(dRightX, dy2, leaf, 180, 270, 'DOORS', dCol)
+      } else if (d.swing === 'double_outward') {
+        dxf.line(dRightX + wallT, dy1, dRightX + wallT + leaf, dy1, 'DOORS', dCol)
+        dxf.arc(dRightX + wallT, dy1, leaf, 0, 90, 'DOORS', dCol)
+        dxf.line(dRightX + wallT, dy2, dRightX + wallT + leaf, dy2, 'DOORS', dCol)
+        dxf.arc(dRightX + wallT, dy2, leaf, 270, 360, 'DOORS', dCol)
       } else if (d.swing === 'inward') {
         if (effHinge === 'end') {
-          dxf.line(rx2, dy2, rx2 - w, dy2, 'DOORS', dCol)
-          dxf.arc(rx2, dy2, w, 180, 270, 'DOORS', dCol)
+          dxf.line(dRightX, dy2, dRightX - w, dy2, 'DOORS', dCol)
+          dxf.arc(dRightX, dy2, w, 180, 270, 'DOORS', dCol)
         } else {
-          dxf.line(rx2, dy1, rx2 - w, dy1, 'DOORS', dCol)
-          dxf.arc(rx2, dy1, w, 90, 180, 'DOORS', dCol)
+          dxf.line(dRightX, dy1, dRightX - w, dy1, 'DOORS', dCol)
+          dxf.arc(dRightX, dy1, w, 90, 180, 'DOORS', dCol)
         }
       } else {
         if (effHinge === 'end') {
-          dxf.line(rx2 + wallT, dy2, rx2 + wallT + w, dy2, 'DOORS', dCol)
-          dxf.arc(rx2 + wallT, dy2, w, 270, 360, 'DOORS', dCol)
+          dxf.line(dRightX + wallT, dy2, dRightX + wallT + w, dy2, 'DOORS', dCol)
+          dxf.arc(dRightX + wallT, dy2, w, 270, 360, 'DOORS', dCol)
         } else {
-          dxf.line(rx2 + wallT, dy1, rx2 + wallT + w, dy1, 'DOORS', dCol)
-          dxf.arc(rx2 + wallT, dy1, w, 0, 90, 'DOORS', dCol)
+          dxf.line(dRightX + wallT, dy1, dRightX + wallT + w, dy1, 'DOORS', dCol)
+          dxf.arc(dRightX + wallT, dy1, w, 0, 90, 'DOORS', dCol)
         }
       }
-      dxf.text(rx2 + (d.swing !== 'outward' ? -leaf * 0.55 : w * 0.45), (dy1 + dy2) / 2, `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
+      dxf.text(dRightX + (!isOutward ? -leaf * 0.55 : leaf * 0.45 + wallT * 0.5), (dy1 + dy2) / 2, `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     } else if (d.wall === 'top') {
       const dx1 = rx1 + d.offset
       const dx2 = dx1 + w
-      dxf.line(dx1, ry2, dx1, ry2 + wallT, 'DOORS', dCol)
-      dxf.line(dx2, ry2, dx2, ry2 + wallT, 'DOORS', dCol)
+      dxf.line(dx1, dTopY, dx1, dTopY + wallT, 'DOORS', dCol)
+      dxf.line(dx2, dTopY, dx2, dTopY + wallT, 'DOORS', dCol)
       if (d.swing === 'double_inward') {
-        dxf.line(dx1, ry2, dx1, ry2 - leaf, 'DOORS', dCol)
-        dxf.arc(dx1, ry2, leaf, 270, 360, 'DOORS', dCol)
-        dxf.line(dx2, ry2, dx2, ry2 - leaf, 'DOORS', dCol)
-        dxf.arc(dx2, ry2, leaf, 180, 270, 'DOORS', dCol)
+        dxf.line(dx1, dTopY, dx1, dTopY - leaf, 'DOORS', dCol)
+        dxf.arc(dx1, dTopY, leaf, 270, 360, 'DOORS', dCol)
+        dxf.line(dx2, dTopY, dx2, dTopY - leaf, 'DOORS', dCol)
+        dxf.arc(dx2, dTopY, leaf, 180, 270, 'DOORS', dCol)
+      } else if (d.swing === 'double_outward') {
+        dxf.line(dx1, dTopY + wallT, dx1, dTopY + wallT + leaf, 'DOORS', dCol)
+        dxf.arc(dx1, dTopY + wallT, leaf, 0, 90, 'DOORS', dCol)
+        dxf.line(dx2, dTopY + wallT, dx2, dTopY + wallT + leaf, 'DOORS', dCol)
+        dxf.arc(dx2, dTopY + wallT, leaf, 90, 180, 'DOORS', dCol)
       } else if (d.swing === 'inward') {
         if (effHinge === 'start') {
-          dxf.line(dx1, ry2, dx1, ry2 - w, 'DOORS', dCol)
-          dxf.arc(dx1, ry2, w, 270, 360, 'DOORS', dCol)
+          dxf.line(dx1, dTopY, dx1, dTopY - w, 'DOORS', dCol)
+          dxf.arc(dx1, dTopY, w, 270, 360, 'DOORS', dCol)
         } else {
-          dxf.line(dx2, ry2, dx2, ry2 - w, 'DOORS', dCol)
-          dxf.arc(dx2, ry2, w, 180, 270, 'DOORS', dCol)
+          dxf.line(dx2, dTopY, dx2, dTopY - w, 'DOORS', dCol)
+          dxf.arc(dx2, dTopY, w, 180, 270, 'DOORS', dCol)
         }
       } else {
         if (effHinge === 'start') {
-          dxf.line(dx1, ry2 + wallT, dx1, ry2 + wallT + w, 'DOORS', dCol)
-          dxf.arc(dx1, ry2 + wallT, w, 0, 90, 'DOORS', dCol)
+          dxf.line(dx1, dTopY + wallT, dx1, dTopY + wallT + w, 'DOORS', dCol)
+          dxf.arc(dx1, dTopY + wallT, w, 0, 90, 'DOORS', dCol)
         } else {
-          dxf.line(dx2, ry2 + wallT, dx2, ry2 + wallT + w, 'DOORS', dCol)
-          dxf.arc(dx2, ry2 + wallT, w, 90, 180, 'DOORS', dCol)
+          dxf.line(dx2, dTopY + wallT, dx2, dTopY + wallT + w, 'DOORS', dCol)
+          dxf.arc(dx2, dTopY + wallT, w, 90, 180, 'DOORS', dCol)
         }
       }
-      dxf.text((dx1 + dx2) / 2, ry2 + (d.swing !== 'outward' ? -leaf * 0.55 : w * 0.45), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
+      dxf.text((dx1 + dx2) / 2, dTopY + (!isOutward ? -leaf * 0.55 : leaf * 0.45 + wallT * 0.5), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     } else {
       const dx1 = rx1 + d.offset
       const dx2 = dx1 + w
-      dxf.line(dx1, ry1 - wallT, dx1, ry1, 'DOORS', dCol)
-      dxf.line(dx2, ry1 - wallT, dx2, ry1, 'DOORS', dCol)
+      dxf.line(dx1, dBotY - wallT, dx1, dBotY, 'DOORS', dCol)
+      dxf.line(dx2, dBotY - wallT, dx2, dBotY, 'DOORS', dCol)
       if (d.swing === 'double_inward') {
-        dxf.line(dx1, ry1, dx1, ry1 + leaf, 'DOORS', dCol)
-        dxf.arc(dx1, ry1, leaf, 0, 90, 'DOORS', dCol)
-        dxf.line(dx2, ry1, dx2, ry1 + leaf, 'DOORS', dCol)
-        dxf.arc(dx2, ry1, leaf, 90, 180, 'DOORS', dCol)
+        dxf.line(dx1, dBotY, dx1, dBotY + leaf, 'DOORS', dCol)
+        dxf.arc(dx1, dBotY, leaf, 0, 90, 'DOORS', dCol)
+        dxf.line(dx2, dBotY, dx2, dBotY + leaf, 'DOORS', dCol)
+        dxf.arc(dx2, dBotY, leaf, 90, 180, 'DOORS', dCol)
+      } else if (d.swing === 'double_outward') {
+        dxf.line(dx1, dBotY - wallT, dx1, dBotY - wallT - leaf, 'DOORS', dCol)
+        dxf.arc(dx1, dBotY - wallT, leaf, 270, 360, 'DOORS', dCol)
+        dxf.line(dx2, dBotY - wallT, dx2, dBotY - wallT - leaf, 'DOORS', dCol)
+        dxf.arc(dx2, dBotY - wallT, leaf, 180, 270, 'DOORS', dCol)
       } else if (d.swing === 'inward') {
         if (effHinge === 'start') {
-          dxf.line(dx1, ry1, dx1, ry1 + w, 'DOORS', dCol)
-          dxf.arc(dx1, ry1, w, 0, 90, 'DOORS', dCol)
+          dxf.line(dx1, dBotY, dx1, dBotY + w, 'DOORS', dCol)
+          dxf.arc(dx1, dBotY, w, 0, 90, 'DOORS', dCol)
         } else {
-          dxf.line(dx2, ry1, dx2, ry1 + w, 'DOORS', dCol)
-          dxf.arc(dx2, ry1, w, 90, 180, 'DOORS', dCol)
+          dxf.line(dx2, dBotY, dx2, dBotY + w, 'DOORS', dCol)
+          dxf.arc(dx2, dBotY, w, 90, 180, 'DOORS', dCol)
         }
       } else {
         if (effHinge === 'start') {
-          dxf.line(dx1, ry1 - wallT, dx1, ry1 - wallT - w, 'DOORS', dCol)
-          dxf.arc(dx1, ry1 - wallT, w, 270, 360, 'DOORS', dCol)
+          dxf.line(dx1, dBotY - wallT, dx1, dBotY - wallT - w, 'DOORS', dCol)
+          dxf.arc(dx1, dBotY - wallT, w, 270, 360, 'DOORS', dCol)
         } else {
-          dxf.line(dx2, ry1 - wallT, dx2, ry1 - wallT - w, 'DOORS', dCol)
-          dxf.arc(dx2, ry1 - wallT, w, 180, 270, 'DOORS', dCol)
+          dxf.line(dx2, dBotY - wallT, dx2, dBotY - wallT - w, 'DOORS', dCol)
+          dxf.arc(dx2, dBotY - wallT, w, 180, 270, 'DOORS', dCol)
         }
       }
-      dxf.text((dx1 + dx2) / 2, ry1 + (d.swing !== 'outward' ? leaf * 0.55 : -w * 0.45), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
+      dxf.text((dx1 + dx2) / 2, dBotY + (!isOutward ? leaf * 0.55 : -leaf * 0.45 - wallT * 0.5), `D${dIdx + 1}:${w}`, 95, 'DOORS', { color: dCol, hAlign: 1, vAlign: 2 })
     }
   })
 

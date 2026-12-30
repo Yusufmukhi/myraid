@@ -13552,6 +13552,210 @@ async function runAllTests() {
     logResult(183, 'Quick Typed Area Parser ("9ft*12ft only 5ft*12ft left/right") & AI targetArea', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 184: Slanted Top Wall & Cutout Polygon Room + Double-Outward Door
+  // -------------------------------------------------------------------------
+  try {
+    const failures184: string[] = []
+    const {
+      normalizeRoomPolygon,
+      isRectInsideRoomPolygon,
+      autoOptimizeBestMaxFiles,
+      solveCompactorCadLayouts,
+      buildCompactorDxfString,
+      parseDxfEntities,
+    } = await import('../src/lib/cadLayoutEngine')
+    const { rotateCadSystemState } = await import('../src/lib/cadStorage')
+    const { parseAiRoomJson } = await import('../src/lib/cadAiExtractor')
+    const { buildCadPdfDocument } = await import('../src/lib/cadPdfExport')
+
+    // User's slanted room: 10750 wide bottom, 4010 right height sloping up to 6590 at x=2270, plus 2270x3990 top-left cutout
+    const rawPoly = [
+      { x: 0, y: 0 },
+      { x: 10750, y: 0 },
+      { x: 10750, y: 4010 },
+      { x: 2270, y: 6590 },
+      { x: 2270, y: 2600 },
+      { x: 0, y: 2600 },
+    ]
+    const normPoly = normalizeRoomPolygon(rawPoly)
+    if (!normPoly || normPoly.length !== 6) {
+      failures184.push(`Expected 6 normalized CCW polygon points, got ${normPoly?.length}`)
+    } else {
+      // Right-upper rectangle (x=7000..9000, y=0..5600) must cross the slanted wall (ceiling at x=9000 is ~4543mm)
+      if (isRectInsideRoomPolygon(7000, 0, 9000, 5600, normPoly)) {
+        failures184.push('isRectInsideRoomPolygon failed to reject rectangle crossing 6590->4010 slanted wall')
+      }
+      // Top-left shaft cutout (x=500..1500, y=3000..5000) is outside the stepped room
+      if (isRectInsideRoomPolygon(500, 3000, 1500, 5000, normPoly)) {
+        failures184.push('isRectInsideRoomPolygon failed to reject top-left stepped cutout')
+      }
+      // Clear center/lower zone (x=2400..9500, y=100..3800) must fit cleanly inside polygon
+      if (!isRectInsideRoomPolygon(2400, 100, 9500, 3800, normPoly)) {
+        failures184.push('isRectInsideRoomPolygon wrongly rejected valid inner rectangle (2400..9500, 100..3800)')
+      }
+    }
+
+    const slantedParams = {
+      roomX: 10750,
+      roomY: 6590,
+      roomH: 2500,
+      roomPolygon: rawPoly,
+      doors: [
+        { wall: 'left' as const, offset: 1100, width: 900, swing: 'inward' as const, gap: 150 },
+        { wall: 'bottom' as const, offset: 5400, width: 1800, swing: 'double_outward' as const, gap: 0 },
+      ],
+      pillars: [
+        { x: 0, y: 0, w: 600, h: 600, label: 'C1' },
+        { x: 10150, y: 0, w: 600, h: 600, label: 'C2' },
+        { x: 10150, y: 3410, w: 600, h: 600, label: 'C3' },
+      ],
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      autoUnits: true,
+      orientationPref: 'auto' as const,
+      aisleSidePref: 'auto' as const,
+      handleSidePref: 'auto' as const,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'auto' as const,
+      manualDfmuQty: 4,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Slanted Test',
+      dwgNo: '184',
+    }
+
+    // Direct unzoned 6-bay vertical layout running near full height on right must be flagged as slanted-wall clash!
+    const badFullLayout = solveCompactorCadLayouts({
+      ...slantedParams,
+      autoBays: false,
+      manualBayWidths: [915, 915, 915, 915, 915, 915],
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'end',
+    })[0]
+    if (!badFullLayout || !badFullLayout.clashes.some((c) => c.toLowerCase().includes('slanted'))) {
+      failures184.push(`Expected slanted wall clash for oversized right-side bays, got: ${JSON.stringify(badFullLayout?.clashes)}`)
+    }
+
+    // Auto-optimizer must discover a valid 0-clash high-capacity layout inside the polygon & clear of pillars/doors
+    const optimized = autoOptimizeBestMaxFiles(slantedParams, { lockDepths: true })
+    const best = optimized[0]
+    if (!best || best.clashes.length > 0 || best.validations.some((v) => v.status === 'error')) {
+      failures184.push(
+        `Optimizer failed to produce 0-clash slanted-room layout: clashes=${JSON.stringify(best?.clashes)}, errs=${JSON.stringify(best?.validations.filter((v) => v.status === 'error'))}`,
+      )
+    } else {
+      const dxfStr = buildCompactorDxfString(best)
+      const parsedDxf = parseDxfEntities(dxfStr)
+      const diagonalWallLines = parsedDxf.entities.filter(
+        (e) =>
+          e.type === 'LINE' &&
+          e.layer === 'WALLS' &&
+          e.x1 !== undefined &&
+          e.y1 !== undefined &&
+          e.x2 !== undefined &&
+          e.y2 !== undefined &&
+          Math.abs((e.x2 || 0) - (e.x1 || 0)) > 1500 &&
+          Math.abs((e.y2 || 0) - (e.y1 || 0)) > 500,
+      )
+      if (diagonalWallLines.length < 2) {
+        failures184.push(`Expected slanted inner+outer green WALLS lines in DXF, found ${diagonalWallLines.length}`)
+      }
+      const doorArcs = parsedDxf.entities.filter((e) => e.type === 'ARC' && e.layer === 'DOORS')
+      // Left single door (1 arc) + bottom double_outward door (2 arcs) = 3 door arcs
+      if (doorArcs.length < 3) {
+        failures184.push(`Expected >= 3 DOORS arcs (1 single + 2 double_outward leaves), got ${doorArcs.length}`)
+      }
+      const rightHeightDim = parsedDxf.entities.find(
+        (e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '4010',
+      )
+      if (!rightHeightDim) {
+        failures184.push('Expected right-wall sloped height dimension label "4010" in DXF')
+      }
+      const pdfDoc = buildCadPdfDocument([{ systemLabel: 'Slanted', result: best, drawingName: 'SLANT_184' }], { darkMode: true })
+      if (!pdfDoc || pdfDoc.getNumberOfPages() < 1) {
+        failures184.push('buildCadPdfDocument failed on slanted polygon room')
+      }
+    }
+
+    // AI JSON extraction + 90deg x4 rotation round-trip of roomPolygon + double_outward
+    const aiParsed184 = parseAiRoomJson(
+      JSON.stringify({
+        roomX: 10750,
+        roomY: 6590,
+        roomH: 0,
+        roomPolygon: rawPoly,
+        doors: [
+          { wall: 'left', offset: 1100, width: 900, swing: 'inward', gap: 150 },
+          { wall: 'bottom', offset: 5400, width: 1800, swing: 'double_outward', gap: 0 },
+        ],
+        pillars: [{ x: 10150, y: 3410, w: 600, h: 600, label: 'P1' }],
+      }),
+    )
+    if (!aiParsed184.roomPolygon || aiParsed184.roomPolygon.length !== 6 || aiParsed184.doors[1]?.swing !== 'double_outward') {
+      failures184.push(`AI parse dropped roomPolygon or double_outward: ${JSON.stringify(aiParsed184)}`)
+    }
+
+    let polySys = {
+      systemName: 'System A',
+      roomX: '10750',
+      roomY: '6590',
+      roomH: '',
+      roomPolygon: rawPoly,
+      systemHeightMm: '2200',
+      topClearMm: '40',
+      baseTrackMm: '160',
+      totalWidthInput: '',
+      doors: [{ wall: 'bottom' as const, offset: '5400', width: '1800', swing: 'double_outward' as const, gap: '0' }],
+      pillars: [],
+      autoBays: true,
+      allowedBays: [915],
+      manualBayWidths: ['915'],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'auto' as const,
+      aisleSidePref: 'auto' as const,
+      handleSidePref: 'auto' as const,
+      handleDepthMm: '200',
+      handleGapMm: '600',
+      backGapMm: '100',
+      sffuDepth: '330',
+      dfmuDepth: '610',
+      sfmuDepth: '475',
+      endUnitPref: 'auto' as const,
+      manualDfmuQty: '3',
+      compartmentsPref: '5',
+      walkingMm: '900',
+      trackCount: '2',
+      trackSideOffset: '400',
+      selectedRankIdx: 0,
+    }
+    for (let k = 0; k < 4; k++) polySys = rotateCadSystemState(polySys, 90)
+    if (!polySys.roomPolygon || polySys.roomPolygon.length !== 6 || polySys.roomPolygon[2].y !== 4010) {
+      failures184.push(`90deg x4 round-trip corrupted roomPolygon: ${JSON.stringify(polySys.roomPolygon)}`)
+    }
+
+    if (failures184.length === 0) {
+      logResult(
+        184,
+        'Slanted Wall & Cutout Polygon Room + Double-Outward Door + AI/DXF/PDF/Rotate',
+        'PASSED',
+        `Verified 6590->4010 sloped & stepped cutout polygon collision, 0-clash optimizer (${best?.bodies} bodies / ${best?.approxFiles} files), diagonal hatched DXF walls + 4010 slope dim + double_outward arcs, PDF, AI JSON & 90deg x4 rotation.`,
+      )
+    } else {
+      logResult(184, 'Slanted Wall & Cutout Polygon Room + Double-Outward Door + AI/DXF/PDF/Rotate', 'FAILED', failures184.join(' | '))
+    }
+  } catch (e) {
+    logResult(184, 'Slanted Wall & Cutout Polygon Room + Double-Outward Door + AI/DXF/PDF/Rotate', 'FAILED', (e as Error).message)
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -31,6 +31,7 @@ export interface CadSystemState {
   roomX: string
   roomY: string
   roomH: string
+  roomPolygon?: Array<{ x: number; y: number }>
   zoneRect?: RoomZoneRect
   zoneUnplaced?: boolean
   systemHeightMm: string
@@ -238,8 +239,17 @@ export function rotateCadSystemState(
       }
     })
 
+    const nextPolygon =
+      Array.isArray(sys.roomPolygon) && sys.roomPolygon.length >= 3
+        ? sys.roomPolygon.map((pt) => ({
+            x: rx > 0 ? Math.max(0, Math.round(rx - pt.x)) : pt.x,
+            y: ry > 0 ? Math.max(0, Math.round(ry - pt.y)) : pt.y,
+          }))
+        : undefined
+
     return {
       ...sys,
+      ...(nextPolygon ? { roomPolygon: nextPolygon } : {}),
       doors: nextDoors,
       pillars: nextPillars,
       orientationPref: effOrient,
@@ -295,10 +305,19 @@ export function rotateCadSystemState(
   const nextAisle = effOrient === 'horizontal' ? effAisle : flipSide(effAisle)
   const nextHandle = effOrient === 'horizontal' ? flipSide(effHandle) : effHandle
 
+  const nextPolygon =
+    Array.isArray(sys.roomPolygon) && sys.roomPolygon.length >= 3
+      ? sys.roomPolygon.map((pt) => ({
+          x: Math.round(pt.y),
+          y: rx > 0 ? Math.max(0, Math.round(rx - pt.x)) : Math.round(pt.x),
+        }))
+      : undefined
+
   return {
     ...sys,
     roomX: hasRoom ? String(ry) : sys.roomY,
     roomY: hasRoom ? String(rx) : sys.roomX,
+    ...(nextPolygon ? { roomPolygon: nextPolygon } : {}),
     doors: nextDoors,
     pillars: nextPillars,
     orientationPref: nextOrient,

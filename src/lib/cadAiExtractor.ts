@@ -4,7 +4,7 @@
  * Gemini API key and returns structured room dimensions (mm), doors, and pillars.
  */
 
-import type { DoorSwing, DoorWall, PillarSpec } from './cadLayoutEngine'
+import { normalizeRoomPolygon, type DoorSwing, type DoorWall, type PillarSpec, type RoomVertex } from './cadLayoutEngine'
 
 export const CAD_GEMINI_KEY_PREFIX = 'examcalc_cad_gemini_key:'
 
@@ -48,6 +48,7 @@ export interface AiExtractedPlan {
   roomX: number
   roomY: number
   roomH: number
+  roomPolygon?: RoomVertex[]
   doors: AiExtractedDoor[]
   pillars: PillarSpec[]
   targetArea?: AiExtractedTargetArea
@@ -58,6 +59,7 @@ export interface AiExtractedCadRoom {
   roomX: number
   roomY: number
   roomH: number
+  roomPolygon?: RoomVertex[]
   doors: AiExtractedDoor[]
   pillars: PillarSpec[]
   targetArea?: AiExtractedTargetArea
@@ -95,9 +97,33 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
   }
 
   const normalizePlan = (src: any, fallbackName?: string): AiExtractedPlan => {
-    const roomX = Math.max(0, toPosInt(src?.roomX, 0))
-    const roomY = Math.max(0, toPosInt(src?.roomY, 0))
+    let roomX = Math.max(0, toPosInt(src?.roomX, 0))
+    let roomY = Math.max(0, toPosInt(src?.roomY, 0))
     const roomH = Math.max(0, toPosInt(src?.roomH, 0))
+
+    let roomPolygon: RoomVertex[] | undefined
+    if (Array.isArray(src?.roomPolygon) && src.roomPolygon.length >= 3) {
+      const rawVerts: RoomVertex[] = src.roomPolygon
+        .map((v: any) => ({ x: toPosInt(v?.x, 0), y: toPosInt(v?.y, 0) }))
+        .filter((v: RoomVertex) => Number.isFinite(v.x) && Number.isFinite(v.y))
+      const minVx = rawVerts.length ? Math.min(...rawVerts.map((v) => v.x)) : 0
+      const minVy = rawVerts.length ? Math.min(...rawVerts.map((v) => v.y)) : 0
+      const shifted = rawVerts.map((v) => ({ x: v.x - minVx, y: v.y - minVy }))
+      const ccw = normalizeRoomPolygon(shifted)
+      if (ccw && ccw.length >= 3) {
+        const pMaxX = Math.max(...ccw.map((v) => v.x))
+        const pMaxY = Math.max(...ccw.map((v) => v.y))
+        const isPlainRect =
+          ccw.length === 4 &&
+          ccw.every((v) => (Math.abs(v.x) <= 10 || Math.abs(v.x - pMaxX) <= 10) && (Math.abs(v.y) <= 10 || Math.abs(v.y - pMaxY) <= 10))
+        if (!isPlainRect) {
+          roomPolygon = ccw
+          if (roomX <= 0) roomX = pMaxX
+          if (roomY <= 0) roomY = pMaxY
+        }
+      }
+    }
+
     const rawDoors = Array.isArray(src?.doors) ? src.doors : []
     const doors: AiExtractedDoor[] = rawDoors.map((d: any) => {
       const wallRaw = String(d?.wall || 'left').toLowerCase()
@@ -105,13 +131,13 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
         wallRaw === 'right' || wallRaw === 'top' || wallRaw === 'bottom' ? wallRaw : 'left'
       const swingRaw = String(d?.swing || 'inward').toLowerCase()
       const swing: DoorSwing =
-        swingRaw === 'outward' || swingRaw === 'double_inward' ? swingRaw : 'inward'
+        swingRaw === 'outward' || swingRaw === 'double_inward' || swingRaw === 'double_outward' ? swingRaw : 'inward'
       return {
         wall,
         offset: toPosInt(d?.offset, 0),
-        width: Math.max(450, Math.min(3000, toPosInt(d?.width, 900))),
+        width: Math.max(450, Math.min(4000, toPosInt(d?.width, swing.startsWith('double') ? 1600 : 900))),
         swing,
-        gap: Math.min(1000, toPosInt(d?.gap, 150)),
+        gap: Math.min(1000, toPosInt(d?.gap, swing.includes('outward') ? 0 : 150)),
       }
     })
     const rawPillars = Array.isArray(src?.pillars) ? src.pillars : []
@@ -119,9 +145,9 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
       .map((p: any, idx: number) => ({
         x: toPosInt(p?.x, 0),
         y: toPosInt(p?.y, 0),
-        w: Math.max(100, Math.min(3000, toPosInt(p?.w, 300))),
-        h: Math.max(100, Math.min(3000, toPosInt(p?.h, 300))),
-        label: String(p?.label || `P${idx + 1}`).trim().slice(0, 16),
+        w: Math.max(100, Math.min(12000, toPosInt(p?.w, 300))),
+        h: Math.max(100, Math.min(12000, toPosInt(p?.h, 300))),
+        label: String(p?.label || `P${idx + 1}`).trim().slice(0, 24),
       }))
       .filter((p: PillarSpec) => p.w > 0 && p.h > 0)
 
@@ -141,6 +167,7 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
       roomX,
       roomY,
       roomH,
+      ...(roomPolygon ? { roomPolygon } : {}),
       doors,
       pillars,
       targetArea,
@@ -164,6 +191,7 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
     roomX: primary.roomX,
     roomY: primary.roomY,
     roomH: primary.roomH,
+    ...(primary.roomPolygon ? { roomPolygon: primary.roomPolygon } : {}),
     doors: primary.doors,
     pillars: primary.pillars,
     targetArea: primary.targetArea,
@@ -178,15 +206,16 @@ const FLOOR_PLAN_EXTRACTION_PROMPT = `You are a senior architectural CAD draftin
 Inspect this uploaded floor plan image or PDF (which may be a hand-drawn sketch on paper, rotated 90° or 180°, or a multi-page PDF containing multiple options like Plan A and Plan B).
 First mentally orient each page upright so handwritten/printed dimensions read naturally. Convert ALL measurements strictly into MILLIMETERS (mm):
 - 1 ft = 304.8 mm (round cleanly to nearest integer mm, e.g. 22 ft = 6706 mm, 48 ft = 14630 mm, 15 ft = 4572 mm, 36 ft = 10973 mm, 10 ft = 3048 mm, 9 ft = 2743 mm)
-- 1 inch = 25.4 mm, 1 cm = 10 mm, 1 m = 1000 mm.
+- 1 inch = 25.4 mm, 1 cm = 10 mm, 1 m = 1000 mm. If an architectural CAD plan shows decimal numbers without units like 10.75, 8.48, 6.59, 6.38, 6.18, 4.01, treat them as METERS (10.75 m = 10750 mm, 6.59 m = 6590 mm, 4.01 m = 4010 mm).
 
 Coordinate system per plan (in the oriented upright PLAN view, inner clear walls):
-- Keep "width" (e.g. 22 ft width written across top/bottom) as roomX, and "length" (e.g. 48 ft length written along left/right) as roomY whenever the sketch shows width horizontally and length vertically! Do NOT flip width and length unless the sketch itself is horizontal landscape.
-- Origin (0, 0) is the BOTTOM-LEFT inner corner of the room.
+- Keep "width" (e.g. 22 ft width written across top/bottom) as roomX, and "length" (e.g. 48 ft length written along left/right) as roomY whenever the sketch shows width horizontally and length vertically! Do NOT flip width and length unless the sketch itself is horizontal landscape. For slanted/tapered rooms, roomX and roomY are the overall bounding width & max height.
+- Origin (0, 0) is the BOTTOM-LEFT inner corner of the room bounding box.
 - X runs horizontally Left (0) -> Right (roomX). Y runs vertically Bottom (0) -> Top (roomY).
+- SLANTED / TAPERED / L-SHAPED / CUTOUT ROOMS: If ANY perimeter wall is angled/slanted (e.g., height tapers from 6.59 m on the left to 6.38, 6.18, and 4.01 m on the right) OR there is an indented corner/shaft cutout (e.g. top width 8.48 m vs bottom width 10.75 m), YOU MUST ALSO return "roomPolygon": [{"x": <mm>, "y": <mm>}, ...] tracing the clear inner room perimeter corners counter-clockwise starting from bottom-left! For slanted top wall from left Y=6590 down to right Y=4010 with top-left shaft notch, trace the exact slanted top edge and stepped notch vertices accurately. Omit roomPolygon ONLY if the room is a plain 90-degree rectangle.
 - Walls: "left" (x=0), "right" (x=roomX), "bottom" (y=0), "top" (y=roomY). Offset is measured in mm from 0 along that wall.
-- Doors: any angled door leaf triangle, swing arc, or door gap on a perimeter wall -> swing "inward", "double_inward", or "outward" (default width 900 mm if unlabelled). Note exact corner (e.g. top-right corner of top wall vs bottom-right).
-- Pillars / Columns / Obstructions: CRITICAL — verify WHICH wall the distance arrow is measured from! For example, if a door is at the TOP edge and a "15 ft" distance is measured upward from the BOTTOM edge to a box marked "pillar", then pillar y = 15 ft = 4572 mm (opposite end from the door, NOT 15 ft from the top door wall!). Default ~450x450 mm if exact column size isn't written.
+- Doors: any angled door leaf triangle, swing arc, or door gap on a perimeter wall -> swing "inward", "double_inward" (2 arcs inside), "outward" (1 arc outside), or "double_outward" (2 symmetrical arcs outside, ~1500-1800 mm wide if unlabelled; single doors ~900 mm).
+- Pillars / Columns / Obstructions: CRITICAL — verify WHICH wall corner the column sits against! On a slanted room where right wall height is only 4010 mm (not 6590 mm), the top-right corner column sits at y ≈ 4010 - colH (at the actual sloped corner, NOT floating at 6590 - colH!). If exact column size isn't shown visually, estimate proportionally from the drawing scale (typically 450x450 to 800x800 mm for structural columns). Do NOT duplicate a corner cutout already carved out of roomPolygon as an oversized overlapping pillar.
 - Sub-Area / Partial Compactor Zone: If the drawing marks a specific hatched/shaded sub-zone OR the user prompt specifies a partial area inside the room (e.g. "room 9ft x 12ft, compactor only in 5ft x 12ft left"), ALSO output "targetArea": { "x": <mm>, "y": <mm>, "w": <mm>, "h": <mm> }. Otherwise omit targetArea or set null.
 
 If there are multiple pages or separate rooms/options (e.g. Plan A on page 1, Plan B on page 2), include ALL of them inside "plans" AND mirror Plan A at the top level.
@@ -195,7 +224,8 @@ Return STRICT JSON ONLY:
   "roomX": <integer mm>,
   "roomY": <integer mm>,
   "roomH": <integer mm or 0>,
-  "doors": [{ "wall": "left"|"right"|"top"|"bottom", "offset": <mm>, "width": <mm>, "swing": "inward"|"double_inward"|"outward", "gap": 150 }],
+  "roomPolygon": [{ "x": 0, "y": 0 }, ... ] or null,
+  "doors": [{ "wall": "left"|"right"|"top"|"bottom", "offset": <mm>, "width": <mm>, "swing": "inward"|"double_inward"|"outward"|"double_outward", "gap": 150 }],
   "pillars": [{ "x": <mm>, "y": <mm>, "w": <mm>, "h": <mm>, "label": "P1" }],
   "targetArea": null,
   "plans": [

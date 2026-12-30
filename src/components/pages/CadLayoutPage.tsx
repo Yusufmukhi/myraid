@@ -196,6 +196,7 @@ function buildParamsForSystem(
     roomX: parseNonNeg(sys.roomX, 0),
     roomY: parseNonNeg(sys.roomY, 0),
     roomH: rawRoomH > 0 ? rawRoomH : (directSysH > 0 ? 0 : 2240),
+    roomPolygon: sys.roomPolygon,
     zoneRect: sys.zoneRect,
     zoneUnplaced: Boolean(sys.zoneUnplaced),
     systemHeightMm: directSysH > 0 ? directSysH : undefined,
@@ -481,6 +482,7 @@ export function CadLayoutPage({
           (nextCur.roomX !== cur.roomX ||
             nextCur.roomY !== cur.roomY ||
             nextCur.roomH !== cur.roomH ||
+            nextCur.roomPolygon !== cur.roomPolygon ||
             nextCur.doors !== cur.doors ||
             nextCur.pillars !== cur.pillars)
         return prev.map((s, idx) => {
@@ -491,6 +493,7 @@ export function CadLayoutPage({
               roomX: nextCur.roomX,
               roomY: nextCur.roomY,
               roomH: nextCur.roomH,
+              roomPolygon: nextCur.roomPolygon,
               doors: nextCur.doors,
               pillars: nextCur.pillars,
             }
@@ -686,6 +689,7 @@ export function CadLayoutPage({
             roomX: pl.roomX > 0 ? String(pl.roomX) : '',
             roomY: pl.roomY > 0 ? String(pl.roomY) : '',
             roomH: pl.roomH > 0 ? String(pl.roomH) : '',
+            roomPolygon: pl.roomPolygon,
             doors: pl.doors.map((d) => ({
               wall: d.wall,
               swing: d.swing,
@@ -722,6 +726,7 @@ export function CadLayoutPage({
         roomX: extracted.roomX > 0 ? String(extracted.roomX) : activeSys.roomX,
         roomY: extracted.roomY > 0 ? String(extracted.roomY) : activeSys.roomY,
         roomH: extracted.roomH > 0 ? String(extracted.roomH) : activeSys.roomH,
+        roomPolygon: extracted.roomPolygon,
         doors: extracted.doors.map((d) => ({
           wall: d.wall,
           swing: d.swing,
@@ -745,7 +750,7 @@ export function CadLayoutPage({
         : undefined
       const effectiveZone = extracted.targetArea || cmdArea
       setAiSummaryNote(
-        `Room ${extracted.roomX}×${extracted.roomY}${extracted.roomH ? `×${extracted.roomH}` : ''} mm${effectiveZone ? ` → Area ${effectiveZone.w}×${effectiveZone.h} mm` : ''} · ${extracted.doors.length} door(s) · ${extracted.pillars.length} pillar(s)${extracted.notes ? ` — ${extracted.notes}` : ''}`,
+        `Room ${extracted.roomX}×${extracted.roomY}${extracted.roomH ? `×${extracted.roomH}` : ''} mm${extracted.roomPolygon ? ` (Sloped/Cutout ${extracted.roomPolygon.length} pts)` : ''}${effectiveZone ? ` → Area ${effectiveZone.w}×${effectiveZone.h} mm` : ''} · ${extracted.doors.length} door(s) · ${extracted.pillars.length} pillar(s)${extracted.notes ? ` — ${extracted.notes}` : ''}`,
       )
       if (effectiveZone && extracted.roomX > 0 && extracted.roomY > 0) {
         applyAreaToSystem(nextSys, extracted.roomX, extracted.roomY, effectiveZone, nextClient, dwgNo, nextDwgName)
@@ -3584,6 +3589,22 @@ export function CadLayoutPage({
                 </label>
               </div>
 
+              {Array.isArray(activeSys.roomPolygon) && activeSys.roomPolygon.length >= 3 && (
+                <div style={{ padding: '5px 8px', borderRadius: 7, background: '#ecfdf5', border: '1px solid #a7f3d0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 11 }}>
+                  <span style={{ color: '#065f46', fontWeight: 700 }}>
+                    ◿ Sloped / Cutout Boundary Active ({activeSys.roomPolygon.length} corners)
+                  </span>
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ fontSize: 10.5, padding: '1px 6px', color: '#047857', borderColor: '#6ee7b7' }}
+                    onClick={() => updateActiveSys({ roomPolygon: undefined, selectedRankIdx: 0 })}
+                  >
+                    ✕ Reset to Rect
+                  </button>
+                </div>
+              )}
+
               {hasRoom && (sameRoomMode || Boolean(activeSys.zoneRect) || Boolean(activeSys.zoneUnplaced)) && (() => {
                 const roomW = parseNonNeg(activeSys.roomX, 0)
                 const roomL = parseNonNeg(activeSys.roomY, 0)
@@ -3824,7 +3845,7 @@ export function CadLayoutPage({
                             <span className="font-mono" style={{ color: '#64748b' }}>(Clear: {getDoorClearDepth(numDoor)} mm)</span>
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                            {d.swing !== 'double_inward' && (
+                            {d.swing !== 'double_inward' && d.swing !== 'double_outward' && (
                               <button
                                 type="button"
                                 className="btn ghost xs"
@@ -3895,6 +3916,7 @@ export function CadLayoutPage({
                               <option value="inward">Inward</option>
                               <option value="double_inward">In (Double)</option>
                               <option value="outward">Outward</option>
+                              <option value="double_outward">Out (Double)</option>
                             </select>
                           </label>
                         </div>
