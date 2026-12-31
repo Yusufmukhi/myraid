@@ -25,6 +25,7 @@ import {
   addCustomFloorTask,
   addOrderPayment,
   applyFloorTaskToggle,
+  buildOrderPipelineExcelSheet,
   canStaffSeeOrder,
   computeHeightSummary,
   computeOrderBodyTotal,
@@ -1115,17 +1116,12 @@ export function OrderPipelinePage({
     try {
       const mod = await import('xlsx-js-style')
       const XLSX = (mod as any).default || mod
-      const rows = allPipelineExportRows.map((row) => buildOrderExportRow(row, true))
-      const ws = XLSX.utils.json_to_sheet(rows)
-      const headers = Object.keys(rows[0] || {})
-      ws['!cols'] = headers.map((h) => ({
-        wch: Math.min(36, Math.max(h.length + 3, ...rows.slice(0, 100).map((r: any) => String(r[h] ?? '').length + 2))),
-      }))
+      const { ws, orderedCount } = buildOrderPipelineExcelSheet(XLSX, allPipelineExportRows)
       const wbOut = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wbOut, ws, 'Order Pipeline')
       const today = new Date().toISOString().slice(0, 10)
       XLSX.writeFile(wbOut, `Order_Pipeline_${today}.xlsx`)
-      toast(`Exported ${rows.length} pipeline order${rows.length === 1 ? '' : 's'} by Order No`)
+      toast(`Exported ${orderedCount} pipeline order${orderedCount === 1 ? '' : 's'} (1, 2, 3 order-wise)`)
     } catch (e) {
       toast((e as Error).message || 'Failed to export order pipeline', 'err')
     } finally {

@@ -978,3 +978,161 @@ export function getAllowedQuoteSelectStatuses(
     { value: 'loss', label: 'Loss' },
   ]
 }
+
+export interface OrderPipelineExcelRowInput {
+  project: Project
+  details: OrderDetails
+  financials: { totalAmount: number; paidAmount: number; balanceAmount: number }
+  heightStr: string
+  bodyTotal: number
+  clientName: string
+  referralSource?: string
+  qtnNo: string
+}
+
+export interface OrderPipelineExcelCellStyle {
+  rowBgRgb: string
+  statusTextRgb: string
+  statusLabel: string
+}
+
+export const ORDER_PIPELINE_EXCEL_HEADERS = [
+  'ORDER NO',
+  'DATE',
+  'PO NO',
+  'SALES PERSON',
+  'QTN NO',
+  'Amount',
+  'BILL NO',
+  'PARTY NAME',
+  'HT',
+  'BODY',
+  'COLOR',
+  'STATUS',
+] as const
+
+export function resolveOrderPipelineExcelRowStyle(
+  status?: string | null,
+  balanceAmount = 0,
+): OrderPipelineExcelCellStyle {
+  const st = String(status || '').toLowerCase()
+  if (st === 'completed') {
+    return { rowBgRgb: 'C6EFCE', statusTextRgb: '006100', statusLabel: 'COMPLETED' }
+  }
+  if (st === 'dispatched') {
+    if (balanceAmount > 0) {
+      return { rowBgRgb: 'FCE4D6', statusTextRgb: '9A3412', statusLabel: 'DISPATCHED (PAYMENT DUE)' }
+    }
+    return { rowBgRgb: 'D9E1F2', statusTextRgb: '1E40AF', statusLabel: 'DISPATCHED' }
+  }
+  if (st === 'ready') {
+    return { rowBgRgb: 'FEF08A', statusTextRgb: '854D0E', statusLabel: 'READY' }
+  }
+  if (st === 'on_hold') {
+    return { rowBgRgb: 'F3E8FF', statusTextRgb: '6B21A8', statusLabel: 'ON HOLD' }
+  }
+  if (st === 'manufacturing') {
+    return { rowBgRgb: 'FFFFFF', statusTextRgb: '1E293B', statusLabel: 'IN MANUFACTURING' }
+  }
+  if (st === 'pending_order' || st === 'won' || st === 'approved') {
+    return { rowBgRgb: 'FFFFFF', statusTextRgb: '475569', statusLabel: 'PENDING ORDER' }
+  }
+  return { rowBgRgb: 'FFFFFF', statusTextRgb: '334155', statusLabel: getOrderStageLabel(st).toUpperCase() }
+}
+
+/**
+ * Builds the Order Pipeline Excel worksheet (sorted strictly order-wise 1, 2, 3...)
+ * matching exact columns + color-coded status rows + AutoFilter dropdowns.
+ */
+export function buildOrderPipelineExcelSheet(XLSX: any, inputRows: OrderPipelineExcelRowInput[]) {
+  const ordered = sortPipelineOrdersByOrderNo(inputRows, 'asc')
+  const aoa: Array<Array<string | number>> = [[...ORDER_PIPELINE_EXCEL_HEADERS]]
+  const rowStyles: OrderPipelineExcelCellStyle[] = []
+
+  for (const row of ordered) {
+    const { project: p, details, financials, heightStr, bodyTotal, clientName, referralSource, qtnNo } = row
+    const seq = getOrderNumberSeq(details.order_no)
+    const rawOrderStr = String(details.order_no || '').trim()
+    const orderNoCell: string | number = seq > 0 && /^\d+$/.test(rawOrderStr) ? seq : rawOrderStr || ''
+    const dateStr = details.order_date || (details.pending_at || p.created_at || '').slice(0, 10) || ''
+    const salesPerson =
+      referralSource && referralSource !== 'Direct'
+        ? referralSource
+        : details.assigned_to || p.created_by || ''
+    const stInfo = resolveOrderPipelineExcelRowStyle(p.status, financials.balanceAmount)
+    rowStyles.push(stInfo)
+    aoa.push([
+      orderNoCell,
+      dateStr,
+      details.po_no || '',
+      salesPerson,
+      qtnNo || '',
+      Math.round(financials.totalAmount || 0),
+      details.bill_no || '',
+      clientName || '',
+      heightStr || '',
+      bodyTotal || 0,
+      formatOrderColorSummary(details) || '',
+      stInfo.statusLabel,
+    ])
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa)
+  const thinBorder = {
+    top: { style: 'thin', color: { rgb: 'CBD5E1' } },
+    bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
+    left: { style: 'thin', color: { rgb: 'CBD5E1' } },
+    right: { style: 'thin', color: { rgb: 'CBD5E1' } },
+  }
+
+  for (let c = 0; c < ORDER_PIPELINE_EXCEL_HEADERS.length; c++) {
+    const addr = XLSX.utils.encode_cell({ r: 0, c })
+    if (!ws[addr]) continue
+    ws[addr].s = {
+      font: { bold: true, color: { rgb: '0F172A' }, sz: 10 },
+      fill: { fgColor: { rgb: 'F1F5F9' } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+      border: thinBorder,
+    }
+  }
+
+  for (let i = 0; i < rowStyles.length; i++) {
+    const r = i + 1
+    const stInfo = rowStyles[i]
+    for (let c = 0; c < ORDER_PIPELINE_EXCEL_HEADERS.length; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c })
+      if (!ws[addr]) continue
+      const isAmount = c === 5
+      const isBody = c === 9
+      const isStatus = c === 11
+      const isOrderNo = c === 0
+      ws[addr].s = {
+        font: {
+          bold: isStatus || isOrderNo,
+          color: { rgb: isStatus ? stInfo.statusTextRgb : '0F172A' },
+          sz: 10,
+        },
+        fill: { fgColor: { rgb: stInfo.rowBgRgb } },
+        alignment: { horizontal: isAmount || isBody ? 'right' : isOrderNo ? 'center' : 'left', vertical: 'center' },
+        border: thinBorder,
+        ...(isAmount || isBody ? { numFmt: '#,##0' } : {}),
+      }
+    }
+  }
+
+  ws['!cols'] = ORDER_PIPELINE_EXCEL_HEADERS.map((h, cIdx) => ({
+    wch: Math.min(
+      36,
+      Math.max(
+        h.length + 4,
+        ...aoa.slice(1, 150).map((r) => String(r[cIdx] ?? '').length + 3),
+      ),
+    ),
+  }))
+  if (ordered.length > 0) {
+    ws['!autofilter'] = {
+      ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: ordered.length, c: ORDER_PIPELINE_EXCEL_HEADERS.length - 1 } }),
+    }
+  }
+  return { ws, orderedCount: ordered.length }
+}

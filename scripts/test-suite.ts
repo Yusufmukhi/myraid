@@ -14689,6 +14689,93 @@ async function runAllTests() {
     )
   }
 
+  // -------------------------------------------------------------------------
+  // Test 193: Order Pipeline Excel Export (1, 2, 3 Ascending Order, Exact Columns, AutoFilter & Color Status)
+  // -------------------------------------------------------------------------
+  try {
+    const failures193: string[] = []
+    const { buildOrderPipelineExcelSheet, ORDER_PIPELINE_EXCEL_HEADERS } = await import('../src/lib/orderWorkflow')
+    const xlsxMod = await import('xlsx-js-style')
+    const XLSX = (xlsxMod as any).default || xlsxMod
+
+    const mkOrderRow = (orderNo: string, status: any, balance: number, client: string, qtn: string) => ({
+      project: {
+        id: `p-${orderNo}`,
+        org_id: 'org-1',
+        name: qtn,
+        status,
+        summary: { grand_total: 100000 },
+        updated_at: '2026-12-30T00:00:00Z',
+        created_at: '2026-12-20T00:00:00Z',
+      } as any,
+      details: {
+        order_no: orderNo,
+        order_date: '2026-12-25',
+        po_no: `PO-${orderNo}`,
+        bill_no: status === 'dispatched' || status === 'completed' ? `INV-${orderNo}` : '',
+        color: 'SIEMENS GREY',
+        assigned_to: 'Yusuf',
+      } as any,
+      financials: { totalAmount: 100000, paidAmount: 100000 - balance, balanceAmount: balance },
+      heightStr: '2200 MM',
+      bodyTotal: 60,
+      clientName: client,
+      referralSource: 'Rahul',
+      qtnNo: qtn,
+    })
+
+    // Pass unsorted (3, 1, 2) -> must sort 1, 2, 3 ascending with Green / Orange / Yellow fills + AutoFilter
+    const { ws, orderedCount } = buildOrderPipelineExcelSheet(XLSX, [
+      mkOrderRow('3', 'completed', 0, 'Gamma Ltd', '1943'),
+      mkOrderRow('1', 'dispatched', 40000, 'Alpha Corp', '1941'),
+      mkOrderRow('2', 'ready', 100000, 'Beta Ind', '1942'),
+    ])
+
+    if (orderedCount !== 3) failures193.push(`Expected 3 rows, got ${orderedCount}`)
+    ORDER_PIPELINE_EXCEL_HEADERS.forEach((h, ci) => {
+      const addr = XLSX.utils.encode_cell({ r: 0, c: ci })
+      if (ws[addr]?.v !== h) failures193.push(`Header col ${ci} expected "${h}", got "${ws[addr]?.v}"`)
+    })
+    if (ws['A2']?.v !== 1 || ws['A3']?.v !== 2 || ws['A4']?.v !== 3) {
+      failures193.push(`Expected order-wise 1,2,3 ascending, got ${ws['A2']?.v}, ${ws['A3']?.v}, ${ws['A4']?.v}`)
+    }
+    if (ws['A2']?.s?.fill?.fgColor?.rgb !== 'FCE4D6' || ws['L2']?.v !== 'DISPATCHED (PAYMENT DUE)') {
+      failures193.push(`Expected orange fill + DISPATCHED (PAYMENT DUE) for unpaid dispatched row 1, got ${ws['A2']?.s?.fill?.fgColor?.rgb} / ${ws['L2']?.v}`)
+    }
+    if (ws['A3']?.s?.fill?.fgColor?.rgb !== 'FEF08A' || ws['L3']?.v !== 'READY') {
+      failures193.push(`Expected yellow fill + READY for ready row 2, got ${ws['A3']?.s?.fill?.fgColor?.rgb} / ${ws['L3']?.v}`)
+    }
+    if (ws['A4']?.s?.fill?.fgColor?.rgb !== 'C6EFCE' || ws['L4']?.v !== 'COMPLETED') {
+      failures193.push(`Expected green fill + COMPLETED for completed row 3, got ${ws['A4']?.s?.fill?.fgColor?.rgb} / ${ws['L4']?.v}`)
+    }
+    if (!ws['!autofilter']?.ref || ws['!autofilter'].ref !== 'A1:L4') {
+      failures193.push(`Expected AutoFilter A1:L4, got ${ws['!autofilter']?.ref}`)
+    }
+
+    if (failures193.length === 0) {
+      logResult(
+        193,
+        'Order Pipeline Excel Export (1, 2, 3 Ascending Order, Exact Columns, AutoFilter & Color Status)',
+        'PASSED',
+        'Verified 1,2,3 ascending Order No sort, exact ORDER NO..COLOR+STATUS columns, AutoFilter A1:L4, Green Completed, Orange Dispatched (Payment Due), and Yellow READY rows.',
+      )
+    } else {
+      logResult(
+        193,
+        'Order Pipeline Excel Export (1, 2, 3 Ascending Order, Exact Columns, AutoFilter & Color Status)',
+        'FAILED',
+        failures193.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      193,
+      'Order Pipeline Excel Export (1, 2, 3 Ascending Order, Exact Columns, AutoFilter & Color Status)',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
