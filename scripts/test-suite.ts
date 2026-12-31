@@ -10461,7 +10461,7 @@ async function runAllTests() {
       !shopRes ||
       shopRes.heightMm !== 2400 ||
       shopRes.bodyHeightMm !== 2240 ||
-      Math.round(shopRes.compartmentPitchMm) !== 448 ||
+      Math.round(shopRes.compartmentPitchMm) !== 440 ||
       shopRes.handleDepthMm !== 200 ||
       shopRes.handleClearMm !== 800 ||
       shopRes.handleAfterMm !== 600 ||
@@ -13858,10 +13858,13 @@ async function runAllTests() {
       const elevDimWhiteTexts = parsed185.entities
         .filter((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.color === 7)
         .map((e) => e.str)
-      for (const reqTxt of ['60', '100', '2040', '2200', '2745', '2945', '915', '408']) {
+      for (const reqTxt of ['60', '100', '2040', '2200', '2745', '2945', '915', '400']) {
         if (!elevDimWhiteTexts.includes(reqTxt)) {
           failures185.push(`Expected color-7 architectural Elevation dim label "${reqTxt}"`)
         }
+      }
+      if (elevDimWhiteTexts.includes('40')) {
+        failures185.push('Top clearance "40" must NOT be shown as a dim label in drawing')
       }
 
       // 4) Red compartment numbers (1..5) placed inside rightmost bay
@@ -14285,6 +14288,124 @@ async function runAllTests() {
     }
   } catch (e) {
     logResult(189, 'Plan Tracks Faint Under Units + Opposite-Handle Unit Depth Chain + Isometric Track Sync', 'FAILED', (e as Error).message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 190: Plan Bay Dims on Aisle End (H Top/Bot & V Right/Left) + 40mm Top Clear Pitch (2200-160-40)/5=400 Hidden
+  // -------------------------------------------------------------------------
+  try {
+    const failures190: string[] = []
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities } = await import('../src/lib/cadLayoutEngine')
+    const { getCadSheetLayoutCoords } = await import('../src/lib/cadSketchHelpers')
+
+    const base190 = {
+      roomX: 3962,
+      roomY: 5791,
+      roomH: 2240,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      includeStartSffu: true,
+      orientationPref: 'horizontal' as const,
+      aisleSidePref: 'end' as const,
+      handleSidePref: 'start' as const,
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu' as const,
+      manualDfmuQty: 7,
+      compartmentsPref: 5 as const,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Aisle End Check',
+      dwgNo: '190',
+    }
+
+    const resHEnd = solveCompactorCadLayouts(base190)[0]
+    if (!resHEnd) {
+      failures190.push('Failed to solve horizontal aisleSide=end layout')
+    } else {
+      if (resHEnd.bodyHeightMm !== 2040 || Math.round(resHEnd.compartmentPitchMm) !== 400) {
+        failures190.push(`Expected bodyHeight=2040 & compartmentPitch=400, got ${resHEnd.bodyHeightMm}/${resHEnd.compartmentPitchMm}`)
+      }
+      const pHEnd = parseDxfEntities(buildCompactorDxfString(resHEnd))
+      const cHEnd = getCadSheetLayoutCoords(resHEnd)
+      const topY = cHEnd.ry1 + resHEnd.roomLengthY
+      const bay01H = pHEnd.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 01')
+      const dim40 = pHEnd.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '40')
+      const dim400 = pHEnd.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '400')
+      if (!bay01H || (bay01H.y1 ?? 0) <= topY) {
+        failures190.push(`Expected horizontal BAY 01 at TOP (y > ${topY}) when aisleSide=end, got y=${bay01H?.y1}`)
+      }
+      if (dim40) failures190.push('Did not expect "40" dimension text anywhere in DXF')
+      if (!dim400) failures190.push('Expected "400" compartment pitch dim in DXF')
+    }
+
+    const resHStart = solveCompactorCadLayouts({ ...base190, aisleSidePref: 'start' })[0]
+    if (!resHStart) {
+      failures190.push('Failed to solve horizontal aisleSide=start layout')
+    } else {
+      const pHStart = parseDxfEntities(buildCompactorDxfString(resHStart))
+      const cHStart = getCadSheetLayoutCoords(resHStart)
+      const bay01HS = pHStart.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 01')
+      if (!bay01HS || (bay01HS.y1 ?? 0) >= cHStart.ry1) {
+        failures190.push(`Expected horizontal BAY 01 at BOTTOM (y < ${cHStart.ry1}) when aisleSide=start, got y=${bay01HS?.y1}`)
+      }
+    }
+
+    const baseV = {
+      ...base190,
+      roomX: 6585,
+      roomY: 3200,
+      allowedBays: [750],
+      manualBayWidths: [750, 750],
+      orientationPref: 'vertical' as const,
+      manualDfmuQty: 8,
+    }
+    const resVEnd = solveCompactorCadLayouts({ ...baseV, aisleSidePref: 'end' })[0]
+    const resVStart = solveCompactorCadLayouts({ ...baseV, aisleSidePref: 'start' })[0]
+    if (!resVEnd || !resVStart) {
+      failures190.push('Failed to solve vertical end/start layouts')
+    } else {
+      const pVEnd = parseDxfEntities(buildCompactorDxfString(resVEnd))
+      const cVEnd = getCadSheetLayoutCoords(resVEnd)
+      const rightX = cVEnd.rx1 + resVEnd.roomWidthX
+      const bay01VE = pVEnd.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 01')
+      if (!bay01VE || (bay01VE.x1 ?? 0) <= rightX) {
+        failures190.push(`Expected vertical BAY 01 on RIGHT (x > ${rightX}) when aisleSide=end, got x=${bay01VE?.x1}`)
+      }
+
+      const pVStart = parseDxfEntities(buildCompactorDxfString(resVStart))
+      const cVStart = getCadSheetLayoutCoords(resVStart)
+      const bay01VS = pVStart.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 01')
+      if (!bay01VS || (bay01VS.x1 ?? 0) >= cVStart.rx1) {
+        failures190.push(`Expected vertical BAY 01 on LEFT (x < ${cVStart.rx1}) when aisleSide=start, got x=${bay01VS?.x1}`)
+      }
+    }
+
+    if (failures190.length === 0) {
+      logResult(
+        190,
+        'Plan Bay Dims on Aisle End (H Top/Bot & V Right/Left) + 40mm Top Clear Pitch (2200-160-40)/5=400 Hidden',
+        'PASSED',
+        'Verified BAY 01..N labels & dims follow aisle end for horizontal/vertical layouts, compartment pitch subtracts 40mm top clearance cleanly (400mm), and 40 is hidden.',
+      )
+    } else {
+      logResult(190, 'Plan Bay Dims on Aisle End (H Top/Bot & V Right/Left) + 40mm Top Clear Pitch (2200-160-40)/5=400 Hidden', 'FAILED', failures190.join(' | '))
+    }
+  } catch (e) {
+    logResult(190, 'Plan Bay Dims on Aisle End (H Top/Bot & V Right/Left) + 40mm Top Clear Pitch (2200-160-40)/5=400 Hidden', 'FAILED', (e as Error).message)
   }
 
   console.log('\n======================================================================')

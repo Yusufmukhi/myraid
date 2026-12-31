@@ -1745,6 +1745,7 @@ function solveCandidate(
     const trackHEmpty = Math.round(baseTrackMm * (25 / 60))
     const baseHEmpty = Math.max(0, baseTrackMm - trackHEmpty)
     const bodyHEmpty = Math.max(400, heightMmEmpty - (trackHEmpty + baseHEmpty))
+    const netShelfEmpty = Math.max(200, bodyHEmpty - topClearMm)
     const nowEmpty = new Date()
     const dateEmpty = `${String(nowEmpty.getDate()).padStart(2, '0')}-${String(nowEmpty.getMonth() + 1).padStart(2, '0')}-${nowEmpty.getFullYear()}`
     return {
@@ -1783,7 +1784,7 @@ function solveCandidate(
       bodyHeightMm: bodyHEmpty,
       baseHeightMm: baseHEmpty,
       trackHeightMm: trackHEmpty,
-      compartmentPitchMm: bodyHEmpty / 5,
+      compartmentPitchMm: netShelfEmpty / 5,
       aisleWidthMm: 0,
       walkingMinMm: walkingMm,
       dfmuCount: 0,
@@ -2111,16 +2112,17 @@ function solveCandidate(
   const numBays = bayWidths.length
   const bodies = totalFaces * numBays
 
-  // Height formula: if direct System Height entered use it; else Room H - Top Space; Body H = Total H - Trolley+Track; Compartment H = Body H / N
+  // Height formula: if direct System Height entered use it; else Room H - Top Space; Body H = Total H - Trolley+Track; Compartment H = (Body H - Top Space) / N
   const heightMm = directSysH > 0 ? Math.max(600, Math.round(directSysH)) : Math.max(1200, safeRoomH - topClearMm)
   const trackH = baseTrackMm >= 140 ? Math.round(baseTrackMm * 0.375) : Math.round(baseTrackMm * (25 / 60))
   const baseH = Math.max(0, baseTrackMm - trackH)
   const bodyH = Math.max(400, heightMm - (trackH + baseH))
+  const netShelfH = Math.max(200, bodyH - topClearMm)
   const compartments =
     params.compartmentsPref === 'auto'
-      ? Math.max(4, Math.min(9, Math.round(bodyH / 400)))
+      ? Math.max(4, Math.min(9, Math.round(netShelfH / 400)))
       : Math.max(2, Math.min(12, Number(params.compartmentsPref) || 7))
-  const pitch = bodyH / compartments
+  const pitch = netShelfH / compartments
   const totalShelves = bodies * compartments
   const filesPerRow = bayWidths.reduce((a, w) => a + filesPerShelfForBay(w), 0)
   const approxFiles = filesPerRow * totalFaces * compartments
@@ -3988,8 +3990,10 @@ export function buildCompactorDxfString(
         for (const pu of sCfg.positionedUnits) {
           dxf.dimV(unitOrigX, unitDimX, ry1 + pu.y1, ry1 + pu.y2, String(Math.round(pu.y2 - pu.y1)), 'DIMENSIONS', 82, 1)
         }
-        const bayDimY = maxUy + 180 <= ry2 ? maxUy + 200 : ry1 - 240 - sIdx * 180
-        const bayOrigY = maxUy + 180 <= ry2 ? maxUy : ry1
+        const baysOnEndH = sCfg.aisleSide === 'end'
+        const useTopShared = baysOnEndH ? maxUy + 180 <= ry2 : minUy - 180 < ry1 && maxUy + 180 <= ry2
+        const bayDimY = useTopShared ? maxUy + 200 : minUy >= ry1 + 350 ? minUy - 200 : ry1 - 240 - sIdx * 180
+        const bayOrigY = useTopShared ? maxUy : minUy >= ry1 + 350 ? minUy : ry1
         for (let b = 0; b < sNumBays; b++) {
           dxf.dimH(bx0 + sBayCum[b], bx0 + sBayCum[b + 1], bayOrigY, bayDimY, String(sBayWidths[b]), 'DIMENSIONS', 88, 1)
         }
@@ -4011,12 +4015,18 @@ export function buildCompactorDxfString(
           if (ab.width <= 0) continue
           dxf.dimV(unitDimOriginX, unitDimX, ry1 + ab.y1, ry1 + ab.y2, String(ab.width), 'DIMENSIONS', 92, 6)
         }
+        // Always place bay labels, bay widths, system span, track total & room width on the AISLE end
+        const baysOnTop = sCfg.aisleSide === 'end'
+        const bayOrigY = baysOnTop ? ry2 : ry1
+        const bayDirY = baysOnTop ? 1 : -1
         if (sCfg.hasRoom) {
           const hcX1 = sCfg.handleSide === 'start' ? rx1 : bx1
           const hcX2 = sCfg.handleSide === 'start' ? bx0 : rx2
           const hClrVal = Math.round(hcX2 - hcX1)
           if (hClrVal >= 200) {
-            dxf.dimH(hcX1, hcX2, ry2, ry2 + 230, String(hClrVal), 'DIMENSIONS', 90, 1)
+            const hcOrigY = baysOnTop ? ry1 : ry2
+            const hcDimY = baysOnTop ? ry1 - 360 : ry2 + 230
+            dxf.dimH(hcX1, hcX2, hcOrigY, hcDimY, String(hClrVal), 'DIMENSIONS', 90, 1)
             const hTipClrX1 = sCfg.handleSide === 'start' ? rx1 : bx1 + Math.min(220, sCfg.handleDepthMm)
             const hTipClrX2 = sCfg.handleSide === 'start' ? bx0 - Math.min(220, sCfg.handleDepthMm) : rx2
             const hTipClr = Math.round(hTipClrX2 - hTipClrX1)
@@ -4026,24 +4036,24 @@ export function buildCompactorDxfString(
             }
           }
           dxf.dimV(unitDimOriginX, totalDepthDimX, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 125, 1)
-          dxf.dimH(rx1, rx2, ry1, ry1 - 1120, String(sCfg.roomWidthX), 'DIMENSIONS', 125, 1)
+          dxf.dimH(rx1, rx2, bayOrigY, bayOrigY + bayDirY * 1120, String(sCfg.roomWidthX), 'DIMENSIONS', 125, 1)
         } else {
           dxf.dimV(unitDimOriginX, totalDepthDimX, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 120, 1)
         }
-        const bayLabelY = sCfg.hasRoom ? ry1 - 325 : ry1 - 125
-        const bayDimY = sCfg.hasRoom ? ry1 - 505 : ry1 - 305
-        const spanDimY = sCfg.hasRoom ? ry1 - 715 : ry1 - 515
-        const trackDimY = sCfg.hasRoom ? ry1 - 915 : ry1 - 715
+        const bayLabelY = bayOrigY + bayDirY * (sCfg.hasRoom ? 325 : 125)
+        const bayDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 505 : 305)
+        const spanDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 715 : 515)
+        const trackDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 915 : 715)
         for (let b = 0; b < sNumBays; b++) {
           const x1 = bx0 + sBayCum[b]
           const x2 = bx0 + sBayCum[b + 1]
           dxf.text((x1 + x2) / 2, bayLabelY, `BAY 0${b + 1}`, 92, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
-          dxf.dimH(x1, x2, ry1, bayDimY, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
+          dxf.dimH(x1, x2, bayOrigY, bayDimY, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
         }
-        dxf.dimH(bx0, bx1, ry1, spanDimY, String(sSpan), 'DIMENSIONS', 110, 1)
-        dxf.dimH(trStart, trEnd, ry1, trackDimY, String(sTrackTotal), 'DIMENSIONS', 115, 1)
+        dxf.dimH(bx0, bx1, bayOrigY, spanDimY, String(sSpan), 'DIMENSIONS', 110, 1)
+        dxf.dimH(trStart, trEnd, bayOrigY, trackDimY, String(sTrackTotal), 'DIMENSIONS', 115, 1)
         planCenterX = bx0 + sSpan / 2
-        planTitleY = ry1 - (sCfg.hasRoom ? 1560 : 1240)
+        planTitleY = ry1 - (baysOnTop ? (sCfg.hasRoom ? 780 : 580) : (sCfg.hasRoom ? 1560 : 1240))
       }
     } else {
       const by0 = ry1 + sCfg.bayStartOffset
@@ -4123,8 +4133,10 @@ export function buildCompactorDxfString(
         for (const pu of sCfg.positionedUnits) {
           dxf.dimH(rx1 + pu.x1, rx1 + pu.x2, unitDimOriginY, unitDimY, String(Math.round(pu.x2 - pu.x1)), 'DIMENSIONS', 82, 1)
         }
-        const bayOrigX = maxUx >= rx2 - 400 ? rx2 : maxUx
-        const bayDimX = maxUx >= rx2 - 400 ? rx2 + 240 + sIdx * 180 : maxUx + 200
+        const baysOnEndV = sCfg.aisleSide === 'end'
+        const useRightShared = baysOnEndV ? maxUx + 180 <= rx2 || maxUx >= rx2 - 400 : minUx < rx1 + 350 && (maxUx + 180 <= rx2 || maxUx >= rx2 - 400)
+        const bayOrigX = useRightShared ? (maxUx >= rx2 - 400 ? rx2 : maxUx) : (minUx <= rx1 + 400 ? rx1 : minUx)
+        const bayDimX = useRightShared ? (maxUx >= rx2 - 400 ? rx2 + 240 + sIdx * 180 : maxUx + 200) : (minUx <= rx1 + 400 ? rx1 - 240 - sIdx * 180 : minUx - 200)
         for (let b = 0; b < sNumBays; b++) {
           dxf.dimV(bayOrigX, bayDimX, by0 + sBayCum[b], by0 + sBayCum[b + 1], String(sBayWidths[b]), 'DIMENSIONS', 88, 1)
         }
@@ -4144,29 +4156,35 @@ export function buildCompactorDxfString(
           if (ab.width <= 0) continue
           dxf.dimH(rx1 + ab.x1, rx1 + ab.x2, unitDimOriginY, unitDimY, String(ab.width), 'DIMENSIONS', 92, 6)
         }
+        // Always place bay labels, bay widths, system span, track total & room length on the AISLE end
+        const baysOnRight = sCfg.aisleSide === 'end'
+        const bayOrigX = baysOnRight ? rx2 : rx1
+        const bayDirX = baysOnRight ? 1 : -1
         if (sCfg.hasRoom) {
           const hcY1 = sCfg.handleSide === 'start' ? ry1 : by1
           const hcY2 = sCfg.handleSide === 'start' ? by0 : ry2
           if (Math.round(hcY2 - hcY1) >= 200) {
-            dxf.dimV(rx2, rx2 + 230, hcY1, hcY2, String(Math.round(hcY2 - hcY1)), 'DIMENSIONS', 90, 1)
+            const hcOrigX = baysOnRight ? rx1 : rx2
+            const hcDimX = baysOnRight ? rx1 - 360 : rx2 + 230
+            dxf.dimV(hcOrigX, hcDimX, hcY1, hcY2, String(Math.round(hcY2 - hcY1)), 'DIMENSIONS', 90, 1)
           }
-          dxf.dimH(unitDimOriginY === ry1 || unitDimOriginY === ry2 ? rx1 : rx1, rx2, unitDimOriginY, totalWidthDimY, String(sCfg.roomWidthX), 'DIMENSIONS', 125, 1)
-          dxf.dimV(rx1, rx1 - 1140, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 125, 1)
+          dxf.dimH(rx1, rx2, unitDimOriginY, totalWidthDimY, String(sCfg.roomWidthX), 'DIMENSIONS', 125, 1)
+          dxf.dimV(bayOrigX, bayOrigX + bayDirX * 1140, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 125, 1)
         } else {
           dxf.dimH(rx1, rx2, unitDimOriginY, totalWidthDimY, String(sCfg.roomWidthX), 'DIMENSIONS', 120, 1)
         }
-        const bayLabelX = sCfg.hasRoom ? rx1 - 325 : rx1 - 125
-        const bayDimX = sCfg.hasRoom ? rx1 - 505 : rx1 - 305
-        const spanDimX = sCfg.hasRoom ? rx1 - 715 : rx1 - 515
-        const trackDimX = sCfg.hasRoom ? rx1 - 915 : rx1 - 715
+        const bayLabelX = bayOrigX + bayDirX * (sCfg.hasRoom ? 325 : 125)
+        const bayDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 505 : 305)
+        const spanDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 715 : 515)
+        const trackDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 915 : 715)
         for (let b = 0; b < sNumBays; b++) {
           const y1 = by0 + sBayCum[b]
           const y2 = by0 + sBayCum[b + 1]
-          dxf.text(bayLabelX, (y1 + y2) / 2, `BAY 0${sNumBays - b}`, 92, 'TEXT', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
-          dxf.dimV(rx1, bayDimX, y1, y2, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
+          dxf.text(bayLabelX, (y1 + y2) / 2, `BAY 0${b + 1}`, 92, 'TEXT', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+          dxf.dimV(bayOrigX, bayDimX, y1, y2, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
         }
-        dxf.dimV(rx1, spanDimX, by0, by1, String(sSpan), 'DIMENSIONS', 110, 1)
-        dxf.dimV(rx1, trackDimX, trStart, trEnd, String(sTrackTotal), 'DIMENSIONS', 115, 1)
+        dxf.dimV(bayOrigX, spanDimX, by0, by1, String(sSpan), 'DIMENSIONS', 110, 1)
+        dxf.dimV(bayOrigX, trackDimX, trStart, trEnd, String(sTrackTotal), 'DIMENSIONS', 115, 1)
         planCenterX = rx1 + sCfg.roomWidthX / 2
         planTitleY = sCfg.hasRoom ? Math.min(ry1 - wallT - 540, by0 - 720) : by0 - 720
       }
