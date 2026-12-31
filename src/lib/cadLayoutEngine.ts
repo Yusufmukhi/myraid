@@ -3330,10 +3330,14 @@ export function computeCadSheetLayoutMetrics(
   const tblMaxY = (hasUnits ? 12350 : 3200) + tblDy
 
   // Exact outer content envelope across Plan, Elevation, Isometric, Box File, Right Table, and Sketches
-  let cMinX = Math.min(rx1 - (cfg.hasRoom ? 650 : 1200), rxT1)
-  let cMaxX = Math.max(rx2 + 1250, rxT2)
-  let cMinY = Math.min(ry1 - 1550, tblMinY)
-  let cMaxY = Math.max(ry2 + 1200, tblMaxY)
+  const planDimsOnTop = cfg.orientation === 'horizontal' && cfg.aisleSide === 'end'
+  const planDimsOnBot = cfg.orientation === 'horizontal' && cfg.aisleSide !== 'end'
+  const planDimsOnLeft = cfg.orientation === 'vertical' && cfg.aisleSide !== 'end'
+  const planDimsOnRight = cfg.orientation === 'vertical' && cfg.aisleSide === 'end'
+  let cMinX = Math.min(rx1 - (planDimsOnLeft ? 1350 : cfg.handleSide === 'start' ? 880 : 1050), rxT1)
+  let cMaxX = Math.max(rx2 + (planDimsOnRight ? 1350 : cfg.handleSide === 'end' ? 880 : 1120), rxT2)
+  let cMinY = Math.min(ry1 - (planDimsOnBot ? 1420 : 1320), tblMinY)
+  let cMaxY = Math.max(ry2 + (planDimsOnTop ? 1050 : cfg.hasRoom ? 320 : 160), tblMaxY)
 
   if (hasUnits) {
     cMinX = Math.min(cMinX, ex0 - 700, isoX0 - 420, bfBaseX - 300)

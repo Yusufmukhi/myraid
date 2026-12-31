@@ -58,8 +58,8 @@ function computeDxfBounds(dxfStr: string, hiddenLayers?: Set<string>) {
   if (!Number.isFinite(minX)) {
     return { parsed, minX: 0, minY: 0, maxX: 18500, maxY: 12800 }
   }
-  const padX = Math.max(250, (maxX - minX) * 0.025)
-  const padY = Math.max(250, (maxY - minY) * 0.025)
+  const padX = Math.max(80, (maxX - minX) * 0.008)
+  const padY = Math.max(80, (maxY - minY) * 0.008)
   return {
     parsed,
     minX: minX - padX,
@@ -79,22 +79,36 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
     const bounds = computeDxfBounds(dxf, sheet.hiddenLayers)
     const spanX = Math.max(1, bounds.maxX - bounds.minX)
     const spanY = Math.max(1, bounds.maxY - bounds.minY)
-    const pageOri: 'portrait' | 'landscape' =
-      oriPref === 'portrait'
-        ? 'portrait'
-        : oriPref === 'landscape'
-          ? 'landscape'
-          : spanY > spanX
-            ? 'portrait'
-            : 'landscape'
-    return { sheet, ...bounds, spanX, spanY, pageOri }
+    const margin = 3.5
+    let pageW = 420
+    let pageH = 297
+    if (oriPref === 'portrait') {
+      pageW = 297
+      pageH = 420
+    } else if (oriPref === 'landscape') {
+      pageW = 420
+      pageH = 297
+    } else if (spanX >= spanY) {
+      pageW = 420
+      pageH = Math.max(180, Math.round((margin * 2 + ((420 - margin * 2) * spanY) / spanX) * 10) / 10)
+    } else {
+      pageH = 420
+      pageW = Math.max(180, Math.round((margin * 2 + ((420 - margin * 2) * spanX) / spanY) * 10) / 10)
+    }
+    const pageOri: 'portrait' | 'landscape' = pageW >= pageH ? 'landscape' : 'portrait'
+    return { sheet, ...bounds, spanX, spanY, pageW, pageH, pageOri, margin }
   })
 
-  const firstOri = prepped[0]?.pageOri || 'landscape'
-  const pdf = new jsPDF({ orientation: firstOri, unit: 'mm', format: 'a3', compress: true })
+  const first = prepped[0] || { pageW: 420, pageH: 297, pageOri: 'landscape' as const }
+  const pdf = new jsPDF({
+    orientation: first.pageOri,
+    unit: 'mm',
+    format: [Math.min(first.pageW, first.pageH), Math.max(first.pageW, first.pageH)],
+    compress: true,
+  })
 
-  prepped.forEach(({ sheet, parsed, minX, minY, spanX, spanY, pageOri }, idx) => {
-    if (idx > 0) pdf.addPage('a3', pageOri)
+  prepped.forEach(({ sheet, parsed, minX, minY, spanX, spanY, pageW: targetW, pageH: targetH, pageOri, margin }, idx) => {
+    if (idx > 0) pdf.addPage([Math.min(targetW, targetH), Math.max(targetW, targetH)], pageOri)
 
     const pageW = pdf.internal.pageSize.getWidth()
     const pageH = pdf.internal.pageSize.getHeight()
@@ -104,10 +118,10 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
     else pdf.setFillColor(255, 255, 255)
     pdf.rect(0, 0, pageW, pageH, 'F')
 
-    const drawLeft = 5
-    const drawTop = 5
-    const drawW = pageW - 10
-    const drawH = pageH - 10
+    const drawLeft = margin
+    const drawTop = margin
+    const drawW = pageW - margin * 2
+    const drawH = pageH - margin * 2
     const scale = Math.min(drawW / spanX, drawH / spanY)
     const ox = drawLeft + (drawW - spanX * scale) / 2 - minX * scale
     const oy = drawTop + drawH - (drawH - spanY * scale) / 2 + minY * scale
@@ -248,8 +262,12 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
 }
 
 export function formatPlanLayoutFileBase(rawBase: string): string {
-  const clean = (rawBase || 'Layout')
-    .trim()
+  const trimmed = (rawBase || 'Layout').trim()
+  // Extract trailing DWG code when full company prefix (e.g. "MSSLP/26-27/MT-SL/4200") is passed without a custom Drawing Name
+  const shortPart = !trimmed.includes(' ') && trimmed.includes('/')
+    ? (trimmed.split('/').filter(Boolean).pop() || trimmed)
+    : trimmed
+  const clean = shortPart
     .replace(/[^a-zA-Z0-9 _-]/g, '_')
     .replace(/\s+/g, ' ')
     .replace(/^_+|_+$/g, '')

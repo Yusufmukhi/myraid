@@ -2645,7 +2645,8 @@ export function CadLayoutPage({
   type DownloadMode = 'single_combined' | 'multiple' | 'current'
 
   const executeDxfDownload = (mode: DownloadMode) => {
-    const base = (drawingName.trim() || dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const rawName = drawingName.trim() || dwgNo.trim() || clientName.trim() || 'Layout'
+    const base = formatPlanLayoutFileBase(rawName)
     let exportedName = `${base}.dxf`
     if (importedDxfStr) {
       triggerDxfDownload(importedDxfStr, exportedName)
@@ -2653,8 +2654,8 @@ export function CadLayoutPage({
       const validResults = allSystemLayouts.map((item) => item.chosen).filter((r): r is NonNullable<typeof r> => Boolean(r))
       if (validResults.length === 0) return
       exportedName = sameRoomMode
-        ? `${base}_SharedRoom_${validResults.length}_Systems.dxf`
-        : `${base}_Combined_${validResults.length}_Systems.dxf`
+        ? `${base} SharedRoom ${validResults.length} Systems.dxf`
+        : `${base} Combined ${validResults.length} Systems.dxf`
       triggerDxfDownload(
         sameRoomMode
           ? buildSharedRoomCompactorDxfString(validResults, {

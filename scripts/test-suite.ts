@@ -15212,32 +15212,45 @@ async function runAllTests() {
       if (!partHit || partHit.kind !== 'sheet_border') {
         failures197.push(`Expected hitTestCadPart kind 'sheet_border', got ${JSON.stringify(partHit)}`)
       }
-      // Custom landscape border (27800 x 18800) produces A3 landscape PDF (420 x 297)
+      // Custom landscape border (27800 x 18800) produces aspect-matched landscape PDF filling >96% on both axes
       const pdfLand = buildCadPdfDocument([{ systemLabel: 'Landscape', result: customSheetRes }], { darkMode: true })
       const landW = pdfLand.internal.pageSize.getWidth()
       const landH = pdfLand.internal.pageSize.getHeight()
-      if (!(landW > landH && Math.round(landW) === 420 && Math.round(landH) === 297)) {
-        failures197.push(`Expected A3 landscape 420x297, got ${landW}x${landH}`)
+      if (!(landW > landH && Math.round(landW) === 420 && landH >= 270 && landH <= 300)) {
+        failures197.push(`Expected aspect-matched landscape page ~420x284, got ${landW}x${landH}`)
       }
     }
 
-    // 3. Tall portrait sheet (14 DFMU x 1200mm depth -> 19,850+ mm tall like QTN 4227) uses A3 portrait (297 x 420) so it fills the page instead of thin centered strip
+    // 3. Tall sheet (14 DFMU x 1200mm depth -> 19,850+ mm tall like QTN 4227) tightens top space above PLAN and matches page aspect (zero top/bottom empty strip)
     const tallRes = solveCompactorCadLayouts({ ...baseCfg197, dfmuDepth: 1200 })[0]
     if (tallRes) {
+      const cTall = getCadSheetLayoutCoords(tallRes)
+      const ry2Tall = cTall.ry1 + tallRes.roomLengthY
+      if (cTall.sheetBox.y2 - ry2Tall > 700) {
+        failures197.push(`Top space above PLAN too big (${cTall.sheetBox.y2 - ry2Tall} mm); expected <= 700 mm`)
+      }
       const pdfTall = buildCadPdfDocument([{ systemLabel: 'Tall14', result: tallRes }], { darkMode: true })
       const tallW = pdfTall.internal.pageSize.getWidth()
       const tallH = pdfTall.internal.pageSize.getHeight()
-      if (!(tallH > tallW && Math.round(tallW) === 297 && Math.round(tallH) === 420)) {
-        failures197.push(`Expected A3 portrait 297x420 for tall 14-DFMU vertical sheet, got ${tallW}x${tallH}`)
+      const borderAspect = (cTall.sheetBox.x2 - cTall.sheetBox.x1) / (cTall.sheetBox.y2 - cTall.sheetBox.y1)
+      const pdfAspect = tallW / tallH
+      if (Math.abs(borderAspect - pdfAspect) > 0.05 || !(tallH >= 390 && tallH <= 425)) {
+        failures197.push(`Tall PDF aspect mismatch (border=${borderAspect.toFixed(3)}, pdf=${pdfAspect.toFixed(3)}, size=${tallW}x${tallH})`)
       }
     }
 
-    // 4. Filename formatting: "PLAN LAYOUT <name>"
-    const fn1 = formatPlanLayoutFileBase('4227')
-    const fn2 = formatPlanLayoutFileBase('QTN NO 4227')
-    const fn3 = formatPlanLayoutFileBase('PLAN_LAYOUT_3141')
-    if (fn1 !== 'PLAN LAYOUT 4227' || fn2 !== 'PLAN LAYOUT QTN NO 4227' || fn3 !== 'PLAN_LAYOUT_3141') {
-      failures197.push(`Filename format mismatch: ${fn1}, ${fn2}, ${fn3}`)
+    // 4. Filename formatting: "PLAN LAYOUT 4200" & "PLAN LAYOUT QTY NO 4200"
+    const fn1 = formatPlanLayoutFileBase('4200')
+    const fn2 = formatPlanLayoutFileBase('QTY NO 4200')
+    const fn3 = formatPlanLayoutFileBase('MSSLP/26-27/MT-SL/4200')
+    const fn4 = formatPlanLayoutFileBase('PLAN_LAYOUT_3141')
+    if (
+      fn1 !== 'PLAN LAYOUT 4200' ||
+      fn2 !== 'PLAN LAYOUT QTY NO 4200' ||
+      fn3 !== 'PLAN LAYOUT 4200' ||
+      fn4 !== 'PLAN_LAYOUT_3141'
+    ) {
+      failures197.push(`Filename format mismatch: ${fn1}, ${fn2}, ${fn3}, ${fn4}`)
     }
 
     if (failures197.length === 0) {
