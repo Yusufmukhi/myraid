@@ -203,22 +203,30 @@ export function parseAiRoomJson(rawText: string): AiExtractedCadRoom {
 }
 
 const FLOOR_PLAN_EXTRACTION_PROMPT = `You are a senior architectural CAD drafting engineer specializing in mobile compactor storage rooms.
-Inspect this uploaded floor plan image or PDF (which may be a hand-drawn sketch on paper, rotated 90° or 180°, or a multi-page PDF containing multiple options like Plan A and Plan B).
-First mentally orient each page upright so handwritten/printed dimensions read naturally. Convert ALL measurements strictly into MILLIMETERS (mm):
-- 1 ft = 304.8 mm (round cleanly to nearest integer mm, e.g. 22 ft = 6706 mm, 48 ft = 14630 mm, 15 ft = 4572 mm, 36 ft = 10973 mm, 10 ft = 3048 mm, 9 ft = 2743 mm)
-- 1 inch = 25.4 mm, 1 cm = 10 mm, 1 m = 1000 mm. If an architectural CAD plan shows decimal numbers without units like 10.75, 8.48, 6.59, 6.38, 6.18, 4.01, treat them as METERS (10.75 m = 10750 mm, 6.59 m = 6590 mm, 4.01 m = 4010 mm).
+Inspect this uploaded floor plan image or PDF (which may be a hand-drawn sketch on paper, an AutoCAD screenshot, rotated 90° or 180°, or a multi-page PDF containing multiple options).
+First mentally orient each page upright so dimensions read naturally. Convert ALL measurements strictly into MILLIMETERS (mm):
+- 1 ft = 304.8 mm (round to nearest integer mm).
+- 1 inch = 25.4 mm, 1 cm = 10 mm, 1 m = 1000 mm. If an architectural CAD plan shows decimal numbers like 10.75, 9.30, 8.50, 6.59, 6.32, 6.19, 3.96, 1.45, treat them as METERS (9.30 -> 9300 mm, 6.59 -> 6590 mm, 1.45 -> 1450 mm).
 
-Coordinate system per plan (in the oriented upright PLAN view, inner clear walls):
-- Keep "width" (e.g. 22 ft width written across top/bottom) as roomX, and "length" (e.g. 48 ft length written along left/right) as roomY whenever the sketch shows width horizontally and length vertically! Do NOT flip width and length unless the sketch itself is horizontal landscape. For slanted/tapered rooms, roomX and roomY are the overall bounding width & max height.
-- Origin (0, 0) is the BOTTOM-LEFT inner corner of the room bounding box.
-- X runs horizontally Left (0) -> Right (roomX). Y runs vertically Bottom (0) -> Top (roomY).
-- SLANTED / TAPERED / L-SHAPED / CUTOUT ROOMS: If ANY perimeter wall is angled/slanted (e.g., height tapers across grid lines 6.59, 6.38, 6.18) OR there is an indented corner/shaft cutout (e.g. top width 8.48 m vs bottom width 10.75 m), YOU MUST ALSO return "roomPolygon": [{"x": <mm>, "y": <mm>}, ...] tracing the clear inner room perimeter corners counter-clockwise starting from bottom-left!
-  • CRITICAL — STRAIGHT SLOPED EDGE RULE: If the top/side wall looks visually like ONE straight diagonal line between two room corners, output ONLY its two endpoints — do NOT add artificial bend vertices halfway across at internal dimension gridlines!
-  • CRITICAL — FULL-WALL SPAN vs COLUMN-GAP SPAN: Always inspect WHERE a vertical dimension line's extension ticks start and end! Only dimensions spanning all the way from the bottom wall (y=0) to the top wall give the true ceiling/wall height (e.g. 6.59, 6.38, 6.18). If the rightmost vertical dimension (e.g. 4.01) stops at the INNER FACES OF TOP-RIGHT & BOTTOM-RIGHT CORNER COLUMNS (not reaching y=0 and top wall!), compute the sloped top-wall right Y by linearly continuing the straight slope (e.g. 6.59 -> 6.38 -> 6.18 -> ~5.77 m = 5770 mm), NOT by bending down to 4010 mm! Omit roomPolygon ONLY if the room is a plain 90-degree rectangle.
-- Walls: "left" (x=0), "right" (x=roomX), "bottom" (y=0), "top" (y=roomY). Offset is measured in mm from 0 along that wall.
-- Doors: any angled door leaf triangle, swing arc, or door gap on a perimeter wall -> swing "inward", "double_inward" (2 arcs inside), "outward" (1 arc outside), or "double_outward" (2 symmetrical arcs outside, ~1500-1800 mm wide if unlabelled; single doors ~900 mm). Set gap=0 on outward doors unless inside clearance is explicitly marked.
-- Pillars / Columns / Obstructions: CRITICAL — verify WHICH wall corner the column sits against and scale its width/height accurately against the room dimensions (e.g. ~850-900 mm square columns when two corner columns leave 4010 mm clear inside a ~5770 mm right edge!). Top-right corner column must sit flush underneath the actual sloped top-right corner edge (roomX - colW, topWallAtRight - colH). Do NOT place columns inside empty exterior/void areas already excluded outside roomPolygon (such as inside a top-left shaft notch outside the inner room boundary).
-- Sub-Area / Partial Compactor Zone: If the drawing marks a specific hatched/shaded sub-zone OR the user prompt specifies a partial area inside the room (e.g. "room 9ft x 12ft, compactor only in 5ft x 12ft left"), ALSO output "targetArea": { "x": <mm>, "y": <mm>, "w": <mm>, "h": <mm> }. Otherwise omit targetArea or set null.
+Coordinate system per plan (in the oriented upright PLAN view, INNER CLEAR WALLS):
+- IMPORTANT — IMAGE Y vs CAD Y AXIS MAPPING:
+  • In an image, the TOP edge is at low pixel Y — in CAD coordinates (+Y UP), TOP OF IMAGE = HIGH Y (near roomY), and BOTTOM OF IMAGE = LOW Y (y = 0).
+  • LEFT OF IMAGE = LOW X (x = 0), RIGHT OF IMAGE = HIGH X (near roomX).
+  • Check EVERY cutout/shaft quadrant carefully! If a shaft/notch is in the TOP-LEFT of the image (e.g. "CHW S&R & TFA SHAFT", width 1.45m, height 3.96m hanging down from the top wall), its cutout is at LOW X (x = 0..1450), HIGH Y (y = topY - 3960 .. topY), leaving the alcove below it (x = 0..1450, y = 0..topY - 3960) OPEN inside the room! NEVER mirror a top-left shaft to bottom-right!
+- roomX = overall clear bounding width left inner wall (0) -> right inner wall (roomX).
+- roomY = overall clear bounding height bottom inner wall (0) -> max top inner wall (roomY).
+- DIMENSION EXTENSION-TICK SUMMATION CHECK:
+  • Inspect the exact red/grey extension ticks of every dimension line! Do NOT confuse a shaft-to-column-face span (e.g. 8.50 m stopping at a right corner column's left face) with the full room width.
+  • Sum the top/middle horizontal chain (e.g. 1.45 shaft width + 9.30 clear right of shaft = 10.75 m -> 10750 mm) AND verify it equals the bottom wall chain (e.g. 5.95 + 2.00 door + 2.00 wall + 0.80 corner column projection = 10.75 m -> 10750 mm)!
+- SLANTED / TAPERED / L-SHAPED / SHAFT-CUTOUT ROOMS: If ANY perimeter wall is angled/slanted (e.g. height tapers 6.59 -> 6.32 -> 6.19) OR there is an indented corner shaft (like CHW shaft at top-left), return "roomPolygon": [{"x": <mm>, "y": <mm>}, ...] tracing ONLY the outer structural inner perimeter corners counter-clockwise from bottom-left (0, 0).
+  • STRAIGHT SLOPED EDGE RULE: If a top/side wall looks like ONE straight diagonal line, output ONLY its two endpoints and extrapolate linearly to the corners — do NOT add fake bends at internal gridlines!
+  • CORNER COLUMNS ARE NOT WALL CUTOUTS: Where square/rectangular columns (like C12 at top-right or C26 at bottom-right) sit at corners and the room wall visibly continues behind/into them (e.g. column projects 0.80 m into room from the right wall), trace roomPolygon all the way to the outer corner (roomX = 10750) and put C12/C26 inside "pillars"! Only trace a cutout in roomPolygon for real enclosed shafts/outside rooms (like CHW shaft). Omit roomPolygon ONLY if the room is a plain 90° rectangle.
+- Walls & Doors: "left" (x=0), "right" (x=roomX), "bottom" (y=0), "top" (y=roomY). Offset is measured in mm from 0 along that axis (bottom->top for left/right, left->right for top/bottom).
+  • Inspect exact offsets & swings! Example: if a 1.00 m column sits at bottom-left (y=0..1000) and door D4 (1.20 m) sits right above it swinging inside -> wall="left", offset=1000, width=1200, swing="inward". If bottom wall has 5.95 m wall -> FRD2 (2.00 m) -> 2.00 m wall -> 0.80 m column, then offset=5950, width=2000, wall="bottom". If door leaves/arcs go BELOW the bottom wall (even partially near image edge), swing="double_outward" with gap=0!
+- Pillars / Columns / Obstructions:
+  • Measure each column's INTERIOR projection inside the clear room (e.g. if a 1.00x1.20 column sits 0.20 m inside the right wall and sticks out 0.80 m into the room, with 1.06 m drop from top ceiling or 1.00 m up from bottom floor, set w=800, h=1060 / 1000 flush against x = roomX - 800!).
+  • Place C12 flush underneath the sloped top-right edge (x = roomX - colW, y = topRightY - colH) and C26 flush at bottom-right (x = roomX - colW, y = 0). Do NOT place columns inside excluded shaft cutouts outside roomPolygon.
+- Sub-Area / Partial Compactor Zone: If the drawing marks a specific hatched/shaded compactor zone OR the user prompt specifies a partial area (e.g. "room 9ft x 12ft, compactor only in 5ft x 12ft left"), ALSO output "targetArea": { "x": <mm>, "y": <mm>, "w": <mm>, "h": <mm> }. Otherwise null.
 
 If there are multiple pages or separate rooms/options (e.g. Plan A on page 1, Plan B on page 2), include ALL of them inside "plans" AND mirror Plan A at the top level.
 Return STRICT JSON ONLY:
@@ -236,6 +244,7 @@ Return STRICT JSON ONLY:
       "roomX": <mm>,
       "roomY": <mm>,
       "roomH": <mm>,
+      "roomPolygon": [...] or null,
       "doors": [...],
       "pillars": [...],
       "notes": "<summary>"
@@ -243,14 +252,14 @@ Return STRICT JSON ONLY:
   ],
   "clientName": "<if shown else empty>",
   "drawingName": "<title if shown else empty>",
-  "notes": "<short summary of detected pages, units, doors & pillars>"
+  "notes": "<short summary of detected width checks, cutouts, doors & pillars>"
 }`
 
 export const DEFAULT_GEMINI_MODELS = [
-  'gemini-3-flash-preview',
-  'gemini-3.5-flash-lite',
-  'gemini-flash-latest',
+  'gemini-2.5-pro',
   'gemini-2.5-flash',
+  'gemini-3-flash-preview',
+  'gemini-flash-latest',
 ]
 
 export async function extractRoomLayoutWithGemini(
@@ -330,8 +339,13 @@ export async function extractRoomLayoutWithGemini(
       /* ignore parse failure */
     }
     lastErr = errMsg
-    // Retry next model automatically if model unavailable / 404 / deprecated
-    if (resp.status === 404 || /no longer available|not found|not supported/i.test(errMsg)) {
+    // Retry next model automatically if model unavailable / 404 / deprecated / rate-limited / overloaded
+    if (
+      resp.status === 404 ||
+      resp.status === 429 ||
+      resp.status === 503 ||
+      /no longer available|not found|not supported|quota|RESOURCE_EXHAUSTED|overloaded/i.test(errMsg)
+    ) {
       continue
     }
     throw new Error(errMsg)

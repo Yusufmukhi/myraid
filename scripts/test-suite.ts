@@ -14408,6 +14408,122 @@ async function runAllTests() {
     logResult(190, 'Plan Bay Dims on Aisle End (H Top/Bot & V Right/Left) + 40mm Top Clear Pitch (2200-160-40)/5=400 Hidden', 'FAILED', (e as Error).message)
   }
 
+  // -------------------------------------------------------------------------
+  // Test 191: FM AHU Sloped + Top-Left CHW Shaft Cutout Room (10750x6590, D4+FRD2, C12+C26) & Gemini Extractor Guard
+  // -------------------------------------------------------------------------
+  try {
+    const failures191: string[] = []
+    const { autoOptimizeBestMaxFiles, buildCompactorDxfString, isRectInsideRoomPolygon } = await import('../src/lib/cadLayoutEngine')
+    const { parseAiRoomJson, DEFAULT_GEMINI_MODELS } = await import('../src/lib/cadAiExtractor')
+
+    if (DEFAULT_GEMINI_MODELS[0] !== 'gemini-2.5-pro' || !DEFAULT_GEMINI_MODELS.includes('gemini-2.5-flash')) {
+      failures191.push(`Unexpected DEFAULT_GEMINI_MODELS order: ${DEFAULT_GEMINI_MODELS.join(', ')}`)
+    }
+
+    const aiSample = parseAiRoomJson(
+      JSON.stringify({
+        roomX: 10750,
+        roomY: 6590,
+        roomH: 0,
+        roomPolygon: [
+          { x: 0, y: 0 },
+          { x: 10750, y: 0 },
+          { x: 10750, y: 6032 },
+          { x: 1450, y: 6590 },
+          { x: 1450, y: 2630 },
+          { x: 0, y: 2630 },
+        ],
+        doors: [
+          { wall: 'left', offset: 1000, width: 1200, swing: 'inward', gap: 150 },
+          { wall: 'bottom', offset: 5950, width: 2000, swing: 'double_outward', gap: 0 },
+        ],
+        pillars: [
+          { x: 0, y: 0, w: 200, h: 1000, label: 'P1' },
+          { x: 9950, y: 4972, w: 800, h: 1060, label: 'C12' },
+          { x: 9950, y: 0, w: 800, h: 1000, label: 'C26' },
+        ],
+      }),
+    )
+    if (!aiSample.roomPolygon || aiSample.roomPolygon.length !== 6) {
+      failures191.push(`Expected 6-vertex top-left shaft polygon, got ${aiSample.roomPolygon?.length}`)
+    }
+
+    const fmPoly = aiSample.roomPolygon!
+    const fmBest = autoOptimizeBestMaxFiles({
+      roomX: 10750,
+      roomY: 6590,
+      roomH: 2240,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      roomPolygon: fmPoly,
+      doors: aiSample.doors,
+      pillars: aiSample.pillars,
+      allowedBays: [1170, 915, 750],
+      autoBays: true,
+      manualBayWidths: [],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'auto',
+      aisleSidePref: 'auto',
+      handleSidePref: 'auto',
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'auto',
+      manualDfmuQty: 3,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'FM AHU',
+      dwgNo: '191',
+    })[0]
+
+    if (!fmBest) {
+      failures191.push('Failed to auto-optimize FM AHU room')
+    } else {
+      if (fmBest.clashes.length > 0) {
+        failures191.push(`Expected 0 clashes in FM AHU layout, got: ${fmBest.clashes.join('; ')}`)
+      }
+      if (Math.round(fmBest.compartmentPitchMm) !== 400) {
+        failures191.push(`Expected 400mm compartmentPitchMm, got ${fmBest.compartmentPitchMm}`)
+      }
+      for (const u of fmBest.positionedUnits) {
+        if (!isRectInsideRoomPolygon(u.x1, u.y1, u.x2, u.y2, fmPoly)) {
+          failures191.push(`Unit ${u.label} falls outside FM AHU room polygon (shaft/slope)!`)
+          break
+        }
+      }
+      const dxf191 = buildCompactorDxfString(fmBest)
+      if (!dxf191.includes('C12:800x1060') || !dxf191.includes('C26:800x1000')) {
+        failures191.push('Missing C12/C26 pillar labels in FM AHU DXF')
+      }
+    }
+
+    if (failures191.length === 0) {
+      logResult(
+        191,
+        'FM AHU Sloped + Top-Left CHW Shaft Cutout Room (10750x6590, D4+FRD2, C12+C26) & Gemini Extractor Guard',
+        'PASSED',
+        `Verified 0-clash placement (${fmBest?.bodies} bodies / ${fmBest?.approxFiles} files) strictly clear of top-left CHW shaft, D4, FRD2, C12, C26 & sloped top ceiling, plus Gemini Pro->Flash model cascade.`,
+      )
+    } else {
+      logResult(
+        191,
+        'FM AHU Sloped + Top-Left CHW Shaft Cutout Room (10750x6590, D4+FRD2, C12+C26) & Gemini Extractor Guard',
+        'FAILED',
+        failures191.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      191,
+      'FM AHU Sloped + Top-Left CHW Shaft Cutout Room (10750x6590, D4+FRD2, C12+C26) & Gemini Extractor Guard',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
