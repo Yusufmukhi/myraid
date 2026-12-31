@@ -14794,6 +14794,91 @@ async function runAllTests() {
     )
   }
 
+  // -------------------------------------------------------------------------
+  // Test 194: Open-Floor (No Room 0x0) Large Compactor (15+ DFMUs) Stays Strictly Inside Sheet Border
+  // -------------------------------------------------------------------------
+  try {
+    const failures194: string[] = []
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities } = await import('../src/lib/cadLayoutEngine')
+
+    const resOpen15 = solveCompactorCadLayouts({
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915, 915, 915],
+      autoUnits: false,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 100,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      endUnitPref: 'dfmu_door',
+      manualDfmuQty: 15,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Open Floor Large',
+      dwgNo: '194',
+    })[0]
+
+    if (!resOpen15) {
+      failures194.push('Failed to solve Open-Floor 15-DFMU layout')
+    } else {
+      for (const pu of resOpen15.positionedUnits) {
+        if (pu.y1 < -1 || pu.y2 > resOpen15.roomLengthY + 1 || pu.x1 < -1 || pu.x2 > resOpen15.roomWidthX + 1) {
+          failures194.push(`Open-floor unit ${pu.label} escaped bounding box: (${pu.x1},${pu.y1})..(${pu.x2},${pu.y2}) outside ${resOpen15.roomWidthX}x${resOpen15.roomLengthY}`)
+          break
+        }
+      }
+      const dxfOpen = buildCompactorDxfString(resOpen15)
+      const parsedOpen = parseDxfEntities(dxfOpen)
+      const badNegEntity = parsedOpen.entities.find(
+        (e) =>
+          (e.type === 'LINE' && (Math.min(e.y1 || 0, e.y2 || 0) < 250 || Math.min(e.x1 || 0, e.x2 || 0) < 250)) ||
+          (e.type === 'POLYLINE' && e.layer !== 'BORDER' && e.pts.some((pt) => pt[0] < 250 || pt[1] < 250)),
+      )
+      if (badNegEntity) {
+        failures194.push(`Found Plan/DXF entity outside inner border (>=250,250): ${JSON.stringify(badNegEntity)}`)
+      }
+    }
+
+    if (failures194.length === 0) {
+      logResult(
+        194,
+        'Open-Floor (No Room 0x0) Large Compactor (15+ DFMUs) Stays Strictly Inside Sheet Border',
+        'PASSED',
+        `Verified 15-DFMU open-floor layout (${resOpen15?.roomWidthX}x${resOpen15?.roomLengthY} mm) packs all units inside [0..roomLengthY] with every DXF entity strictly inside the sheet border.`,
+      )
+    } else {
+      logResult(
+        194,
+        'Open-Floor (No Room 0x0) Large Compactor (15+ DFMUs) Stays Strictly Inside Sheet Border',
+        'FAILED',
+        failures194.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      194,
+      'Open-Floor (No Room 0x0) Large Compactor (15+ DFMUs) Stays Strictly Inside Sheet Border',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -1965,9 +1965,14 @@ function solveCandidate(
     }
 
     const unitsDepthSumZ1 = units.reduce((a, u) => a + u.depth, 0)
-    const actualAisleZ1 = effectiveAutoUnits ? Math.max(walkingMm, z1DepthLen - unitsDepthSumZ1) : Math.max(0, z1DepthLen - unitsDepthSumZ1)
+    const isStaticSinglePre = units.length === 1 && !units.some((u) => u.type === 'DFMU' || u.type === 'SFMU')
+    const openDepthNeed = unitsDepthSumZ1 + (isStaticSinglePre ? 0 : walkingMm)
+    const packDepthLen = !hasRoom ? Math.max(z1DepthLen, openDepthNeed) : z1DepthLen
+    const actualAisleZ1 = !hasRoom
+      ? (isStaticSinglePre ? 0 : walkingMm)
+      : (effectiveAutoUnits ? Math.max(walkingMm, z1DepthLen - unitsDepthSumZ1) : Math.max(0, z1DepthLen - unitsDepthSumZ1))
     packed = packDepthSegments(
-      z1DepthLen,
+      packDepthLen,
       units,
       endTypeMode,
       actualAisleZ1,
@@ -2044,8 +2049,8 @@ function solveCandidate(
   )
   const blockZones: Array<{ depthStart: number; depthEnd: number; bayStart: number; baySpan: number; label?: string }> = [
     {
-      depthStart: hasRoom ? z1Start : Math.min(...packed.segs.map((s) => s.d1), z1Start),
-      depthEnd: hasRoom ? Math.min(z1End, Math.max(z1Start + z1DepthLen, ...packed.segs.map((s) => s.d2), ...packed.aisleIntervals.map((a) => a[1]))) : Math.max(...packed.segs.map((s) => s.d2), walkingMm),
+      depthStart: hasRoom ? z1Start : Math.max(0, Math.min(...packed.segs.map((s) => s.d1), ...packed.aisleIntervals.map((a) => a[0]), 0)),
+      depthEnd: hasRoom ? Math.min(z1End, Math.max(z1Start + z1DepthLen, ...packed.segs.map((s) => s.d2), ...packed.aisleIntervals.map((a) => a[1]))) : Math.max(...packed.segs.map((s) => s.d2), ...packed.aisleIntervals.map((a) => a[1]), walkingMm),
       bayStart,
       baySpan: systemSpan,
       label: usePostPillar && blockingEndPillar ? 'ZONE A' : undefined,
@@ -3346,7 +3351,7 @@ export function buildCompactorDxfString(
   const rxT2 = rxT1 + 4900
   const rW = rxT2 - rxT1
   const sheetW = Math.max(rxT2 + 400, rx2 + 1600, ex0 + systemSpan + 1200, isoX0 + (systemSpan + dFull) + 1400, bfBaseX + 1200)
-  const sheetH = Math.max(12800, ry2 + 1600, eyFloor + cfg.heightMm + 1400, isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 800, bfBaseY + 1200)
+  const sheetH = Math.max(12800, ry2 + 1700, eyFloor + cfg.heightMm + 1400, isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 800, bfBaseY + 1200)
 
   dxf.rect(0, 0, sheetW, sheetH, 'BORDER', 7)
   dxf.rect(250, 250, sheetW - 500, sheetH - 500, 'BORDER', 7)
