@@ -4915,10 +4915,10 @@ export function CadLayoutPage({
                     min={1}
                     max={8}
                     placeholder="1"
-                    title="Split long room into 2+ parts with fixed DFFU between and aisle space on BOTH sides"
-                    value={activeSys.splitAtPillarAsDffu ? '2' : (activeSys.splitParts || '1')}
+                    title="Split compactor into 2+ parts with fixed DFFU between and aisle space on BOTH sides"
+                    value={activeSys.splitAtPillarAsDffu ? '2' : (activeSys.splitParts ?? '1')}
                     disabled={Boolean(activeSys.splitAtPillarAsDffu)}
-                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoUnits: true, splitParts: e.target.value })}
+                    onChange={(e) => updateActiveSys({ selectedRankIdx: 0, splitParts: e.target.value })}
                   />
                 </label>
                 <label style={fieldLabelStyle}>

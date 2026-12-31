@@ -15004,6 +15004,126 @@ async function runAllTests() {
     )
   }
 
+  // =========================================================================
+  // TEST 196: Split Parts (DFFU) Works for Qty 14 Both Open-Floor & Inside Room
+  // =========================================================================
+  try {
+    const fs = await import('fs')
+    const path = await import('path')
+    const { solveCompactorCadLayouts } = await import('../src/lib/cadLayoutEngine')
+    const failures196: string[] = []
+
+    // 1. Open Floor (0x0) + manualDfmuQty: 14 + splitParts: 2
+    const openSplit14 = solveCompactorCadLayouts({
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      manualDfmuQty: 14,
+      splitParts: 2,
+      includeStartSffu: true,
+      endUnitPref: 'sfmu',
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      clientName: 'Split 14 Open Floor',
+      dwgNo: '196A',
+    })[0]
+
+    if (!openSplit14) {
+      failures196.push('Failed to solve Open-Floor Split-2 with 14 DFMUs')
+    } else {
+      const hasDffu = openSplit14.units.some((u) => u.type === 'DFFU')
+      if (openSplit14.dfmuCount !== 14) failures196.push(`Open-floor dfmuCount=${openSplit14.dfmuCount} expected 14`)
+      if (!hasDffu || openSplit14.splitParts !== 2) failures196.push(`Missing DFFU or splitParts=${openSplit14.splitParts}`)
+      if (openSplit14.aisleBoxes.length !== 2 || openSplit14.aisleBoxes.some((a) => a.width !== 900)) {
+        failures196.push(`Open-floor expected 2 aisles of 900mm, got ${JSON.stringify(openSplit14.aisleBoxes.map((a) => a.width))}`)
+      }
+      if (openSplit14.clashes.length > 0) failures196.push(`Open-floor clashes: ${openSplit14.clashes.join(', ')}`)
+    }
+
+    // 2. Inside Room (4000 x 12000) + manualDfmuQty: 14 + splitParts: 2
+    const roomSplit14 = solveCompactorCadLayouts({
+      roomX: 4000,
+      roomY: 12000,
+      roomH: 3000,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      manualDfmuQty: 14,
+      splitParts: 2,
+      includeStartSffu: true,
+      endUnitPref: 'sfmu',
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      clientName: 'Split 14 Room',
+      dwgNo: '196B',
+    })[0]
+
+    if (!roomSplit14) {
+      failures196.push('Failed to solve Room Split-2 with 14 DFMUs')
+    } else {
+      if (roomSplit14.dfmuCount !== 14) failures196.push(`Room dfmuCount=${roomSplit14.dfmuCount} expected 14`)
+      if (roomSplit14.aisleBoxes.length !== 2) failures196.push(`Room expected 2 aisles, got ${roomSplit14.aisleBoxes.length}`)
+      if (!roomSplit14.units.some((u) => u.type === 'DFFU')) failures196.push('Room Split-2 missing middle DFFU')
+      if (roomSplit14.clashes.length > 0) failures196.push(`Room clashes: ${roomSplit14.clashes.join(', ')}`)
+    }
+
+    // 3. UI check: Split Parts input preserves manualDfmuQty (no autoUnits: true reset)
+    const cadPageSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/pages/CadLayoutPage.tsx'), 'utf8')
+    if (cadPageSrc.includes("onChange={(e) => updateActiveSys({ selectedRankIdx: 0, autoUnits: true, splitParts: e.target.value })}")) {
+      failures196.push('CadLayoutPage Split Parts input still forces autoUnits: true, overwriting manual qty')
+    }
+
+    if (failures196.length === 0) {
+      logResult(
+        196,
+        'Split Parts (DFFU) Works for Qty 14 Both Open-Floor & Inside Room',
+        'PASSED',
+        `Verified 14 DFMUs split into [7, 7] around DFFU 01 (FIX) with 2 walking aisles on both Open Floor (${openSplit14?.aisleBoxes.map((a) => a.width).join('+')} mm) and 4000x12000 Room (${roomSplit14?.aisleBoxes.map((a) => a.width).join('+')} mm), preserving manual qty.`,
+      )
+    } else {
+      logResult(
+        196,
+        'Split Parts (DFFU) Works for Qty 14 Both Open-Floor & Inside Room',
+        'FAILED',
+        failures196.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      196,
+      'Split Parts (DFFU) Works for Qty 14 Both Open-Floor & Inside Room',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

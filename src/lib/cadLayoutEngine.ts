@@ -1186,6 +1186,7 @@ function packMultiPartSegments(
   flipAisle: boolean,
   offsetStart = 0,
   unitFaceDepths?: Record<string, { f1?: number; f2?: number }>,
+  openFloor = false,
 ) {
   const k = Math.max(2, Math.min(8, Math.round(partCount)))
   const dffuCount = k - 1
@@ -1261,8 +1262,9 @@ function packMultiPartSegments(
     preTokens.push({ kind: 'unit', u })
   }
 
+  const actualAisleCount = Math.max(1, preTokens.filter((tk) => tk.kind === 'aisle').length)
   const spareDepth = Math.max(0, depthLen - units.reduce((a, u) => a + u.depth, 0))
-  const perAisle = Math.max(200, Math.round(spareDepth / aisleCount))
+  const perAisle = openFloor ? walkingMm : Math.max(200, Math.round(spareDepth / actualAisleCount))
   const segs: Array<{ unit: CompactorUnitSpec; d1: number; d2: number }> = []
   const aisleIntervals: Array<[number, number]> = []
   let cursor = offsetStart
@@ -1752,7 +1754,7 @@ function solveCandidate(
 
   let dfmuCount = manualDfmuQty
   const maxRealisticBays = Math.max(1, Math.min(16, Math.round(Number(params.maxBaysPref ?? 6))))
-  const splitParts = hasRoom ? Math.max(1, Math.min(8, Math.round(Number(params.splitParts) || 1))) : 1
+  const splitParts = Math.max(1, Math.min(8, Math.round(Number(params.splitParts) || 1)))
   const activePillars = (params.pillars || []).filter((p) => p.w > 0 && p.h > 0)
   const peerSysObstacles = (params.otherSystemBoxes || []).filter((p) => p.w > 0 && p.h > 0)
   const allLayoutObstacles = [...activePillars, ...peerSysObstacles]
@@ -1928,6 +1930,7 @@ function solveCandidate(
       aisleSide === 'end',
       z1Start,
       params.unitFaceDepths,
+      !hasRoom,
     )
     units = mp.units
     dfmuCount = mp.dfmuCount
@@ -2012,12 +2015,15 @@ function solveCandidate(
   const startGapForOpen = handleSide === 'start' ? Math.max(effHandleGap, doorBayStartExtra) : Math.max(effBackGap, doorBayStartExtra)
   const endGapForOpen = handleSide === 'end' ? Math.max(effHandleGap, doorBayEndExtra) : Math.max(effBackGap, doorBayEndExtra)
 
+  const openTotalDepth = !hasRoom
+    ? Math.max(...packed.segs.map((s) => s.d2), ...packed.aisleIntervals.map((a) => a[1]), walkingMm)
+    : 0
   const effRoomX = hasRoom
     ? roomX
-    : (orientation === 'horizontal' ? fallbackBaySpan + startGapForOpen + endGapForOpen : unitsDepthSum + (isStaticSingleFixed ? 0 : walkingMm))
+    : (orientation === 'horizontal' ? fallbackBaySpan + startGapForOpen + endGapForOpen : openTotalDepth)
   const effRoomY = hasRoom
     ? roomY
-    : (orientation === 'vertical' ? fallbackBaySpan + startGapForOpen + endGapForOpen : unitsDepthSum + (isStaticSingleFixed ? 0 : walkingMm))
+    : (orientation === 'vertical' ? fallbackBaySpan + startGapForOpen + endGapForOpen : openTotalDepth)
 
   const depthRunMm = orientation === 'vertical' ? effRoomX : effRoomY
   const bayWallLen = orientation === 'vertical' ? effRoomY : effRoomX
@@ -2261,7 +2267,8 @@ function solveCandidate(
   const allClashes = [...clashes, ...outOfWallDoorMsg]
 
   const fitsRoomWidth = !hasRoom || (bayStart >= minTrackStart - 2 && bayEnd + minTrackEnd <= bayWallLen + 2)
-  const fitsRoomLength = !hasRoom || (isStaticSingleFixed ? unitsDepthSum <= depthRunMm + 2 : unitsDepthSum + walkingMm <= depthRunMm + 2)
+  const minRequiredAisleSum = Math.max(1, aisleBoxes.length) * walkingMm
+  const fitsRoomLength = !hasRoom || (isStaticSingleFixed ? unitsDepthSum <= depthRunMm + 2 : unitsDepthSum + minRequiredAisleSum <= depthRunMm + 2)
   const fitsCeiling = !(hasRoom && params.roomH && params.roomH > 0 && heightMm + topClearMm > params.roomH + 1)
   const bayOutOfRange = bayWidths.find((bw) => bw < 450 || bw > 1500)
   const minTrackGap =
