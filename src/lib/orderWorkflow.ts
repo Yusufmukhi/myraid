@@ -1000,7 +1000,7 @@ export const ORDER_PIPELINE_EXCEL_HEADERS = [
   'ORDER NO',
   'DATE',
   'PO NO',
-  'SALES PERSON',
+  'STATUS',
   'QTN NO',
   'Amount',
   'BILL NO',
@@ -1008,7 +1008,7 @@ export const ORDER_PIPELINE_EXCEL_HEADERS = [
   'HT',
   'BODY',
   'COLOR',
-  'STATUS',
+  'SALES PERSON',
 ] as const
 
 export function resolveOrderPipelineExcelRowStyle(
@@ -1048,6 +1048,7 @@ export function buildOrderPipelineExcelSheet(XLSX: any, inputRows: OrderPipeline
   const ordered = sortPipelineOrdersByOrderNo(inputRows, 'asc')
   const aoa: Array<Array<string | number>> = [[...ORDER_PIPELINE_EXCEL_HEADERS]]
   const rowStyles: OrderPipelineExcelCellStyle[] = []
+  const rowAmountFormulas: Array<{ bal: number; formula?: string }> = []
 
   for (const row of ordered) {
     const { project: p, details, financials, heightStr, bodyTotal, clientName, referralSource, qtnNo } = row
@@ -1061,19 +1062,37 @@ export function buildOrderPipelineExcelSheet(XLSX: any, inputRows: OrderPipeline
         : details.assigned_to || p.created_by || ''
     const stInfo = resolveOrderPipelineExcelRowStyle(p.status, financials.balanceAmount)
     rowStyles.push(stInfo)
+
+    const totalAmt = Math.round(financials.totalAmount || 0)
+    const paidAmt = Math.round(financials.paidAmount || 0)
+    const balAmt = Math.round(financials.balanceAmount ?? Math.max(0, totalAmt - paidAmt))
+    let amtFormula: string | undefined
+    const rawPayments = Array.isArray(details.payments) ? details.payments : []
+    const payTerms = rawPayments
+      .map((pay) => Math.round(Number(pay?.amount) || 0))
+      .filter((a) => a !== 0)
+    if (payTerms.length > 0) {
+      const expr = `${totalAmt}${payTerms.map((a) => (a > 0 ? `-${a}` : `+${Math.abs(a)}`)).join('')}`
+      const payNet = payTerms.reduce((acc, a) => acc + a, 0)
+      amtFormula = totalAmt - payNet === balAmt ? expr : (paidAmt > 0 ? `${totalAmt}-${paidAmt}` : undefined)
+    } else if (paidAmt !== 0) {
+      amtFormula = paidAmt > 0 ? `${totalAmt}-${paidAmt}` : `${totalAmt}+${Math.abs(paidAmt)}`
+    }
+    rowAmountFormulas.push({ bal: balAmt, formula: amtFormula })
+
     aoa.push([
       orderNoCell,
       dateStr,
       details.po_no || '',
-      salesPerson,
+      stInfo.statusLabel,
       qtnNo || '',
-      Math.round(financials.totalAmount || 0),
+      balAmt,
       details.bill_no || '',
       clientName || '',
       heightStr || '',
       bodyTotal || 0,
       formatOrderColorSummary(details) || '',
-      stInfo.statusLabel,
+      salesPerson,
     ])
   }
 
@@ -1099,13 +1118,19 @@ export function buildOrderPipelineExcelSheet(XLSX: any, inputRows: OrderPipeline
   for (let i = 0; i < rowStyles.length; i++) {
     const r = i + 1
     const stInfo = rowStyles[i]
+    const amtMeta = rowAmountFormulas[i]
     for (let c = 0; c < ORDER_PIPELINE_EXCEL_HEADERS.length; c++) {
       const addr = XLSX.utils.encode_cell({ r, c })
       if (!ws[addr]) continue
+      const isStatus = c === 3
       const isAmount = c === 5
       const isBody = c === 9
-      const isStatus = c === 11
       const isOrderNo = c === 0
+      if (isAmount && amtMeta?.formula) {
+        ws[addr].t = 'n'
+        ws[addr].v = amtMeta.bal
+        ws[addr].f = amtMeta.formula
+      }
       ws[addr].s = {
         font: {
           bold: isStatus || isOrderNo,
