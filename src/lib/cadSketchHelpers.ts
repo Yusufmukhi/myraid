@@ -1,6 +1,6 @@
 import { getDoorSwingZone, type CadSketchEntity, type CompactorCadResult } from './cadLayoutEngine'
 
-export type CadViewKey = 'plan' | 'elev' | 'iso' | 'boxFile'
+export type CadViewKey = 'plan' | 'elev' | 'iso' | 'boxFile' | 'table'
 
 export type CadHitPart =
   | { kind: 'track'; trackIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
@@ -230,8 +230,12 @@ export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
   const boxFileX = Math.max(elevRight + 450, isoProjRight + 350)
   const bfX = boxFileX + Math.round(vo?.boxFile?.dx ?? 0)
   const bfY = (widePlan ? 6800 : 5400) + Math.round(vo?.boxFile?.dy ?? 0)
-  const rxT1 = Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000)
+  const tblDx = Math.round(vo?.table?.dx ?? 0)
+  const tblDy = Math.round(vo?.table?.dy ?? 0)
+  const rxT1 = Math.max(300, Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000) + tblDx)
   const rxT2 = rxT1 + 4900
+  const tblMinY = cfg.units.length === 0 ? 340 + tblDy : 755 + tblDy
+  const tblMaxY = cfg.units.length === 0 ? 3200 + tblDy : 12350 + tblDy
 
   const viewBoxes: Record<CadViewKey, { x1: number; y1: number; x2: number; y2: number; label: string }> = {
     plan: { x1: rx1 - 450, y1: ry1 - 1550, x2: rx1 + cfg.roomWidthX + 450, y2: ry1 + cfg.roomLengthY + 450, label: 'PLAN' },
@@ -244,6 +248,7 @@ export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
       label: 'FRONT ISOMETRIC VIEW',
     },
     boxFile: { x1: bfX - 240, y1: bfY - 720, x2: bfX + 1150, y2: bfY + 1200, label: 'BOX FILE' },
+    table: { x1: rxT1 - 140, y1: tblMinY - 120, x2: rxT2 + 140, y2: tblMaxY + 160, label: 'TABLE & SPECS' },
   }
 
   return {
@@ -258,7 +263,7 @@ export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
     rxT1,
     rxT2,
     systemSpan,
-    tableSpecsBox: { x1: rxT1, y1: 340, x2: rxT2, y2: 12350 },
+    tableSpecsBox: { x1: rxT1, y1: tblMinY, x2: rxT2, y2: tblMaxY },
     viewBoxes,
   }
 }
@@ -270,7 +275,7 @@ export function hitTestCadViewBox(
 ): { viewKey: CadViewKey; label: string; box: { x1: number; y1: number; x2: number; y2: number } } | null {
   if (!cfg || cfg.zoneUnplaced) return null
   const { viewBoxes } = getCadSheetLayoutCoords(cfg)
-  for (const k of ['boxFile', 'elev', 'iso', 'plan'] as CadViewKey[]) {
+  for (const k of ['table', 'boxFile', 'elev', 'iso', 'plan'] as CadViewKey[]) {
     const b = viewBoxes[k]
     if (x >= b.x1 && x <= b.x2 && y >= b.y1 && y <= b.y2) {
       return { viewKey: k, label: b.label, box: { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 } }

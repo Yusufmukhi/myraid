@@ -379,6 +379,8 @@ export function CadLayoutPage({
     startDxfY: number
     origDx: number
     origDy: number
+    openTableModalOnClick?: boolean
+    moved?: boolean
   } | null>(null)
   const sketchUndoRef = useRef<CadSketchEntity[][]>([])
   const sketchRedoRef = useRef<CadSketchEntity[][]>([])
@@ -5825,13 +5827,16 @@ export function CadLayoutPage({
                         className="btn ghost xs"
                         style={{ fontSize: 10, padding: '1px 5px' }}
                         onClick={() => setSketchTool('move_views')}
-                        title="Switch to Move Views tool to drag Plan, Front View, Isometric & Box File on sheet"
+                        title="Switch to Move Views tool to drag Plan, Front View, Isometric, Box File & Table/Specs on sheet"
                       >
                         ✥ Move View
                       </button>
                     </>
                   )}
-                  {selectedCadPart.kind === 'view_box' && (
+                  {(selectedCadPart.kind === 'view_box' || selectedCadPart.kind === 'table_specs') && (() => {
+                    const activeViewKey: CadViewKey =
+                      selectedCadPart.kind === 'view_box' ? selectedCadPart.viewKey : 'table'
+                    return (
                     <>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                         X Shift (mm):
@@ -5840,12 +5845,12 @@ export function CadLayoutPage({
                           step={50}
                           className="cad-input font-mono"
                           style={{ width: 66, height: 22, padding: '1px 4px', fontSize: 11 }}
-                          value={String(activeSys.viewOffsets?.[selectedCadPart.viewKey]?.dx ?? 0)}
+                          value={String(activeSys.viewOffsets?.[activeViewKey]?.dx ?? 0)}
                           onChange={(e) => {
                             const dx = Math.round(Number(e.target.value) || 0)
-                            const curY = activeSys.viewOffsets?.[selectedCadPart.viewKey]?.dy ?? 0
+                            const curY = activeSys.viewOffsets?.[activeViewKey]?.dy ?? 0
                             updateActiveSys({
-                              viewOffsets: { ...(activeSys.viewOffsets || {}), [selectedCadPart.viewKey]: { dx, dy: curY } },
+                              viewOffsets: { ...(activeSys.viewOffsets || {}), [activeViewKey]: { dx, dy: curY } },
                             })
                           }}
                         />
@@ -5857,12 +5862,12 @@ export function CadLayoutPage({
                           step={50}
                           className="cad-input font-mono"
                           style={{ width: 66, height: 22, padding: '1px 4px', fontSize: 11 }}
-                          value={String(activeSys.viewOffsets?.[selectedCadPart.viewKey]?.dy ?? 0)}
+                          value={String(activeSys.viewOffsets?.[activeViewKey]?.dy ?? 0)}
                           onChange={(e) => {
                             const dy = Math.round(Number(e.target.value) || 0)
-                            const curX = activeSys.viewOffsets?.[selectedCadPart.viewKey]?.dx ?? 0
+                            const curX = activeSys.viewOffsets?.[activeViewKey]?.dx ?? 0
                             updateActiveSys({
-                              viewOffsets: { ...(activeSys.viewOffsets || {}), [selectedCadPart.viewKey]: { dx: curX, dy } },
+                              viewOffsets: { ...(activeSys.viewOffsets || {}), [activeViewKey]: { dx: curX, dy } },
                             })
                           }}
                         />
@@ -5873,7 +5878,7 @@ export function CadLayoutPage({
                         style={{ fontSize: 10.5, padding: '1px 6px' }}
                         onClick={() =>
                           updateActiveSys({
-                            viewOffsets: { ...(activeSys.viewOffsets || {}), [selectedCadPart.viewKey]: { dx: 0, dy: 0 } },
+                            viewOffsets: { ...(activeSys.viewOffsets || {}), [activeViewKey]: { dx: 0, dy: 0 } },
                           })
                         }
                       >
@@ -5887,26 +5892,27 @@ export function CadLayoutPage({
                       >
                         ↺ Reset All Views
                       </button>
+                      {activeViewKey === 'table' && (
+                        <button
+                          type="button"
+                          className="btn primary xs"
+                          style={{ fontSize: 10.5, padding: '2px 8px' }}
+                          onClick={() => {
+                            setTableSpecsDraft({
+                              ...(activeSys.tableOverrides || {}),
+                              techSpecsText:
+                                activeSys.tableOverrides?.techSpecsText ??
+                                (chosen ? getDefaultTechSpecLines(chosen).join('\n') : ''),
+                            })
+                            setShowTableSpecsModal(true)
+                          }}
+                        >
+                          📋 Open Table & Specs Editor
+                        </button>
+                      )}
                     </>
-                  )}
-                  {selectedCadPart.kind === 'table_specs' && (
-                    <button
-                      type="button"
-                      className="btn primary xs"
-                      style={{ fontSize: 10.5, padding: '2px 8px' }}
-                      onClick={() => {
-                        setTableSpecsDraft({
-                          ...(activeSys.tableOverrides || {}),
-                          techSpecsText:
-                            activeSys.tableOverrides?.techSpecsText ??
-                            (chosen ? getDefaultTechSpecLines(chosen).join('\n') : ''),
-                        })
-                        setShowTableSpecsModal(true)
-                      }}
-                    >
-                      📋 Open Table & Specs Editor
-                    </button>
-                  )}
+                    )
+                  })()}
                   {selectedCadPart.kind === 'door' && activeSys.doors[selectedCadPart.doorIndex] && (() => {
                     const dr = activeSys.doors[selectedCadPart.doorIndex]
                     const dStart = parseNonNeg(dr.offset, 0)
@@ -6035,7 +6041,7 @@ export function CadLayoutPage({
                               : sketchTool === 'move_dp'
                                 ? 'Drag any green Door along its wall or amber Pillar directly inside the room.'
                                 : sketchTool === 'move_views'
-                                  ? 'Drag PLAN, FRONT VIEW, FRONT ISOMETRIC, or BOX FILE directly on the sheet to reposition.'
+                                  ? 'Drag PLAN, FRONT VIEW, FRONT ISOMETRIC, BOX FILE, or TABLE & SPECS directly on the sheet to reposition.'
                                   : 'Scroll to Zoom in/out · Drag to Pan · Pick a tool above to draw.'}
                 </span>
                 <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -6290,13 +6296,17 @@ export function CadLayoutPage({
                         origDy: curOff.dy || 0,
                       }
                     } else if (cadHit.kind === 'table_specs') {
-                      setTableSpecsDraft({
-                        ...(activeSys.tableOverrides || {}),
-                        techSpecsText:
-                          activeSys.tableOverrides?.techSpecsText ??
-                          (chosen ? getDefaultTechSpecLines(chosen).join('\n') : ''),
-                      })
-                      setShowTableSpecsModal(true)
+                      const curOff = activeSys.viewOffsets?.table || { dx: 0, dy: 0 }
+                      dragViewRef.current = {
+                        active: true,
+                        viewKey: 'table',
+                        startDxfX: pt.rawX,
+                        startDxfY: pt.rawY,
+                        origDx: curOff.dx || 0,
+                        origDy: curOff.dy || 0,
+                        openTableModalOnClick: true,
+                        moved: false,
+                      }
                     } else if (cadHit.kind === 'pillar' && (activeSys.pillars || [])[cadHit.pillarIndex]) {
                       const p = (activeSys.pillars || [])[cadHit.pillarIndex]
                       dragDpRef.current = {
@@ -6360,7 +6370,17 @@ export function CadLayoutPage({
               onMouseUp={(e) => {
                 dragRef.current.active = false
                 dragDpRef.current = null
+                const finishedViewDrag = dragViewRef.current
                 dragViewRef.current = null
+                if (finishedViewDrag?.openTableModalOnClick && !finishedViewDrag.moved) {
+                  setTableSpecsDraft({
+                    ...(activeSys.tableOverrides || {}),
+                    techSpecsText:
+                      activeSys.tableOverrides?.techSpecsText ??
+                      (chosen ? getDefaultTechSpecLines(chosen).join('\n') : ''),
+                  })
+                  setShowTableSpecsModal(true)
+                }
                 if (dragSketchRef.current) {
                   if (dragSketchRef.current.moved) {
                     sketchUndoRef.current = [...sketchUndoRef.current.slice(-39), dragSketchRef.current.startSnapshot]
@@ -6501,6 +6521,9 @@ export function CadLayoutPage({
                 if (dragViewRef.current?.active && !isFinalLocked) {
                   const dv = dragViewRef.current
                   const pt = screenToDxf(e.clientX, e.clientY, false)
+                  if (Math.hypot(pt.rawX - dv.startDxfX, pt.rawY - dv.startDxfY) >= 25) {
+                    dv.moved = true
+                  }
                   const ndx = dv.origDx + Math.round((pt.rawX - dv.startDxfX) / 25) * 25
                   const ndy = dv.origDy + Math.round((pt.rawY - dv.startDxfY) / 25) * 25
                   updateActiveSys((prev) => ({

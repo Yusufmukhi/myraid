@@ -330,6 +330,7 @@ export interface CadViewOffsets {
   elev?: CadViewOffsetXY
   iso?: CadViewOffsetXY
   boxFile?: CadViewOffsetXY
+  table?: CadViewOffsetXY
 }
 
 export interface CadTableRowOverride {
@@ -3347,11 +3348,20 @@ export function buildCompactorDxfString(
   const bfBaseX = boxFileX + Math.round(vo?.boxFile?.dx ?? 0)
   const bfBaseY = (widePlan ? 6800 : 5400) + Math.round(vo?.boxFile?.dy ?? 0)
 
-  const rxT1 = Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000)
+  const tblDx = Math.round(vo?.table?.dx ?? 0)
+  const tblDy = Math.round(vo?.table?.dy ?? 0)
+  const rxT1 = Math.max(300, Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000) + tblDx)
   const rxT2 = rxT1 + 4900
   const rW = rxT2 - rxT1
   const sheetW = Math.max(rxT2 + 400, rx2 + 1600, ex0 + systemSpan + 1200, isoX0 + (systemSpan + dFull) + 1400, bfBaseX + 1200)
-  const sheetH = Math.max(12800, ry2 + 1700, eyFloor + cfg.heightMm + 1400, isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 800, bfBaseY + 1200)
+  const sheetH = Math.max(
+    12800,
+    (allPlanSystems.length === 0 ? 3200 : 12350) + tblDy + 450,
+    ry2 + 1700,
+    eyFloor + cfg.heightMm + 1400,
+    isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 800,
+    bfBaseY + 1200,
+  )
 
   dxf.rect(0, 0, sheetW, sheetH, 'BORDER', 7)
   dxf.rect(250, 250, sheetW - 500, sheetH - 500, 'BORDER', 7)
@@ -4344,15 +4354,15 @@ export function buildCompactorDxfString(
   dxf.line(planCenterX - 340, planTitleY - 135, planCenterX + 340, planTitleY - 135, 'DIMENSIONS', 1)
 
   if (allPlanSystems.length === 0) {
-    dxf.rect(rxT1, 2280, rW, 920, 'TITLE_BLOCK', 7)
-    dxf.text((rxT1 + rxT2) / 2, 2860, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 155, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.text((rxT1 + rxT2) / 2, 2500, cfg.drawingName ? `DRAWING: ${cfg.drawingName}` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.rect(rxT1, 1140, rW, 1020, 'TITLE_BLOCK', 7)
-    dxf.text((rxT1 + rxT2) / 2, 1650, 'MYRIAD STORAGE SYSTEM LLP', 148, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
-    dxf.rect(rxT1, 740, rW, 330, 'TITLE_BLOCK', 7)
-    dxf.text((rxT1 + rxT2) / 2, 905, `DATE: ${cfg.date}`, 120, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.rect(rxT1, 340, rW, 330, 'TITLE_BLOCK', 7)
-    dxf.text((rxT1 + rxT2) / 2, 505, `DRAWING NO: ${cfg.drawingNo}`, 115, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.rect(rxT1, 2280 + tblDy, rW, 920, 'TITLE_BLOCK', 7)
+    dxf.text((rxT1 + rxT2) / 2, 2860 + tblDy, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 155, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2500 + tblDy, cfg.drawingName ? `DRAWING: ${cfg.drawingName}` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.rect(rxT1, 1140 + tblDy, rW, 1020, 'TITLE_BLOCK', 7)
+    dxf.text((rxT1 + rxT2) / 2, 1650 + tblDy, 'MYRIAD STORAGE SYSTEM LLP', 148, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
+    dxf.rect(rxT1, 740 + tblDy, rW, 330, 'TITLE_BLOCK', 7)
+    dxf.text((rxT1 + rxT2) / 2, 905 + tblDy, `DATE: ${cfg.date}`, 120, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.rect(rxT1, 340 + tblDy, rW, 330, 'TITLE_BLOCK', 7)
+    dxf.text((rxT1 + rxT2) / 2, 505 + tblDy, `DRAWING NO: ${cfg.drawingNo}`, 115, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
     return dxf.build(layers)
   }
 
@@ -4848,11 +4858,11 @@ export function buildCompactorDxfString(
   }
 
   // Uniform equal-height grid rows matching PLAN_LAYOUT_1940.pdf / 1726 proportions
-  const tblTopY = 12350
+  const tblTopY = 12350 + tblDy
   const hdrNoteH = 260
   const colHdrTopY = tblTopY - hdrNoteH
   const totalGridRows = 1 + Math.max(1, tableRows.length) + 2
-  const uniformRowH = Math.min(242, Math.floor((colHdrTopY - 10540) / totalGridRows))
+  const uniformRowH = Math.min(242, Math.floor((colHdrTopY - (10540 + tblDy)) / totalGridRows))
   const tblBotY = colHdrTopY - totalGridRows * uniformRowH
   const yColHdrMid = colHdrTopY - uniformRowH * 0.5
   const yDataTop = colHdrTopY - uniformRowH
@@ -4910,8 +4920,8 @@ export function buildCompactorDxfString(
   dxf.text((rxT1 + colMidX) * 0.5, yBodiesMid, bodiesTxt, fitCellTextH(bodiesTxt, colMidX - rxT1 - 100, 88, 0.55), 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.text((colMidX + rxT2) * 0.5, yBodiesMid, shelvesTxt, fitCellTextH(shelvesTxt, rxT2 - colMidX - 140, 88, 0.55), 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
-  const specBoxBot = 6020
-  const specBoxTop = Math.min(10460, tblBotY - 160)
+  const specBoxBot = 6020 + tblDy
+  const specBoxTop = Math.min(10460 + tblDy, tblBotY - 160)
   dxf.rect(rxT1, specBoxBot, rW, specBoxTop - specBoxBot, 'TABLE', 7)
   dxf.text(tblCenterX, specBoxTop - 150, 'TECHNICAL SPECIFICATION', 92, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
   const specLines = tov?.techSpecsText?.trim()
@@ -4929,8 +4939,8 @@ export function buildCompactorDxfString(
     dxf.text(rxT1 + 135, yy, t, specFontH, 'TEXT', { color: isHeading ? 1 : 7, vAlign: 2 })
   })
 
-  dxf.rect(rxT1, 3920, rW, 1960, 'TABLE', 7)
-  dxf.text(rxT1 + 135, 5675, 'FLOORING FOR IMPORTANT NOTE', 92, 'TEXT', { color: 1, vAlign: 2 })
+  dxf.rect(rxT1, 3920 + tblDy, rW, 1960, 'TABLE', 7)
+  dxf.text(rxT1 + 135, 5675 + tblDy, 'FLOORING FOR IMPORTANT NOTE', 92, 'TEXT', { color: 1, vAlign: 2 })
   const isCustomImpNotes = Boolean(tov?.importantNotesText?.trim())
   const impLines = isCustomImpNotes
     ? tov!.importantNotesText!.split(/\r?\n/).filter((l) => l.trim())
@@ -4947,25 +4957,25 @@ export function buildCompactorDxfString(
   const longestImp = impLines.reduce((m, s) => Math.max(m, s.trim().length), 1)
   const impFontH = Math.max(50, Math.min(92, Math.floor((rW - 210) / (longestImp * 0.53))))
   if (!isCustomImpNotes && impLines.length === 7) {
-    const groupedImpYs = [5430, 5265, 5015, 4765, 4600, 4350, 4185]
+    const groupedImpYs = [5430 + tblDy, 5265 + tblDy, 5015 + tblDy, 4765 + tblDy, 4600 + tblDy, 4350 + tblDy, 4185 + tblDy]
     impLines.forEach((line, lIdx) => {
       dxf.text(rxT1 + 135, groupedImpYs[lIdx], line.trim(), impFontH, 'TEXT', { color: 7, vAlign: 2 })
     })
   } else {
     impLines.forEach((line, lIdx) => {
-      const yy = 5430 - lIdx * impPitch
-      if (yy >= 4120) dxf.text(rxT1 + 135, yy, line.trim(), impFontH, 'TEXT', { color: 7, vAlign: 2 })
+      const yy = 5430 + tblDy - lIdx * impPitch
+      if (yy >= 4120 + tblDy) dxf.text(rxT1 + 135, yy, line.trim(), impFontH, 'TEXT', { color: 7, vAlign: 2 })
     })
   }
   const mergedExtraNotes = (sharedCtx?.extraNotes ?? cfg.extraNotes ?? []).filter((n) => n && n.trim()).slice(0, 2)
   mergedExtraNotes.forEach((nText, nIdx) => {
-    dxf.text(rxT1 + 135, 4100 - nIdx * 120, nText.trim().slice(0, 72), 54, 'TEXT', { color: 5, vAlign: 2 })
+    dxf.text(rxT1 + 135, 4100 + tblDy - nIdx * 120, nText.trim().slice(0, 72), 54, 'TEXT', { color: 5, vAlign: 2 })
   })
   if (!cfg.hasRoom || cfg.clashes.length > 0) {
     const statusTxt = !cfg.hasRoom ? 'OPEN FLOOR (NO ROOM) - SYSTEM FOOTPRINT ONLY' : cfg.clashes[0]
     dxf.text(
       rxT1 + 135,
-      mergedExtraNotes.length > 0 ? 3975 : 4005,
+      (mergedExtraNotes.length > 0 ? 3975 : 4005) + tblDy,
       statusTxt,
       fitCellTextH(statusTxt, rW - 260, 56),
       'TEXT',
@@ -4982,22 +4992,22 @@ export function buildCompactorDxfString(
       : cfg.systemLabel
         ? `PROJECT:${cfg.projectName} (${cfg.systemLabel.toUpperCase()})`
         : `PROJECT:${cfg.projectName}`)
-  dxf.rect(rxT1, 2810, rW, 1000, 'TITLE_BLOCK', 7)
+  dxf.rect(rxT1, 2810 + tblDy, rW, 1000, 'TITLE_BLOCK', 7)
   if (cfg.drawingName) {
-    dxf.text(tblCenterX, 3555, clientTxt, Math.min(188, clientH), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.text(tblCenterX, 3255, `DRAWING: ${cfg.drawingName}`, fitCellTextH(`DRAWING: ${cfg.drawingName}`, rW - 200, 108, 0.55), 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
-    dxf.text(tblCenterX, 2985, projectLine, fitCellTextH(projectLine, rW - 200, 108, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text(tblCenterX, 3555 + tblDy, clientTxt, Math.min(188, clientH), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text(tblCenterX, 3255 + tblDy, `DRAWING: ${cfg.drawingName}`, fitCellTextH(`DRAWING: ${cfg.drawingName}`, rW - 200, 108, 0.55), 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
+    dxf.text(tblCenterX, 2985 + tblDy, projectLine, fitCellTextH(projectLine, rW - 200, 108, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   } else {
-    dxf.text(tblCenterX, 3480, clientTxt, clientH, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.text(tblCenterX, 3020, projectLine, fitCellTextH(projectLine, rW - 180, 128, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text(tblCenterX, 3480 + tblDy, clientTxt, clientH, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text(tblCenterX, 3020 + tblDy, projectLine, fitCellTextH(projectLine, rW - 180, 128, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
   }
 
   // MYRIAD Company Brand Box + Real Emblem Bounds (MYRIAD_LOGO_VEC for DXF; Canvas/PDF replace with exact PNG MYRIAD_EMBLEM_DATA_URL)
   const companyTitle = tov?.companyName?.trim() || 'MYRIAD STORAGE SYSTEM LLP'
-  dxf.rect(rxT1, 1645, rW, 1100, 'TITLE_BLOCK', 7)
-  dxf.text(tblCenterX, 2515, companyTitle, fitCellTextH(companyTitle, rW - 140, 205, 0.56), 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
+  dxf.rect(rxT1, 1645 + tblDy, rW, 1100, 'TITLE_BLOCK', 7)
+  dxf.text(tblCenterX, 2515 + tblDy, companyTitle, fitCellTextH(companyTitle, rW - 140, 205, 0.56), 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
   const logoCx = rxT1 + 1160
-  const logoCy = 2005
+  const logoCy = 2005 + tblDy
   // Vector fallback entities inside MYRIAD_LOGO_VEC box (x=logoCx-225..logoCx+225, y=logoCy-240..logoCy+240)
   const gCy = logoCy + 105
   const gR = 112
@@ -5020,16 +5030,16 @@ export function buildCompactorDxfString(
     : ['Gala No. 5, Vakan Compound,', 'Near Dynamic Co., Vakan Pada Road,', 'Vasai Phata, Vasai (E),', 'Dist. Palghar- 401208']
   addrLines.forEach((aLine, aIdx) => {
     const t = aLine.trim()
-    dxf.text(rxT1 + 1600, 2245 - aIdx * 138, t, fitCellTextH(t, rW - 1740, 88, 0.55), 'TITLE_BLOCK', { color: 5, vAlign: 2 })
+    dxf.text(rxT1 + 1600, 2245 + tblDy - aIdx * 138, t, fitCellTextH(t, rW - 1740, 88, 0.55), 'TITLE_BLOCK', { color: 5, vAlign: 2 })
   })
 
   const dateStr = `DATE: ${cfg.date}`
-  dxf.rect(rxT1, 1200, rW, 380, 'TITLE_BLOCK', 7)
-  dxf.text(tblCenterX, 1390, dateStr, fitCellTextH(dateStr, rW - 220, 172, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+  dxf.rect(rxT1, 1200 + tblDy, rW, 380, 'TITLE_BLOCK', 7)
+  dxf.text(tblCenterX, 1390 + tblDy, dateStr, fitCellTextH(dateStr, rW - 220, 172, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
 
   const dwgNoStr = `DRAWING NO:${cfg.drawingNo}`
-  dxf.rect(rxT1, 755, rW, 380, 'TITLE_BLOCK', 7)
-  dxf.text(tblCenterX, 945, dwgNoStr, fitCellTextH(dwgNoStr, rW - 140, 168, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+  dxf.rect(rxT1, 755 + tblDy, rW, 380, 'TITLE_BLOCK', 7)
+  dxf.text(tblCenterX, 945 + tblDy, dwgNoStr, fitCellTextH(dwgNoStr, rW - 140, 168, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
 
   // Custom Mini-AutoCAD Sketch Entities (sheet DXF millimeter coordinates)
   const sketches = sharedCtx?.sketchEntities ?? cfg.sketchEntities ?? []

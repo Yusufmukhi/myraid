@@ -14879,6 +14879,131 @@ async function runAllTests() {
     )
   }
 
+  // =========================================================================
+  // TEST 195: Right-Side Table, Specs & Title Block Movable (viewOffsets.table)
+  // =========================================================================
+  try {
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities } = await import('../src/lib/cadLayoutEngine')
+    const { getCadSheetLayoutCoords, hitTestCadViewBox, hitTestCadPart } = await import('../src/lib/cadSketchHelpers')
+    const failures195: string[] = []
+
+    const baseCfg195: any = {
+      roomX: 4000,
+      roomY: 6000,
+      roomH: 3000,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: true,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      clientName: 'Table Move Test',
+      dwgNo: '195',
+    }
+    const resBase195 = solveCompactorCadLayouts(baseCfg195)[0]
+    const resShifted195 = solveCompactorCadLayouts({
+      ...baseCfg195,
+      viewOffsets: { table: { dx: -1200, dy: 800 } },
+    })[0]
+
+    if (!resBase195 || !resShifted195) {
+      failures195.push('Failed to solve base or shifted table layout')
+    } else {
+      const cBase = getCadSheetLayoutCoords(resBase195)
+      const cShift = getCadSheetLayoutCoords(resShifted195)
+      if (cShift.rxT1 !== cBase.rxT1 - 1200 || cShift.rxT2 !== cBase.rxT2 - 1200) {
+        failures195.push(`rxT1/rxT2 shift mismatch: base=${cBase.rxT1}..${cBase.rxT2}, shift=${cShift.rxT1}..${cShift.rxT2}`)
+      }
+      if (
+        cShift.tableSpecsBox.y1 !== cBase.tableSpecsBox.y1 + 800 ||
+        cShift.tableSpecsBox.y2 !== cBase.tableSpecsBox.y2 + 800
+      ) {
+        failures195.push(`tableSpecsBox Y shift mismatch: base=${cBase.tableSpecsBox.y1}..${cBase.tableSpecsBox.y2}, shift=${cShift.tableSpecsBox.y1}..${cShift.tableSpecsBox.y2}`)
+      }
+      const probeX = cShift.rxT1 + 500
+      const probeY = cShift.tableSpecsBox.y1 + 500
+      const vh = hitTestCadViewBox(resShifted195, probeX, probeY)
+      if (!vh || vh.viewKey !== 'table') {
+        failures195.push(`hitTestCadViewBox expected 'table', got ${JSON.stringify(vh)}`)
+      }
+      const ph = hitTestCadPart(resShifted195, probeX, probeY, 50)
+      if (!ph || ph.kind !== 'table_specs') {
+        failures195.push(`hitTestCadPart expected 'table_specs', got ${JSON.stringify(ph)}`)
+      }
+
+      const dxfBase = parseDxfEntities(buildCompactorDxfString(resBase195))
+      const dxfShift = parseDxfEntities(buildCompactorDxfString(resShifted195))
+      const logoBase = dxfBase.entities.filter((e) => e.layer === 'MYRIAD_LOGO_VEC')
+      const logoShift = dxfShift.entities.filter((e) => e.layer === 'MYRIAD_LOGO_VEC')
+      if (logoBase.length === 0 || logoShift.length !== logoBase.length) {
+        failures195.push(`MYRIAD_LOGO_VEC count mismatch: ${logoBase.length} vs ${logoShift.length}`)
+      } else {
+        const bMinX = Math.min(...logoBase.map((e: any) => e.cx ?? e.x1 ?? 999999))
+        const sMinX = Math.min(...logoShift.map((e: any) => e.cx ?? e.x1 ?? 999999))
+        const bMinY = Math.min(...logoBase.map((e: any) => e.cy ?? e.y1 ?? 999999))
+        const sMinY = Math.min(...logoShift.map((e: any) => e.cy ?? e.y1 ?? 999999))
+        if (Math.abs(sMinX - (bMinX - 1200)) > 1 || Math.abs(sMinY - (bMinY + 800)) > 1) {
+          failures195.push(`Logo shift mismatch: dx=${sMinX - bMinX}, dy=${sMinY - bMinY}`)
+        }
+      }
+      const tblMinY = Math.min(
+        ...dxfShift.entities
+          .filter((e) => e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK')
+          .flatMap((e: any) =>
+            e.pts
+              ? e.pts.map((p: number[]) => p[1])
+              : [e.y ?? 999999, e.y1 ?? 999999, e.y2 ?? 999999],
+          ),
+      )
+      if (Math.abs(tblMinY - (755 + 800)) > 2) {
+        failures195.push(`Shifted TABLE/TITLE_BLOCK minY expected 1555, got ${tblMinY}`)
+      }
+      const borderMaxY = Math.max(
+        ...dxfShift.entities
+          .filter((e) => e.layer === 'BORDER')
+          .flatMap((e: any) => (e.pts ? e.pts.map((p: number[]) => p[1]) : [e.y1 ?? 0, e.y2 ?? 0])),
+      )
+      if (borderMaxY < 12350 + 800 + 450) {
+        failures195.push(`Sheet border maxY (${borderMaxY}) did not expand for shifted table`)
+      }
+    }
+
+    if (failures195.length === 0) {
+      logResult(
+        195,
+        'Table, Specs & Title Block Movable via viewOffsets.table Across Hit-Test & DXF',
+        'PASSED',
+        'Verified viewOffsets.table (-1200, +800) shifts Schedule Table, Tech Specs, Flooring Note, Title Block, MYRIAD_LOGO_VEC, sheet bounds, hitTestCadViewBox, and hitTestCadPart.',
+      )
+    } else {
+      logResult(
+        195,
+        'Table, Specs & Title Block Movable via viewOffsets.table Across Hit-Test & DXF',
+        'FAILED',
+        failures195.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      195,
+      'Table, Specs & Title Block Movable via viewOffsets.table Across Hit-Test & DXF',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
