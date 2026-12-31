@@ -1,6 +1,7 @@
-import { getDoorSwingZone, type CadSketchEntity, type CompactorCadResult } from './cadLayoutEngine'
+import { computeCadSheetLayoutMetrics, getDoorSwingZone, type CadSheetBorderRect, type CadSketchEntity, type CompactorCadResult } from './cadLayoutEngine'
 
 export type CadViewKey = 'plan' | 'elev' | 'iso' | 'boxFile' | 'table'
+export type SheetBorderDragMode = 'move' | 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se'
 
 export type CadHitPart =
   | { kind: 'track'; trackIndex: number; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
@@ -12,6 +13,7 @@ export type CadHitPart =
   | { kind: 'elevation'; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
   | { kind: 'view_box'; viewKey: CadViewKey; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
   | { kind: 'table_specs'; label: string; box: { x1: number; y1: number; x2: number; y2: number } }
+  | { kind: 'sheet_border'; edge: SheetBorderDragMode; label: string; box: CadSheetBorderRect }
 
 export interface SnapPoint {
   x: number
@@ -205,37 +207,8 @@ export function moveSketchEntity(entity: CadSketchEntity, dx: number, dy: number
 }
 
 export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
-  const widePlan = cfg.roomWidthX > 5200 && cfg.roomLengthY < 3200
-  const vo = cfg.viewOffsets
-  const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
-  const systemSpan = cfg.bayWidths.reduce((a, b) => a + b, 0)
-
-  const basePx0 = 1850
-  const basePy0 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
-  const baseEx0 = Math.max(widePlan ? 8600 : 8200, basePx0 + cfg.roomWidthX + 1950)
-  const baseIsoX0 = widePlan ? 1950 : baseEx0
-  const baseIsoY0 = widePlan ? 1500 : 1650
-  const baseIsoTopY = baseIsoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
-  const baseEyFloor = widePlan ? 2200 : Math.max(7850, baseIsoTopY + 1350)
-
-  const rx1 = basePx0 + Math.round(vo?.plan?.dx ?? 0)
-  const ry1 = basePy0 + Math.round(vo?.plan?.dy ?? 0)
-  const ex0 = baseEx0 + Math.round(vo?.elev?.dx ?? 0)
-  const eyFloor = baseEyFloor + Math.round(vo?.elev?.dy ?? 0)
-  const isoX0 = baseIsoX0 + Math.round(vo?.iso?.dx ?? 0)
-  const isoY0 = baseIsoY0 + Math.round(vo?.iso?.dy ?? 0)
-
-  const isoProjRight = baseIsoX0 + (systemSpan + dFull) * Math.cos(Math.PI / 6) + 1200
-  const elevRight = baseEx0 + systemSpan + 950
-  const boxFileX = Math.max(elevRight + 450, isoProjRight + 350)
-  const bfX = boxFileX + Math.round(vo?.boxFile?.dx ?? 0)
-  const bfY = (widePlan ? 6800 : 5400) + Math.round(vo?.boxFile?.dy ?? 0)
-  const tblDx = Math.round(vo?.table?.dx ?? 0)
-  const tblDy = Math.round(vo?.table?.dy ?? 0)
-  const rxT1 = Math.max(300, Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000) + tblDx)
-  const rxT2 = rxT1 + 4900
-  const tblMinY = cfg.units.length === 0 ? 340 + tblDy : 755 + tblDy
-  const tblMaxY = cfg.units.length === 0 ? 3200 + tblDy : 12350 + tblDy
+  const m = computeCadSheetLayoutMetrics(cfg)
+  const { rx1, ry1, ex0, eyFloor, isoX0, isoY0, bfBaseX: bfX, bfBaseY: bfY, rxT1, rxT2, systemSpan, dFull, tblMinY, tblMaxY, tightSheet, sheet } = m
 
   const viewBoxes: Record<CadViewKey, { x1: number; y1: number; x2: number; y2: number; label: string }> = {
     plan: { x1: rx1 - 450, y1: ry1 - 1550, x2: rx1 + cfg.roomWidthX + 450, y2: ry1 + cfg.roomLengthY + 450, label: 'PLAN' },
@@ -264,8 +237,40 @@ export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
     rxT2,
     systemSpan,
     tableSpecsBox: { x1: rxT1, y1: tblMinY, x2: rxT2, y2: tblMaxY },
+    sheetBox: sheet,
+    tightSheetBox: tightSheet,
     viewBoxes,
   }
+}
+
+export function hitTestCadSheetBorderEdge(
+  cfg: CompactorCadResult | undefined,
+  x: number,
+  y: number,
+  tolMm: number,
+): { edge: SheetBorderDragMode; box: CadSheetBorderRect } | null {
+  if (!cfg || cfg.zoneUnplaced) return null
+  const { sheetBox } = getCadSheetLayoutCoords(cfg)
+  const { x1, y1, x2, y2 } = sheetBox
+  const cornerTol = Math.max(480, tolMm * 4)
+  const edgeTol = Math.max(300, tolMm * 2.5)
+  const nearL = Math.abs(x - x1) <= cornerTol
+  const nearR = Math.abs(x - x2) <= cornerTol
+  const nearB = Math.abs(y - y1) <= cornerTol
+  const nearT = Math.abs(y - y2) <= cornerTol
+  if (nearL && nearT) return { edge: 'nw', box: sheetBox }
+  if (nearR && nearT) return { edge: 'ne', box: sheetBox }
+  if (nearL && nearB) return { edge: 'sw', box: sheetBox }
+  if (nearR && nearB) return { edge: 'se', box: sheetBox }
+  if (x >= x1 - edgeTol && x <= x2 + edgeTol) {
+    if (Math.abs(y - y2) <= edgeTol || Math.abs(y - (y2 - 250)) <= edgeTol) return { edge: 'n', box: sheetBox }
+    if (Math.abs(y - y1) <= edgeTol || Math.abs(y - (y1 + 250)) <= edgeTol) return { edge: 's', box: sheetBox }
+  }
+  if (y >= y1 - edgeTol && y <= y2 + edgeTol) {
+    if (Math.abs(x - x1) <= edgeTol || Math.abs(x - (x1 + 250)) <= edgeTol) return { edge: 'w', box: sheetBox }
+    if (Math.abs(x - x2) <= edgeTol || Math.abs(x - (x2 - 250)) <= edgeTol) return { edge: 'e', box: sheetBox }
+  }
+  return null
 }
 
 export function hitTestCadViewBox(
@@ -392,6 +397,11 @@ export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y
     if (ab.width > 0 && rx >= ab.x1 && rx <= ab.x2 && ry >= ab.y1 && ry <= ab.y2) {
       return { kind: 'aisle', aisleIndex: i, label: `Aisle Space (${ab.width} mm)`, box: { x1: rx1 + ab.x1, y1: ry1 + ab.y1, x2: rx1 + ab.x2, y2: ry1 + ab.y2 } }
     }
+  }
+
+  const borderHit = hitTestCadSheetBorderEdge(cfg, x, y, tolMm)
+  if (borderHit) {
+    return { kind: 'sheet_border', edge: borderHit.edge, label: `Sheet Border (${Math.round(borderHit.box.x2 - borderHit.box.x1)} × ${Math.round(borderHit.box.y2 - borderHit.box.y1)} mm)`, box: borderHit.box }
   }
 
   return null

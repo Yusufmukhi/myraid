@@ -15124,6 +15124,146 @@ async function runAllTests() {
     )
   }
 
+  // =========================================================================
+  // TEST 197: Auto-Tight Sheet Border, Resizable Border, Full-Page PDF & "PLAN LAYOUT" Filename
+  // =========================================================================
+  try {
+    const { solveCompactorCadLayouts, buildCompactorDxfString, parseDxfEntities } = await import('../src/lib/cadLayoutEngine')
+    const { getCadSheetLayoutCoords, hitTestCadSheetBorderEdge, hitTestCadPart } = await import('../src/lib/cadSketchHelpers')
+    const { buildCadPdfDocument, formatPlanLayoutFileBase } = await import('../src/lib/cadPdfExport')
+    const failures197: string[] = []
+
+    const baseCfg197: any = {
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      systemHeightMm: 3200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915, 915, 915],
+      autoUnits: false,
+      manualDfmuQty: 14,
+      splitParts: 2,
+      includeStartSffu: false,
+      endUnitPref: 'dual_sfmu',
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 625,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      clientName: "Laxmi Automobile's",
+      dwgNo: '4227',
+    }
+
+    // 1. Views shifted UP by +10000mm -> bottom border tightens automatically instead of leaving 0..10000 blank!
+    const shiftedUpRes = solveCompactorCadLayouts({
+      ...baseCfg197,
+      viewOffsets: {
+        plan: { dx: 0, dy: 10000 },
+        elev: { dx: 0, dy: 10000 },
+        iso: { dx: 0, dy: 10000 },
+        boxFile: { dx: 0, dy: 10000 },
+        table: { dx: 0, dy: 10000 },
+      },
+    })[0]
+    if (!shiftedUpRes) {
+      failures197.push('Failed to solve shiftedUpRes')
+    } else {
+      const coords = getCadSheetLayoutCoords(shiftedUpRes)
+      if (coords.sheetBox.y1 < 9500) {
+        failures197.push(`Expected auto-tightened sheetBox.y1 >= 9500 (no dead bottom gap), got ${coords.sheetBox.y1}`)
+      }
+      const dxfUp = parseDxfEntities(buildCompactorDxfString(shiftedUpRes))
+      const borderMinY = Math.min(
+        ...dxfUp.entities
+          .filter((e) => e.layer === 'BORDER')
+          .flatMap((e: any) => (e.pts ? e.pts.map((p: number[]) => p[1]) : [0])),
+      )
+      if (borderMinY < 9500) {
+        failures197.push(`DXF BORDER minY expected >= 9500, got ${borderMinY}`)
+      }
+    }
+
+    // 2. Manual resizable sheet border (viewOffsets.sheet) & edge/corner hit-test
+    const customSheetRes = solveCompactorCadLayouts({
+      ...baseCfg197,
+      viewOffsets: { sheet: { x1: 200, y1: 1200, x2: 28000, y2: 20000 } },
+    })[0]
+    if (!customSheetRes) {
+      failures197.push('Failed to solve customSheetRes')
+    } else {
+      const cCustom = getCadSheetLayoutCoords(customSheetRes)
+      if (cCustom.sheetBox.x1 !== 200 || cCustom.sheetBox.y1 !== 1200 || cCustom.sheetBox.x2 !== 28000 || cCustom.sheetBox.y2 !== 20000) {
+        failures197.push(`Custom sheetBox mismatch: ${JSON.stringify(cCustom.sheetBox)}`)
+      }
+      const edgeHit = hitTestCadSheetBorderEdge(customSheetRes, 28000, 1200, 400)
+      if (!edgeHit || edgeHit.edge !== 'se') {
+        failures197.push(`Expected corner hit 'se', got ${JSON.stringify(edgeHit)}`)
+      }
+      const partHit = hitTestCadPart(customSheetRes, 15000, 1200, 300)
+      if (!partHit || partHit.kind !== 'sheet_border') {
+        failures197.push(`Expected hitTestCadPart kind 'sheet_border', got ${JSON.stringify(partHit)}`)
+      }
+      // Custom landscape border (27800 x 18800) produces A3 landscape PDF (420 x 297)
+      const pdfLand = buildCadPdfDocument([{ systemLabel: 'Landscape', result: customSheetRes }], { darkMode: true })
+      const landW = pdfLand.internal.pageSize.getWidth()
+      const landH = pdfLand.internal.pageSize.getHeight()
+      if (!(landW > landH && Math.round(landW) === 420 && Math.round(landH) === 297)) {
+        failures197.push(`Expected A3 landscape 420x297, got ${landW}x${landH}`)
+      }
+    }
+
+    // 3. Tall portrait sheet (14 DFMU x 1200mm depth -> 19,850+ mm tall like QTN 4227) uses A3 portrait (297 x 420) so it fills the page instead of thin centered strip
+    const tallRes = solveCompactorCadLayouts({ ...baseCfg197, dfmuDepth: 1200 })[0]
+    if (tallRes) {
+      const pdfTall = buildCadPdfDocument([{ systemLabel: 'Tall14', result: tallRes }], { darkMode: true })
+      const tallW = pdfTall.internal.pageSize.getWidth()
+      const tallH = pdfTall.internal.pageSize.getHeight()
+      if (!(tallH > tallW && Math.round(tallW) === 297 && Math.round(tallH) === 420)) {
+        failures197.push(`Expected A3 portrait 297x420 for tall 14-DFMU vertical sheet, got ${tallW}x${tallH}`)
+      }
+    }
+
+    // 4. Filename formatting: "PLAN LAYOUT <name>"
+    const fn1 = formatPlanLayoutFileBase('4227')
+    const fn2 = formatPlanLayoutFileBase('QTN NO 4227')
+    const fn3 = formatPlanLayoutFileBase('PLAN_LAYOUT_3141')
+    if (fn1 !== 'PLAN LAYOUT 4227' || fn2 !== 'PLAN LAYOUT QTN NO 4227' || fn3 !== 'PLAN_LAYOUT_3141') {
+      failures197.push(`Filename format mismatch: ${fn1}, ${fn2}, ${fn3}`)
+    }
+
+    if (failures197.length === 0) {
+      logResult(
+        197,
+        'Auto-Tight Sheet Border, Resizable Border, Full-Page PDF & "PLAN LAYOUT" Filename',
+        'PASSED',
+        `Verified dead bottom margin auto-crops (y1>=9500), resizable sheet edge/corner hit-test, A3 portrait (297x420) / landscape (420x297) auto-fill, and "${fn2}.pdf" naming.`,
+      )
+    } else {
+      logResult(
+        197,
+        'Auto-Tight Sheet Border, Resizable Border, Full-Page PDF & "PLAN LAYOUT" Filename',
+        'FAILED',
+        failures197.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      197,
+      'Auto-Tight Sheet Border, Resizable Border, Full-Page PDF & "PLAN LAYOUT" Filename',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

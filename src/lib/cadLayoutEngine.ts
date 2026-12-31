@@ -325,12 +325,20 @@ export interface CadViewOffsetXY {
   dy: number
 }
 
+export interface CadSheetBorderRect {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
 export interface CadViewOffsets {
   plan?: CadViewOffsetXY
   elev?: CadViewOffsetXY
   iso?: CadViewOffsetXY
   boxFile?: CadViewOffsetXY
   table?: CadViewOffsetXY
+  sheet?: CadSheetBorderRect
 }
 
 export interface CadTableRowOverride {
@@ -3273,6 +3281,153 @@ export function resolveDxfTextFontStyle(
   return { family: 'sans', bold: false }
 }
 
+export function computeCadSheetLayoutMetrics(
+  cfg: CompactorCadResult,
+  sharedCtx?: {
+    hasPlanContent?: boolean
+    sketchEntities?: CadSketchEntity[]
+    viewOffsets?: CadViewOffsets
+  },
+) {
+  const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
+  const systemSpan = cfg.bayWidths.reduce((a, b) => a + b, 0)
+  const widePlan = cfg.roomWidthX > 5200 && cfg.roomLengthY < 3200
+  const vo = sharedCtx?.viewOffsets ?? cfg.viewOffsets
+  const hasUnits = sharedCtx?.hasPlanContent !== undefined ? sharedCtx.hasPlanContent : !cfg.zoneUnplaced && cfg.positionedUnits.length > 0
+
+  const basePx0 = 1850
+  const basePy0 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
+  const baseEx0 = Math.max(widePlan ? 8600 : 8200, basePx0 + cfg.roomWidthX + 1950)
+  const baseIsoX0 = widePlan ? 1950 : baseEx0
+  const baseIsoY0 = widePlan ? 1500 : 1650
+  const baseIsoTopY = baseIsoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
+  const baseEyFloor = widePlan ? 2200 : Math.max(7850, baseIsoTopY + 1350)
+
+  const px0 = basePx0 + Math.round(vo?.plan?.dx ?? 0)
+  const py0 = basePy0 + Math.round(vo?.plan?.dy ?? 0)
+  const rx1 = px0
+  const rx2 = px0 + cfg.roomWidthX
+  const ry1 = py0
+  const ry2 = py0 + cfg.roomLengthY
+
+  const ex0 = baseEx0 + Math.round(vo?.elev?.dx ?? 0)
+  const eyFloor = baseEyFloor + Math.round(vo?.elev?.dy ?? 0)
+  const isoX0 = baseIsoX0 + Math.round(vo?.iso?.dx ?? 0)
+  const isoY0 = baseIsoY0 + Math.round(vo?.iso?.dy ?? 0)
+
+  const isoProjRight = baseIsoX0 + (systemSpan + dFull) * Math.cos(Math.PI / 6) + 1200
+  const elevRight = baseEx0 + systemSpan + 950
+  const boxFileX = Math.max(elevRight + 450, isoProjRight + 350)
+  const bfBaseX = boxFileX + Math.round(vo?.boxFile?.dx ?? 0)
+  const bfBaseY = (widePlan ? 6800 : 5400) + Math.round(vo?.boxFile?.dy ?? 0)
+
+  const tblDx = Math.round(vo?.table?.dx ?? 0)
+  const tblDy = Math.round(vo?.table?.dy ?? 0)
+  const rxT1 = Math.max(300, Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000) + tblDx)
+  const rxT2 = rxT1 + 4900
+  const rW = rxT2 - rxT1
+  const tblMinY = (hasUnits ? 755 : 340) + tblDy
+  const tblMaxY = (hasUnits ? 12350 : 3200) + tblDy
+
+  // Exact outer content envelope across Plan, Elevation, Isometric, Box File, Right Table, and Sketches
+  let cMinX = Math.min(rx1 - (cfg.hasRoom ? 650 : 1200), rxT1)
+  let cMaxX = Math.max(rx2 + 1250, rxT2)
+  let cMinY = Math.min(ry1 - 1550, tblMinY)
+  let cMaxY = Math.max(ry2 + 1200, tblMaxY)
+
+  if (hasUnits) {
+    cMinX = Math.min(cMinX, ex0 - 700, isoX0 - 420, bfBaseX - 300)
+    cMaxX = Math.max(cMaxX, ex0 + systemSpan + 1150, isoX0 + Math.round((systemSpan + dFull) * 0.87) + 1000, bfBaseX + 1200)
+    cMinY = Math.min(cMinY, eyFloor - 700, isoY0 - 720, bfBaseY - 750)
+    cMaxY = Math.max(cMaxY, eyFloor + cfg.heightMm + 800, isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 400, bfBaseY + 1200)
+  }
+
+  for (const sk of sharedCtx?.sketchEntities ?? cfg.sketchEntities ?? []) {
+    if (sk.kind === 'circle') {
+      cMinX = Math.min(cMinX, sk.cx - sk.r)
+      cMaxX = Math.max(cMaxX, sk.cx + sk.r)
+      cMinY = Math.min(cMinY, sk.cy - sk.r)
+      cMaxY = Math.max(cMaxY, sk.cy + sk.r)
+    } else if (sk.kind === 'text') {
+      cMinX = Math.min(cMinX, sk.x)
+      cMaxX = Math.max(cMaxX, sk.x + Math.max(200, sk.text.length * (sk.height || 105) * 0.65))
+      cMinY = Math.min(cMinY, sk.y - 100)
+      cMaxY = Math.max(cMaxY, sk.y + (sk.height || 105))
+    } else {
+      cMinX = Math.min(cMinX, sk.x1, sk.x2)
+      cMaxX = Math.max(cMaxX, sk.x1, sk.x2)
+      cMinY = Math.min(cMinY, sk.y1, sk.y2)
+      cMaxY = Math.max(cMaxY, sk.y1, sk.y2)
+    }
+  }
+
+  const pad = 450
+  const tightSheet: CadSheetBorderRect = {
+    x1: Math.round(cMinX - pad),
+    y1: Math.round(cMinY - pad),
+    x2: Math.round(cMaxX + pad),
+    y2: Math.round(cMaxY + pad),
+  }
+
+  // Auto-tighten bottom/left border when views were moved upward/rightward leaving dead blank space,
+  // while keeping (0, 0) for standard compact sheets so all default layouts stay pixel-exact.
+  const autoX1 = cMinX < 250 ? tightSheet.x1 : cMinX >= 2200 ? Math.max(0, tightSheet.x1) : 0
+  const autoY1 = cMinY < 250 ? tightSheet.y1 : cMinY >= 2400 ? Math.max(0, tightSheet.y1) : 0
+  const autoX2 = Math.max(autoX1 + 6000, tightSheet.x2, autoX1 === 0 ? rxT2 + 400 : tightSheet.x2)
+  const autoY2 = Math.max(autoY1 + 5000, tightSheet.y2, autoY1 === 0 ? 12800 : tightSheet.y2)
+
+  const customSheet = vo?.sheet
+  const hasCustomSheet = Boolean(
+    customSheet &&
+      Number.isFinite(customSheet.x1) &&
+      Number.isFinite(customSheet.y1) &&
+      Number.isFinite(customSheet.x2) &&
+      Number.isFinite(customSheet.y2) &&
+      customSheet.x2 - customSheet.x1 >= 2500 &&
+      customSheet.y2 - customSheet.y1 >= 2500,
+  )
+  const sheet: CadSheetBorderRect = hasCustomSheet
+    ? {
+        x1: Math.round(customSheet!.x1),
+        y1: Math.round(customSheet!.y1),
+        x2: Math.round(customSheet!.x2),
+        y2: Math.round(customSheet!.y2),
+      }
+    : { x1: autoX1, y1: autoY1, x2: autoX2, y2: autoY2 }
+
+  return {
+    widePlan,
+    dFull,
+    systemSpan,
+    basePx0,
+    basePy0,
+    px0,
+    py0,
+    rx1,
+    rx2,
+    ry1,
+    ry2,
+    ex0,
+    eyFloor,
+    isoX0,
+    isoY0,
+    boxFileX,
+    bfBaseX,
+    bfBaseY,
+    tblDx,
+    tblDy,
+    rxT1,
+    rxT2,
+    rW,
+    tblMinY,
+    tblMaxY,
+    tightSheet,
+    autoSheet: { x1: autoX1, y1: autoY1, x2: autoX2, y2: autoY2 },
+    sheet,
+    hasCustomSheet,
+  }
+}
+
 export function buildCompactorDxfString(
   cfg: CompactorCadResult,
   sharedCtx?: {
@@ -3323,55 +3478,19 @@ export function buildCompactorDxfString(
   const trackTotal = systemSpan + elevOverLeft + elevOverRight
   const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
 
-  // Dynamic zone layout + user-draggable Plan / Front Elevation / Isometric / Box File viewOffsets
-  const widePlan = cfg.roomWidthX > 5200 && cfg.roomLengthY < 3200
+  // Dynamic zone layout + user-draggable Plan / Front Elevation / Isometric / Box File / Table / Sheet Border
   const vo = sharedCtx?.viewOffsets ?? cfg.viewOffsets
   const tov = sharedCtx?.tableOverrides ?? cfg.tableOverrides
-
-  const basePx0 = 1850
-  const basePy0 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
-  const baseEx0 = Math.max(widePlan ? 8600 : 8200, basePx0 + cfg.roomWidthX + 1950)
-  const baseIsoX0 = widePlan ? 1950 : baseEx0
-  const baseIsoY0 = widePlan ? 1500 : 1650
-  const baseIsoTopY = baseIsoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
-  const baseEyFloor = widePlan ? 2200 : Math.max(7850, baseIsoTopY + 1350)
-
-  const px0 = basePx0 + Math.round(vo?.plan?.dx ?? 0)
-  const py0 = basePy0 + Math.round(vo?.plan?.dy ?? 0)
+  const metrics = computeCadSheetLayoutMetrics(cfg, {
+    hasPlanContent: allPlanSystems.length > 0,
+    sketchEntities: sharedCtx?.sketchEntities ?? cfg.sketchEntities,
+    viewOffsets: vo,
+  })
+  const { widePlan, rx1, rx2, ry1, ry2, ex0, eyFloor, isoX0, isoY0, bfBaseX, bfBaseY, tblDy, rxT1, rxT2, rW, sheet } = metrics
   const wallT = 220
-  const rx1 = px0
-  const rx2 = px0 + cfg.roomWidthX
-  const ry1 = py0
-  const ry2 = py0 + cfg.roomLengthY
 
-  const ex0 = baseEx0 + Math.round(vo?.elev?.dx ?? 0)
-  const eyFloor = baseEyFloor + Math.round(vo?.elev?.dy ?? 0)
-  const isoX0 = baseIsoX0 + Math.round(vo?.iso?.dx ?? 0)
-  const isoY0 = baseIsoY0 + Math.round(vo?.iso?.dy ?? 0)
-
-  const isoProjRight = baseIsoX0 + (systemSpan + dFull) * Math.cos(Math.PI / 6) + 1200
-  const elevRight = baseEx0 + systemSpan + 950
-  const boxFileX = Math.max(elevRight + 450, isoProjRight + 350)
-  const bfBaseX = boxFileX + Math.round(vo?.boxFile?.dx ?? 0)
-  const bfBaseY = (widePlan ? 6800 : 5400) + Math.round(vo?.boxFile?.dy ?? 0)
-
-  const tblDx = Math.round(vo?.table?.dx ?? 0)
-  const tblDy = Math.round(vo?.table?.dy ?? 0)
-  const rxT1 = Math.max(300, Math.max(13800, boxFileX + 1350, basePx0 + cfg.roomWidthX + 2000) + tblDx)
-  const rxT2 = rxT1 + 4900
-  const rW = rxT2 - rxT1
-  const sheetW = Math.max(rxT2 + 400, rx2 + 1600, ex0 + systemSpan + 1200, isoX0 + (systemSpan + dFull) + 1400, bfBaseX + 1200)
-  const sheetH = Math.max(
-    12800,
-    (allPlanSystems.length === 0 ? 3200 : 12350) + tblDy + 450,
-    ry2 + 1700,
-    eyFloor + cfg.heightMm + 1400,
-    isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 800,
-    bfBaseY + 1200,
-  )
-
-  dxf.rect(0, 0, sheetW, sheetH, 'BORDER', 7)
-  dxf.rect(250, 250, sheetW - 500, sheetH - 500, 'BORDER', 7)
+  dxf.rect(sheet.x1, sheet.y1, sheet.x2 - sheet.x1, sheet.y2 - sheet.y1, 'BORDER', 7)
+  dxf.rect(sheet.x1 + 250, sheet.y1 + 250, sheet.x2 - sheet.x1 - 500, sheet.y2 - sheet.y1 - 500, 'BORDER', 7)
 
   // Wall Thickness + 45-degree diagonal hatch (skipping door openings cleanly)
   const drawWallHatchStrip = (ax1: number, ay1: number, ax2: number, ay2: number, step = 110) => {
@@ -3906,7 +4025,7 @@ export function buildCompactorDxfString(
   }
 
   let planTitleY = ry1 - 1080
-  let planCenterX = px0 + cfg.roomWidthX / 2
+  let planCenterX = rx1 + cfg.roomWidthX / 2
 
   for (let sIdx = 0; sIdx < allPlanSystems.length; sIdx++) {
     const sCfg = allPlanSystems[sIdx]

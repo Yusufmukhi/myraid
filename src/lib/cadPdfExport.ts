@@ -13,6 +13,7 @@ export interface CadPdfSheetInput {
 export interface CadPdfExportOptions {
   darkMode?: boolean
   drawingName?: string
+  orientation?: 'auto' | 'landscape' | 'portrait'
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -69,17 +70,34 @@ function computeDxfBounds(dxfStr: string, hiddenLayers?: Set<string>) {
 }
 
 export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdfExportOptions): jsPDF {
-  const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true })
-  const pageW = 420
-  const pageH = 297
   const isDark = Boolean(options?.darkMode)
   const palette = isDark ? ACI_DARK : ACI_LIGHT
+  const oriPref = options?.orientation || 'auto'
 
-  sheets.forEach((sheet, idx) => {
-    if (idx > 0) pdf.addPage('a3', 'landscape')
-
+  const prepped = sheets.map((sheet) => {
     const dxf = sheet.dxfStr ?? (sheet.result ? buildCompactorDxfString(sheet.result) : '')
-    const { parsed, minX, minY, maxX, maxY } = computeDxfBounds(dxf, sheet.hiddenLayers)
+    const bounds = computeDxfBounds(dxf, sheet.hiddenLayers)
+    const spanX = Math.max(1, bounds.maxX - bounds.minX)
+    const spanY = Math.max(1, bounds.maxY - bounds.minY)
+    const pageOri: 'portrait' | 'landscape' =
+      oriPref === 'portrait'
+        ? 'portrait'
+        : oriPref === 'landscape'
+          ? 'landscape'
+          : spanY > spanX
+            ? 'portrait'
+            : 'landscape'
+    return { sheet, ...bounds, spanX, spanY, pageOri }
+  })
+
+  const firstOri = prepped[0]?.pageOri || 'landscape'
+  const pdf = new jsPDF({ orientation: firstOri, unit: 'mm', format: 'a3', compress: true })
+
+  prepped.forEach(({ sheet, parsed, minX, minY, spanX, spanY, pageOri }, idx) => {
+    if (idx > 0) pdf.addPage('a3', pageOri)
+
+    const pageW = pdf.internal.pageSize.getWidth()
+    const pageH = pdf.internal.pageSize.getHeight()
 
     // Page background matching Paper White (exact PLAN_LAYOUT_1940 / 1935) or AutoCAD Dark
     if (isDark) pdf.setFillColor(11, 16, 23)
@@ -90,8 +108,6 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
     const drawTop = 5
     const drawW = pageW - 10
     const drawH = pageH - 10
-    const spanX = Math.max(1, maxX - minX)
-    const spanY = Math.max(1, maxY - minY)
     const scale = Math.min(drawW / spanX, drawH / spanY)
     const ox = drawLeft + (drawW - spanX * scale) / 2 - minX * scale
     const oy = drawTop + drawH - (drawH - spanY * scale) / 2 + minY * scale
@@ -231,9 +247,19 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
   return pdf
 }
 
+export function formatPlanLayoutFileBase(rawBase: string): string {
+  const clean = (rawBase || 'Layout')
+    .trim()
+    .replace(/[^a-zA-Z0-9 _-]/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/^_+|_+$/g, '')
+    .trim() || 'Layout'
+  return /^plan[\s_-]*layout(?:$|[\s_-])/i.test(clean) ? clean : `PLAN LAYOUT ${clean}`
+}
+
 export function downloadCadPdf(sheets: CadPdfSheetInput[], fileNameBase: string, options?: CadPdfExportOptions): void {
   if (!sheets.length) return
   const pdf = buildCadPdfDocument(sheets, options)
-  const safeName = (fileNameBase || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+  const safeName = formatPlanLayoutFileBase(fileNameBase || 'Layout')
   pdf.save(`${safeName}.pdf`)
 }

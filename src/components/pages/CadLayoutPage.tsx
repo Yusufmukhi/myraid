@@ -12,6 +12,7 @@ import {
   buildSharedRoomCompactorDxfString,
   buildQtnSystemOverridesFromCad,
   CadSketchEntity,
+  CadSheetBorderRect,
   CadTableOverrides,
   CadViewOffsets,
   checkSharedRoomSystemOverlaps,
@@ -48,15 +49,17 @@ import {
   findNearestSnap,
   getCadSheetLayoutCoords,
   hitTestCadPart,
+  hitTestCadSheetBorderEdge,
   hitTestCadViewBox,
   hitTestSketchEntity,
   moveSketchEntity,
   parseRoomAndAreaCommand,
   pointAlongDirection,
+  SheetBorderDragMode,
   SnapPoint,
 } from '../../lib/cadSketchHelpers'
 import { extractRoomLayoutWithGemini, loadCadGeminiKey, saveCadGeminiKey } from '../../lib/cadAiExtractor'
-import { downloadCadPdf } from '../../lib/cadPdfExport'
+import { downloadCadPdf, formatPlanLayoutFileBase } from '../../lib/cadPdfExport'
 import {
   ActiveCadSessionState,
   CadSystemState,
@@ -381,6 +384,13 @@ export function CadLayoutPage({
     origDy: number
     openTableModalOnClick?: boolean
     moved?: boolean
+  } | null>(null)
+  const dragSheetRef = useRef<{
+    active: boolean
+    edge: SheetBorderDragMode
+    startDxfX: number
+    startDxfY: number
+    origBox: CadSheetBorderRect
   } | null>(null)
   const sketchUndoRef = useRef<CadSketchEntity[][]>([])
   const sketchRedoRef = useRef<CadSketchEntity[][]>([])
@@ -1446,10 +1456,39 @@ export function CadLayoutPage({
       }
     }
 
-    // Move Views dashed grab frames when move_views tool is active
+    // Move Views dashed grab frames & Sheet Border resize handles when move_views tool is active
     if (sketchTool === 'move_views' && chosen && !isFinalLocked) {
-      const { viewBoxes } = getCadSheetLayoutCoords(chosen)
+      const { viewBoxes, sheetBox } = getCadSheetLayoutCoords(chosen)
       ctx.save()
+      const bx1 = tx(sheetBox.x1)
+      const bx2 = tx(sheetBox.x2)
+      const by1 = ty(sheetBox.y2)
+      const by2 = ty(sheetBox.y1)
+      ctx.strokeStyle = '#f59e0b'
+      ctx.lineWidth = 2
+      ctx.setLineDash([8, 5])
+      ctx.strokeRect(bx1, by1, Math.max(20, bx2 - bx1), Math.max(20, by2 - by1))
+      ctx.setLineDash([])
+      ctx.fillStyle = '#f59e0b'
+      for (const [hx, hy] of [
+        [bx1, by1],
+        [bx2, by1],
+        [bx1, by2],
+        [bx2, by2],
+        [(bx1 + bx2) * 0.5, by1],
+        [(bx1 + bx2) * 0.5, by2],
+        [bx1, (by1 + by2) * 0.5],
+        [bx2, (by1 + by2) * 0.5],
+      ]) {
+        ctx.fillRect(hx - 5, hy - 5, 10, 10)
+      }
+      ctx.font = 'bold 11px sans-serif'
+      const sbLbl = `✥ Resize SHEET BORDER (${Math.round(sheetBox.x2 - sheetBox.x1)}×${Math.round(sheetBox.y2 - sheetBox.y1)})`
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)'
+      ctx.fillRect(bx1 + 6, by2 - 24, ctx.measureText(sbLbl).width + 14, 19)
+      ctx.fillStyle = '#fcd34d'
+      ctx.fillText(sbLbl, bx1 + 12, by2 - 11)
+
       ctx.setLineDash([7, 4])
       ctx.lineWidth = 2
       ;(Object.keys(viewBoxes) as CadViewKey[]).forEach((vk) => {
@@ -2666,7 +2705,8 @@ export function CadLayoutPage({
   }
 
   const executePdfDownload = (mode: DownloadMode) => {
-    const base = (drawingName.trim() || dwgNo || clientName || 'Myriad_Layout').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const rawName = drawingName.trim() || dwgNo.trim() || clientName.trim() || 'Layout'
+    const base = formatPlanLayoutFileBase(rawName)
     const pdfOpts = { darkMode: darkCad, drawingName: drawingName.trim() }
     let pdfFile = `${base}.pdf`
     if (importedDxfStr) {
@@ -2679,7 +2719,7 @@ export function CadLayoutPage({
       if (sameRoomMode) {
         const validResults = allSystemLayouts.map((item) => item.chosen).filter((r): r is NonNullable<typeof r> => Boolean(r))
         if (validResults.length === 0) return
-        pdfFile = `${base}_SharedRoom_Systems.pdf`
+        pdfFile = `${base} SharedRoom Systems.pdf`
         downloadCadPdf(
           [
             {
@@ -2695,7 +2735,7 @@ export function CadLayoutPage({
               drawingName: drawingName.trim(),
             },
           ],
-          `${base}_SharedRoom_Systems`,
+          `${base} SharedRoom Systems`,
           pdfOpts,
         )
         toast(`Downloaded unified Shared-Room ${darkCad ? 'Dark' : 'White'} PDF (${validResults.length} systems).`)
@@ -2709,34 +2749,34 @@ export function CadLayoutPage({
             drawingName: drawingName.trim(),
           }))
         if (sheets.length === 0) return
-        pdfFile = `${base}_All_Systems.pdf`
-        downloadCadPdf(sheets, `${base}_All_Systems`, pdfOpts)
+        pdfFile = `${base} All Systems.pdf`
+        downloadCadPdf(sheets, `${base} All Systems`, pdfOpts)
         toast(`Downloaded single combined ${darkCad ? 'Dark' : 'White'} PDF (${sheets.length} systems).`)
       }
     } else if (mode === 'multiple' && isMultiSystem) {
       const valid = allSystemLayouts.filter((item) => Boolean(item.chosen))
       valid.forEach((item, idx) => {
-        const sysSlug = item.sys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')
+        const sysSlug = item.sys.systemName.replace(/[^a-zA-Z0-9 _-]/g, '_').trim()
         setTimeout(() => {
           downloadCadPdf(
             [{ systemLabel: item.sys.systemName, result: item.chosen, hiddenLayers, drawingName: drawingName.trim() }],
-            `${base}_${sysSlug}`,
+            `${base} ${sysSlug}`,
             pdfOpts,
           )
         }, idx * 200)
       })
-      pdfFile = `${base}_Multiple_${valid.length}_PDFs.pdf`
+      pdfFile = `${base} (${valid.length} PDFs).pdf`
       toast(`Downloading ${valid.length} separate ${darkCad ? 'Dark' : 'White'} PDFs…`)
     } else {
       if (!chosen) return
-      const sysSuffix = isMultiSystem ? `_${activeSys.systemName.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''
+      const sysSuffix = isMultiSystem ? ` ${activeSys.systemName.replace(/[^a-zA-Z0-9 _-]/g, '_').trim()}` : ''
       pdfFile = `${base}${sysSuffix}.pdf`
       downloadCadPdf(
         [{ systemLabel: activeSys.systemName || 'Layout', result: chosen, hiddenLayers, drawingName: drawingName.trim() }],
         `${base}${sysSuffix}`,
         pdfOpts,
       )
-      toast(`Downloaded ${darkCad ? 'AutoCAD Dark' : 'Paper White'} CAD PDF.`)
+      toast(`Downloaded ${pdfFile}.`)
     }
 
     setDownloadChoiceModal(null)
@@ -5557,6 +5597,26 @@ export function CadLayoutPage({
                 >
                   📋 Edit Table & Specs
                 </button>
+                {chosen && (
+                  <button
+                    type="button"
+                    className={selectedCadPart?.kind === 'sheet_border' ? 'btn primary xs' : 'btn ghost xs'}
+                    style={{ fontSize: 10.5, padding: '2px 6px', fontWeight: 600 }}
+                    onClick={() => {
+                      const { sheetBox } = getCadSheetLayoutCoords(chosen)
+                      setSelectedSketchId(null)
+                      setSelectedCadPart({
+                        kind: 'sheet_border',
+                        edge: 'se',
+                        label: `Sheet Border (${Math.round(sheetBox.x2 - sheetBox.x1)} × ${Math.round(sheetBox.y2 - sheetBox.y1)} mm)`,
+                        box: sheetBox,
+                      })
+                    }}
+                    title="Resize outer sheet border or crop empty blank space"
+                  >
+                    ▭ Sheet Size
+                  </button>
+                )}
                 {selectedSketchId && (
                   <button
                     type="button"
@@ -5913,6 +5973,115 @@ export function CadLayoutPage({
                     </>
                     )
                   })()}
+                  {selectedCadPart.kind === 'sheet_border' && chosen && (() => {
+                    const { sheetBox, tightSheetBox } = getCadSheetLayoutCoords(chosen)
+                    const curW = Math.round(sheetBox.x2 - sheetBox.x1)
+                    const curH = Math.round(sheetBox.y2 - sheetBox.y1)
+                    const setBorderRect = (next: CadSheetBorderRect) => {
+                      const x1 = Math.round(next.x1)
+                      const y1 = Math.round(next.y1)
+                      const x2 = Math.max(x1 + 2500, Math.round(next.x2))
+                      const y2 = Math.max(y1 + 2500, Math.round(next.y2))
+                      updateActiveSys({ viewOffsets: { ...(activeSys.viewOffsets || {}), sheet: { x1, y1, x2, y2 } } })
+                      setSelectedCadPart({
+                        kind: 'sheet_border',
+                        edge: 'se',
+                        label: `Sheet Border (${x2 - x1} × ${y2 - y1} mm)`,
+                        box: { x1, y1, x2, y2 },
+                      })
+                    }
+                    return (
+                      <>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          W (mm):
+                          <input
+                            type="number"
+                            step={200}
+                            className="cad-input font-mono"
+                            style={{ width: 68, height: 22, padding: '1px 4px', fontSize: 11 }}
+                            value={String(curW)}
+                            onChange={(e) => {
+                              const w = Math.max(2500, Math.round(Number(e.target.value) || curW))
+                              setBorderRect({ ...sheetBox, x2: sheetBox.x1 + w })
+                            }}
+                          />
+                        </label>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          H (mm):
+                          <input
+                            type="number"
+                            step={200}
+                            className="cad-input font-mono"
+                            style={{ width: 68, height: 22, padding: '1px 4px', fontSize: 11 }}
+                            value={String(curH)}
+                            onChange={(e) => {
+                              const h = Math.max(2500, Math.round(Number(e.target.value) || curH))
+                              setBorderRect({ ...sheetBox, y2: sheetBox.y1 + h })
+                            }}
+                          />
+                        </label>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          Bottom Y:
+                          <input
+                            type="number"
+                            step={200}
+                            className="cad-input font-mono"
+                            style={{ width: 66, height: 22, padding: '1px 4px', fontSize: 11 }}
+                            value={String(Math.round(sheetBox.y1))}
+                            onChange={(e) => {
+                              const ny1 = Math.round(Number(e.target.value) || 0)
+                              setBorderRect({ ...sheetBox, y1: Math.min(sheetBox.y2 - 2500, ny1) })
+                            }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="btn primary xs"
+                          style={{ fontSize: 10.5, padding: '2px 7px' }}
+                          onClick={() => setBorderRect(tightSheetBox)}
+                          title="Shrink border tightly around all visible views (removes blank bottom/side space)"
+                        >
+                          ✂ Crop Empty Space
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10.5, padding: '2px 7px' }}
+                          onClick={() => {
+                            const tw = tightSheetBox.x2 - tightSheetBox.x1
+                            const th = tightSheetBox.y2 - tightSheetBox.y1
+                            const targetRatio = 420 / 297
+                            let fw = tw
+                            let fh = th
+                            if (fw / Math.max(1, fh) < targetRatio) fw = Math.round(fh * targetRatio)
+                            else fh = Math.round(fw / targetRatio)
+                            const cx = (tightSheetBox.x1 + tightSheetBox.x2) * 0.5
+                            const cy = (tightSheetBox.y1 + tightSheetBox.y2) * 0.5
+                            setBorderRect({
+                              x1: Math.round(cx - fw * 0.5),
+                              y1: Math.round(cy - fh * 0.5),
+                              x2: Math.round(cx + fw * 0.5),
+                              y2: Math.round(cy + fh * 0.5),
+                            })
+                          }}
+                          title="Match A3 Landscape 420×297 proportions around content"
+                        >
+                          ▭ Fit A3 Landscape
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10.5, padding: '2px 7px' }}
+                          onClick={() => {
+                            updateActiveSys({ viewOffsets: { ...(activeSys.viewOffsets || {}), sheet: undefined } })
+                            setSelectedCadPart(null)
+                          }}
+                        >
+                          ↺ Auto Border
+                        </button>
+                      </>
+                    )
+                  })()}
                   {selectedCadPart.kind === 'door' && activeSys.doors[selectedCadPart.doorIndex] && (() => {
                     const dr = activeSys.doors[selectedCadPart.doorIndex]
                     const dStart = parseNonNeg(dr.offset, 0)
@@ -6238,6 +6407,24 @@ export function CadLayoutPage({
                 }
                 if (!isFinalLocked && sketchTool === 'move_views' && chosen && canvasRef.current) {
                   const pt = screenToDxf(e.clientX, e.clientY, false)
+                  const tolBorder = Math.max(250, 14 / Math.max(0.001, camRef.current.scale))
+                  const bEdge = hitTestCadSheetBorderEdge(chosen, pt.rawX, pt.rawY, tolBorder)
+                  if (bEdge) {
+                    setSelectedCadPart({
+                      kind: 'sheet_border',
+                      edge: bEdge.edge,
+                      label: `Sheet Border (${Math.round(bEdge.box.x2 - bEdge.box.x1)} × ${Math.round(bEdge.box.y2 - bEdge.box.y1)} mm)`,
+                      box: bEdge.box,
+                    })
+                    dragSheetRef.current = {
+                      active: true,
+                      edge: bEdge.edge,
+                      startDxfX: pt.rawX,
+                      startDxfY: pt.rawY,
+                      origBox: bEdge.box,
+                    }
+                    return
+                  }
                   const vh = hitTestCadViewBox(chosen, pt.rawX, pt.rawY)
                   if (vh) {
                     const curOff = activeSys.viewOffsets?.[vh.viewKey] || { dx: 0, dy: 0 }
@@ -6294,6 +6481,14 @@ export function CadLayoutPage({
                         startDxfY: pt.rawY,
                         origDx: curOff.dx || 0,
                         origDy: curOff.dy || 0,
+                      }
+                    } else if (cadHit.kind === 'sheet_border') {
+                      dragSheetRef.current = {
+                        active: true,
+                        edge: cadHit.edge,
+                        startDxfX: pt.rawX,
+                        startDxfY: pt.rawY,
+                        origBox: cadHit.box,
                       }
                     } else if (cadHit.kind === 'table_specs') {
                       const curOff = activeSys.viewOffsets?.table || { dx: 0, dy: 0 }
@@ -6370,6 +6565,7 @@ export function CadLayoutPage({
               onMouseUp={(e) => {
                 dragRef.current.active = false
                 dragDpRef.current = null
+                dragSheetRef.current = null
                 const finishedViewDrag = dragViewRef.current
                 dragViewRef.current = null
                 if (finishedViewDrag?.openTableModalOnClick && !finishedViewDrag.moved) {
@@ -6499,6 +6695,7 @@ export function CadLayoutPage({
                 dragRef.current.active = false
                 dragDpRef.current = null
                 dragViewRef.current = null
+                dragSheetRef.current = null
                 dragSketchRef.current = null
                 hoverDxfRef.current = null
                 if (zoneMarqueeRef.current?.active) {
@@ -6516,6 +6713,39 @@ export function CadLayoutPage({
                   zoneMarqueeRef.current.x2 = Math.round(((mx - cam.ox) / cam.scale - rx1) / 10) * 10
                   zoneMarqueeRef.current.y2 = Math.round(((cam.oy - my) / cam.scale - ry1) / 10) * 10
                   drawCanvas()
+                  return
+                }
+                if (dragSheetRef.current?.active && !isFinalLocked) {
+                  const ds = dragSheetRef.current
+                  const pt = screenToDxf(e.clientX, e.clientY, false)
+                  const dx = Math.round((pt.rawX - ds.startDxfX) / 50) * 50
+                  const dy = Math.round((pt.rawY - ds.startDxfY) / 50) * 50
+                  let { x1, y1, x2, y2 } = ds.origBox
+                  const minSz = 2500
+                  if (ds.edge === 'move') {
+                    x1 += dx
+                    x2 += dx
+                    y1 += dy
+                    y2 += dy
+                  } else {
+                    if (ds.edge.includes('w')) x1 = Math.min(x2 - minSz, x1 + dx)
+                    if (ds.edge.includes('e')) x2 = Math.max(x1 + minSz, x2 + dx)
+                    if (ds.edge.includes('s')) y1 = Math.min(y2 - minSz, y1 + dy)
+                    if (ds.edge.includes('n')) y2 = Math.max(y1 + minSz, y2 + dy)
+                  }
+                  const nextSheet: CadSheetBorderRect = {
+                    x1: Math.round(x1),
+                    y1: Math.round(y1),
+                    x2: Math.round(x2),
+                    y2: Math.round(y2),
+                  }
+                  updateActiveSys((prev) => ({
+                    ...prev,
+                    viewOffsets: {
+                      ...(prev.viewOffsets || {}),
+                      sheet: nextSheet,
+                    },
+                  }))
                   return
                 }
                 if (dragViewRef.current?.active && !isFinalLocked) {
