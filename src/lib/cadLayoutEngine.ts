@@ -4547,9 +4547,12 @@ export function buildCompactorDxfString(
       for (let bi = 0; bi < numBays; bi++) {
         const bA = bayCum[bi] + postT
         const bB = bayCum[bi + 1] - (bi === numBays - 1 ? postT : 0)
+        const bDashEnd = bA + shelfVisDepth
         if (bB - bA > 120) {
           dxf.line(...iso(bB, 0, cz), ...iso(bB, shelfVisDepth, cz), 'ISOMETRIC', 7)
-          dxf.line(...iso(bB, shelfVisDepth, cz), ...iso(bA, shelfVisDepth, cz), 'ISOMETRIC', 7, 'DASHED')
+          if (bB > bDashEnd + 15) {
+            dxf.line(...iso(bB, shelfVisDepth, cz), ...iso(bDashEnd, shelfVisDepth, cz), 'ISOMETRIC', 7, 'DASHED')
+          }
           dxf.line(...iso(bB, shelfVisDepth, cz), ...iso(bB, shelfVisDepth, cz + lipH), 'ISOMETRIC', 7)
         }
       }

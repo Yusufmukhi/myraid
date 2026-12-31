@@ -14647,6 +14647,19 @@ async function runAllTests() {
     if (unit610Shared.length === 0 || rot305Shared.length === 0 || tinyAisleSlit) {
       failures192.push(`Shared-room dim/face cleanup failed: 610Above=${unit610Shared.length}, rot305=${rot305Shared.length}, tinyAisle=${tinyAisleSlit?.str}`)
     }
+    const isoRightXLim = cShared.isoX0 + cShared.systemSpan * Math.cos(Math.PI / 6) - 10
+    const isoTopYLim = cShared.isoY0 + cShared.systemSpan * Math.sin(Math.PI / 6) + manualB!.heightMm - 20
+    const isoBadDash = parsedShared.entities.find(
+      (e) =>
+        e.type === 'LINE' &&
+        e.layer === 'ISOMETRIC' &&
+        e.ltype === 'DASHED' &&
+        Math.max(e.y1 || 0, e.y2 || 0) < isoTopYLim &&
+        Math.max(e.x1 || 0, e.x2 || 0) > isoRightXLim,
+    )
+    if (isoBadDash) {
+      failures192.push(`Isometric shelf dashed line pokes onto right cladding: x=${isoBadDash.x1}..${isoBadDash.x2} > ${isoRightXLim}`)
+    }
     const cadPageSrc = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
     if (!cadPageSrc.includes('roomPolygon: master.roomPolygon') || !cadPageSrc.includes('End X') || !cadPageSrc.includes('End Y')) {
       failures192.push('CadLayoutPage.tsx missing roomPolygon copy or Start->End UI controls')
