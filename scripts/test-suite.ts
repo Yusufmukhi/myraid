@@ -14631,9 +14631,25 @@ async function runAllTests() {
     if (!hasShaftWall) {
       failures192.push('Expected shared-room DXF at activeIdx=1 to preserve master roomPolygon shaft wall at x=1450')
     }
+    if (manualB!.handleDepthMm !== 0) {
+      failures192.push(`Expected outer zoneRect static handleDepthMm=0, got ${manualB!.handleDepthMm}`)
+    }
+    const ry2Shared = cShared.ry1 + manualB!.roomLengthY
+    const unit610Shared = parsedShared.entities.filter(
+      (e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '610' && (e.y1 || 0) > ry2Shared + 200,
+    )
+    const rot305Shared = parsedShared.entities.filter(
+      (e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '305' && Math.round(e.a1 || 0) === 90,
+    )
+    const tinyAisleSlit = parsedShared.entities.find(
+      (e) => e.type === 'TEXT' && e.layer === 'AISLE' && /^AISLE SPACE \(\d+\)$/.test(e.str || '') && Number((e.str || '').match(/\((\d+)\)/)?.[1] || 999) < 350,
+    )
+    if (unit610Shared.length === 0 || rot305Shared.length === 0 || tinyAisleSlit) {
+      failures192.push(`Shared-room dim/face cleanup failed: 610Above=${unit610Shared.length}, rot305=${rot305Shared.length}, tinyAisle=${tinyAisleSlit?.str}`)
+    }
     const cadPageSrc = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
-    if (!cadPageSrc.includes('roomPolygon: master.roomPolygon')) {
-      failures192.push('CadLayoutPage.tsx handleAddSystemInSameRoom missing roomPolygon: master.roomPolygon')
+    if (!cadPageSrc.includes('roomPolygon: master.roomPolygon') || !cadPageSrc.includes('End X') || !cadPageSrc.includes('End Y')) {
+      failures192.push('CadLayoutPage.tsx missing roomPolygon copy or Start->End UI controls')
     }
 
     if (failures192.length === 0) {

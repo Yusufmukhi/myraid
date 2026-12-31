@@ -327,7 +327,7 @@ export function CadLayoutPage({
   const [dragSelectZoneMode, setDragSelectZoneMode] = useState<boolean>(false)
   const [showZoneNumbers, setShowZoneNumbers] = useState<boolean>(false)
   const [bayCountDraft, setBayCountDraft] = useState<string | null>(null)
-  const [zoneFieldDraft, setZoneFieldDraft] = useState<{ field: keyof RoomZoneRect; val: string } | null>(null)
+  const [zoneFieldDraft, setZoneFieldDraft] = useState<{ field: keyof RoomZoneRect | 'endX' | 'endY'; val: string } | null>(null)
   const [acadServerUrl, setAcadServerUrl] = useState<string>(() => {
     try {
       return localStorage.getItem('myriad_cad_dwg_server_url') || ((import.meta as any).env?.VITE_ACAD_BRIDGE_URL as string) || ''
@@ -3748,7 +3748,7 @@ export function CadLayoutPage({
                 const roomW = parseNonNeg(activeSys.roomX, 0)
                 const roomL = parseNonNeg(activeSys.roomY, 0)
                 const curZ = activeSys.zoneRect
-                const setZoneValue = (field: keyof RoomZoneRect, rawStr: string) => {
+                const setZoneValue = (field: keyof RoomZoneRect | 'endX' | 'endY', rawStr: string) => {
                   const trimmed = rawStr.trim()
                   if (trimmed === '') {
                     setZoneFieldDraft({ field, val: '' })
@@ -3758,6 +3758,14 @@ export function CadLayoutPage({
                   const v = Math.max(0, Math.round(Number(trimmed) || 0))
                   updateActiveSys((prev) => {
                     const base: RoomZoneRect = prev.zoneRect || { x: 0, y: 0, w: roomW, h: roomL }
+                    if (field === 'endX') {
+                      const nextW = Math.max(280, v - base.x)
+                      return { ...prev, zoneUnplaced: false, zoneRect: { ...base, w: nextW }, selectedRankIdx: 0 }
+                    }
+                    if (field === 'endY') {
+                      const nextH = Math.max(280, v - base.y)
+                      return { ...prev, zoneUnplaced: false, zoneRect: { ...base, h: nextH }, selectedRankIdx: 0 }
+                    }
                     return { ...prev, zoneUnplaced: false, zoneRect: { ...base, [field]: v }, selectedRankIdx: 0 }
                   })
                 }
@@ -3794,7 +3802,11 @@ export function CadLayoutPage({
                   <div style={{ padding: '6px 8px', borderRadius: 8, background: '#f0f9ff', border: '1px solid #bae6fd', display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                       <span className="font-mono" style={{ fontSize: 11, fontWeight: 700, color: '#0369a1' }}>
-                        {activeSys.zoneUnplaced ? `${activeSys.systemName}: Empty (Select Area)` : curZ ? `${activeSys.systemName}: ${curZ.w}×${curZ.h}` : `${activeSys.systemName}: Full Room`}
+                        {activeSys.zoneUnplaced
+                          ? `${activeSys.systemName}: Empty (Select Area)`
+                          : curZ
+                            ? `${activeSys.systemName}: X ${curZ.x}→${curZ.x + curZ.w} · Y ${curZ.y}→${curZ.y + curZ.h} (${curZ.w}×${curZ.h})`
+                            : `${activeSys.systemName}: Full Room (0→${roomW} × 0→${roomL})`}
                       </span>
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                         <button
@@ -3851,21 +3863,29 @@ export function CadLayoutPage({
                             </>
                           )}
                         </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
                           <label style={fieldLabelStyle}>
-                            <span style={captionStyle}>X</span>
+                            <span style={captionStyle}>Start X</span>
                             <input className="cad-input font-mono" type="number" placeholder="0" value={zoneFieldDraft?.field === 'x' ? zoneFieldDraft.val : curZ ? String(curZ.x) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('x', e.target.value)} />
                           </label>
                           <label style={fieldLabelStyle}>
-                            <span style={captionStyle}>Y</span>
-                            <input className="cad-input font-mono" type="number" placeholder="0" value={zoneFieldDraft?.field === 'y' ? zoneFieldDraft.val : curZ ? String(curZ.y) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('y', e.target.value)} />
+                            <span style={captionStyle}>End X</span>
+                            <input className="cad-input font-mono" type="number" placeholder={String(roomW)} value={zoneFieldDraft?.field === 'endX' ? zoneFieldDraft.val : curZ ? String(curZ.x + curZ.w) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('endX', e.target.value)} />
                           </label>
                           <label style={fieldLabelStyle}>
-                            <span style={captionStyle}>W</span>
+                            <span style={captionStyle}>Width (W)</span>
                             <input className="cad-input font-mono" type="number" placeholder={String(roomW)} value={zoneFieldDraft?.field === 'w' ? zoneFieldDraft.val : curZ ? String(curZ.w) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('w', e.target.value)} />
                           </label>
                           <label style={fieldLabelStyle}>
-                            <span style={captionStyle}>L</span>
+                            <span style={captionStyle}>Start Y</span>
+                            <input className="cad-input font-mono" type="number" placeholder="0" value={zoneFieldDraft?.field === 'y' ? zoneFieldDraft.val : curZ ? String(curZ.y) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('y', e.target.value)} />
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>End Y</span>
+                            <input className="cad-input font-mono" type="number" placeholder={String(roomL)} value={zoneFieldDraft?.field === 'endY' ? zoneFieldDraft.val : curZ ? String(curZ.y + curZ.h) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('endY', e.target.value)} />
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>Length (L)</span>
                             <input className="cad-input font-mono" type="number" placeholder={String(roomL)} value={zoneFieldDraft?.field === 'h' ? zoneFieldDraft.val : curZ ? String(curZ.h) : ''} onBlur={() => setZoneFieldDraft(null)} onChange={(e) => setZoneValue('h', e.target.value)} />
                           </label>
                         </div>
@@ -3981,7 +4001,9 @@ export function CadLayoutPage({
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
                           <span>
                             <strong>Door {idx + 1}</strong>{' '}
-                            <span className="font-mono" style={{ color: '#64748b' }}>(Clear: {getDoorClearDepth(numDoor)} mm)</span>
+                            <span className="font-mono" style={{ color: '#64748b' }}>
+                              ({numDoor.offset}→{numDoor.offset + numDoor.width} · Clear: {getDoorClearDepth(numDoor)} mm)
+                            </span>
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                             {d.swing !== 'double_inward' && d.swing !== 'double_outward' && (
@@ -4059,9 +4081,9 @@ export function CadLayoutPage({
                             </select>
                           </label>
                         </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
                           <label style={fieldLabelStyle}>
-                            <span style={captionStyle}>Offset</span>
+                            <span style={captionStyle}>Start</span>
                             <input
                               className="cad-input font-mono"
                               type="number"
@@ -4072,6 +4094,22 @@ export function CadLayoutPage({
                                   doors: prev.doors.map((x, i) => (i === idx ? { ...x, offset: e.target.value } : x)),
                                 }))
                               }
+                            />
+                          </label>
+                          <label style={fieldLabelStyle}>
+                            <span style={captionStyle}>End</span>
+                            <input
+                              className="cad-input font-mono"
+                              type="number"
+                              value={String(parseNonNeg(d.offset, 0) + parseNonNeg(d.width, 900))}
+                              onChange={(e) => {
+                                const endVal = Math.max(parseNonNeg(d.offset, 0) + 300, Math.round(Number(e.target.value) || 0))
+                                const nextW = String(Math.max(300, endVal - parseNonNeg(d.offset, 0)))
+                                updateActiveSys((prev) => ({
+                                  ...prev,
+                                  doors: prev.doors.map((x, i) => (i === idx ? { ...x, width: nextW } : x)),
+                                }))
+                              }}
                             />
                           </label>
                           <label style={fieldLabelStyle}>
@@ -4090,7 +4128,7 @@ export function CadLayoutPage({
                             />
                           </label>
                           <label style={fieldLabelStyle}>
-                            <span style={{ ...captionStyle, color: '#1d4ed8' }}>Gap (mm)</span>
+                            <span style={{ ...captionStyle, color: '#1d4ed8' }}>Gap</span>
                             <input
                               className="cad-input font-mono"
                               type="number"
@@ -4135,10 +4173,10 @@ export function CadLayoutPage({
                 ) : (
                   activeSys.pillars.map((pil, pIdx) => (
                     <div key={pIdx} style={{ padding: 8, borderRadius: 7, background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, gap: 6 }}>
                         <input
                           className="cad-input"
-                          style={{ width: 90, fontWeight: 700, fontSize: 11, height: 24 }}
+                          style={{ width: 76, fontWeight: 700, fontSize: 11, height: 24 }}
                           value={pil.label || `P${pIdx + 1}`}
                           onChange={(e) =>
                             updateActiveSys((prev) => ({
@@ -4147,6 +4185,9 @@ export function CadLayoutPage({
                             }))
                           }
                         />
+                        <span className="font-mono tiny muted" style={{ fontSize: 10 }}>
+                          X:{parseNonNeg(pil.x, 0)}→{parseNonNeg(pil.x, 0) + parseNonNeg(pil.w, 0)} · Y:{parseNonNeg(pil.y, 0)}→{parseNonNeg(pil.y, 0) + parseNonNeg(pil.h, 0)}
+                        </span>
                         <button
                           type="button"
                           className="btn ghost xs"
@@ -4161,9 +4202,9 @@ export function CadLayoutPage({
                           ✕
                         </button>
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6 }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
                         <label style={fieldLabelStyle}>
-                          <span style={captionStyle}>X (mm)</span>
+                          <span style={captionStyle}>Start X</span>
                           <input
                             className="cad-input font-mono"
                             type="number"
@@ -4177,17 +4218,19 @@ export function CadLayoutPage({
                           />
                         </label>
                         <label style={fieldLabelStyle}>
-                          <span style={captionStyle}>Y (mm)</span>
+                          <span style={captionStyle}>End X</span>
                           <input
                             className="cad-input font-mono"
                             type="number"
-                            value={pil.y}
-                            onChange={(e) =>
+                            value={String(parseNonNeg(pil.x, 0) + parseNonNeg(pil.w, 0))}
+                            onChange={(e) => {
+                              const endX = Math.max(parseNonNeg(pil.x, 0) + 50, Math.round(Number(e.target.value) || 0))
+                              const nextW = String(Math.max(50, endX - parseNonNeg(pil.x, 0)))
                               updateActiveSys((prev) => ({
                                 ...prev,
-                                pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, y: e.target.value } : x)),
+                                pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, w: nextW } : x)),
                               }))
-                            }
+                            }}
                           />
                         </label>
                         <label style={fieldLabelStyle}>
@@ -4202,6 +4245,36 @@ export function CadLayoutPage({
                                 pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, w: e.target.value } : x)),
                               }))
                             }
+                          />
+                        </label>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>Start Y</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            value={pil.y}
+                            onChange={(e) =>
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, y: e.target.value } : x)),
+                              }))
+                            }
+                          />
+                        </label>
+                        <label style={fieldLabelStyle}>
+                          <span style={captionStyle}>End Y</span>
+                          <input
+                            className="cad-input font-mono"
+                            type="number"
+                            value={String(parseNonNeg(pil.y, 0) + parseNonNeg(pil.h, 0))}
+                            onChange={(e) => {
+                              const endY = Math.max(parseNonNeg(pil.y, 0) + 50, Math.round(Number(e.target.value) || 0))
+                              const nextH = String(Math.max(50, endY - parseNonNeg(pil.y, 0)))
+                              updateActiveSys((prev) => ({
+                                ...prev,
+                                pillars: (prev.pillars || []).map((x, i) => (i === pIdx ? { ...x, h: nextH } : x)),
+                              }))
+                            }}
                           />
                         </label>
                         <label style={fieldLabelStyle}>
@@ -5834,15 +5907,19 @@ export function CadLayoutPage({
                       📋 Open Table & Specs Editor
                     </button>
                   )}
-                  {selectedCadPart.kind === 'door' && activeSys.doors[selectedCadPart.doorIndex] && (
+                  {selectedCadPart.kind === 'door' && activeSys.doors[selectedCadPart.doorIndex] && (() => {
+                    const dr = activeSys.doors[selectedCadPart.doorIndex]
+                    const dStart = parseNonNeg(dr.offset, 0)
+                    const dW = parseNonNeg(dr.width, 900)
+                    return (
                     <>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        Offset:
+                        Start:
                         <input
                           type="number"
                           className="cad-input font-mono"
                           style={{ width: 60, height: 22, padding: '1px 4px', fontSize: 11 }}
-                          value={activeSys.doors[selectedCadPart.doorIndex].offset}
+                          value={dr.offset}
                           onChange={(e) =>
                             updateActiveSys((prev) => ({
                               ...prev,
@@ -5852,12 +5929,28 @@ export function CadLayoutPage({
                         />
                       </label>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        End:
+                        <input
+                          type="number"
+                          className="cad-input font-mono"
+                          style={{ width: 60, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          value={String(dStart + dW)}
+                          onChange={(e) => {
+                            const endV = Math.max(dStart + 300, Math.round(Number(e.target.value) || 0))
+                            updateActiveSys((prev) => ({
+                              ...prev,
+                              doors: prev.doors.map((d, di) => (di === selectedCadPart.doorIndex ? { ...d, width: String(endV - dStart) } : d)),
+                            }))
+                          }}
+                        />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                         Width:
                         <input
                           type="number"
                           className="cad-input font-mono"
                           style={{ width: 56, height: 22, padding: '1px 4px', fontSize: 11 }}
-                          value={activeSys.doors[selectedCadPart.doorIndex].width}
+                          value={dr.width}
                           onChange={(e) =>
                             updateActiveSys((prev) => ({
                               ...prev,
@@ -5885,29 +5978,36 @@ export function CadLayoutPage({
                       </button>
                       <span className="tiny muted">(or drag door on canvas)</span>
                     </>
-                  )}
-                  {selectedCadPart.kind === 'pillar' && (activeSys.pillars || [])[selectedCadPart.pillarIndex] && (
+                    )
+                  })()}
+                  {selectedCadPart.kind === 'pillar' && (activeSys.pillars || [])[selectedCadPart.pillarIndex] && (() => {
+                    const pCur = (activeSys.pillars || [])[selectedCadPart.pillarIndex]
+                    const pX = parseNonNeg(pCur.x, 0)
+                    const pY = parseNonNeg(pCur.y, 0)
+                    const pW = parseNonNeg(pCur.w, 300)
+                    const pH = parseNonNeg(pCur.h, 300)
+                    return (
                     <>
-                      {(['x', 'y', 'w', 'h'] as const).map((k) => (
-                        <label key={k} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                          {k.toUpperCase()}:
-                          <input
-                            type="number"
-                            className="cad-input font-mono"
-                            style={{ width: 52, height: 22, padding: '1px 4px', fontSize: 11 }}
-                            value={(activeSys.pillars || [])[selectedCadPart.pillarIndex][k]}
-                            onChange={(e) =>
-                              updateActiveSys((prev) => ({
-                                ...prev,
-                                pillars: (prev.pillars || []).map((p, pi) => (pi === selectedCadPart.pillarIndex ? { ...p, [k]: e.target.value } : p)),
-                              }))
-                            }
-                          />
-                        </label>
-                      ))}
-                      <span className="tiny muted">(or drag pillar on canvas)</span>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        Start X:
+                        <input type="number" className="cad-input font-mono" style={{ width: 54, height: 22, padding: '1px 4px', fontSize: 11 }} value={pCur.x} onChange={(e) => updateActiveSys((prev) => ({ ...prev, pillars: (prev.pillars || []).map((p, pi) => (pi === selectedCadPart.pillarIndex ? { ...p, x: e.target.value } : p)) }))} />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        End X:
+                        <input type="number" className="cad-input font-mono" style={{ width: 54, height: 22, padding: '1px 4px', fontSize: 11 }} value={String(pX + pW)} onChange={(e) => { const endV = Math.max(pX + 50, Math.round(Number(e.target.value) || 0)); updateActiveSys((prev) => ({ ...prev, pillars: (prev.pillars || []).map((p, pi) => (pi === selectedCadPart.pillarIndex ? { ...p, w: String(endV - pX) } : p)) })) }} />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        Start Y:
+                        <input type="number" className="cad-input font-mono" style={{ width: 54, height: 22, padding: '1px 4px', fontSize: 11 }} value={pCur.y} onChange={(e) => updateActiveSys((prev) => ({ ...prev, pillars: (prev.pillars || []).map((p, pi) => (pi === selectedCadPart.pillarIndex ? { ...p, y: e.target.value } : p)) }))} />
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        End Y:
+                        <input type="number" className="cad-input font-mono" style={{ width: 54, height: 22, padding: '1px 4px', fontSize: 11 }} value={String(pY + pH)} onChange={(e) => { const endV = Math.max(pY + 50, Math.round(Number(e.target.value) || 0)); updateActiveSys((prev) => ({ ...prev, pillars: (prev.pillars || []).map((p, pi) => (pi === selectedCadPart.pillarIndex ? { ...p, h: String(endV - pY) } : p)) })) }} />
+                      </label>
+                      <span className="tiny muted">({pW}×{pH} · drag on canvas)</span>
                     </>
-                  )}
+                    )
+                  })()}
                   <button
                     type="button"
                     className="btn ghost xs"

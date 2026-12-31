@@ -1688,7 +1688,7 @@ function solveCandidate(
 
     return {
       ...localRes,
-      handleDepthMm: effHandleDepthZ,
+      handleDepthMm: actualHandleDepthZ,
       handleClearMm: masterClearMm,
       handleAfterMm: masterAfterMm,
       roomWidthX: masterX,
@@ -4059,7 +4059,7 @@ export function buildCompactorDxfString(
       }
 
       for (const ab of sCfg.aisleBoxes || [sCfg.aisleBox]) {
-        if (ab.width <= 0) continue
+        if (ab.width < 350) continue
         const ay1 = ry1 + ab.y1
         const ay2 = ry1 + ab.y2
         dxf.text(bx0 + sSpan * 0.5, (ay1 + ay2) * 0.5, `AISLE SPACE (${ab.width})`, 115, 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
@@ -4075,22 +4075,28 @@ export function buildCompactorDxfString(
       if (isSharedMulti) {
         const minUy = sCfg.positionedUnits.length ? Math.min(...sCfg.positionedUnits.map((u) => ry1 + u.y1)) : ry1
         const maxUy = sCfg.positionedUnits.length ? Math.max(...sCfg.positionedUnits.map((u) => ry1 + u.y2)) : ry2
-        const unitDimX = bx0 <= rx1 + 400 ? rx1 - 320 : bx0 - 220
-        const unitOrigX = bx0 <= rx1 + 400 ? rx1 : bx0
+        const depthOnRight = sCfg.handleSide === 'start'
+        const unitDimOriginX = depthOnRight ? (bx1 >= rx2 - 500 ? rx2 : bx1) : (bx0 <= rx1 + 500 ? rx1 : bx0)
+        const unitDimX = depthOnRight ? Math.max(rx2 + 620, unitDimOriginX + 340) + sIdx * 240 : Math.min(rx1 - 520, unitDimOriginX - 340) - sIdx * 240
         for (const pu of sCfg.positionedUnits) {
-          dxf.dimV(unitOrigX, unitDimX, ry1 + pu.y1, ry1 + pu.y2, String(Math.round(pu.y2 - pu.y1)), 'DIMENSIONS', 82, 1)
+          dxf.dimV(unitDimOriginX, unitDimX, ry1 + pu.y1, ry1 + pu.y2, String(Math.round(pu.y2 - pu.y1)), 'DIMENSIONS', 82, 1)
+        }
+        for (const ab of sCfg.aisleBoxes || [sCfg.aisleBox]) {
+          if (ab.width < 200) continue
+          dxf.dimV(unitDimOriginX, unitDimX, ry1 + ab.y1, ry1 + ab.y2, String(ab.width), 'DIMENSIONS', 82, 6)
         }
         const baysOnEndH = sCfg.aisleSide === 'end'
-        const useTopShared = baysOnEndH ? maxUy + 180 <= ry2 : minUy - 180 < ry1 && maxUy + 180 <= ry2
-        const bayDimY = useTopShared ? maxUy + 200 : minUy >= ry1 + 350 ? minUy - 200 : ry1 - 240 - sIdx * 180
-        const bayOrigY = useTopShared ? maxUy : minUy >= ry1 + 350 ? minUy : ry1
+        const useTopShared = baysOnEndH ? maxUy >= ry2 - 500 || minUy >= ry1 + 400 : minUy > ry1 + 500 && maxUy >= ry2 - 500
+        const bayOrigY = useTopShared ? ry2 : ry1
+        const bayDirY = useTopShared ? 1 : -1
+        const bayDimY = bayOrigY + bayDirY * (420 + sIdx * 220)
         for (let b = 0; b < sNumBays; b++) {
           dxf.dimH(bx0 + sBayCum[b], bx0 + sBayCum[b + 1], bayOrigY, bayDimY, String(sBayWidths[b]), 'DIMENSIONS', 88, 1)
         }
-        const cx = (bx0 + bx1) * 0.5
+        const cx = bx0 + Math.round(sSpan * 0.2)
         const cy = (minUy + maxUy) * 0.5
-        dxf.circle(cx, cy, 240, 'TEXT', 3)
-        dxf.text(cx, cy, sysLetter, 220, 'TEXT', { color: 3, hAlign: 1, vAlign: 2 })
+        dxf.circle(cx, cy, 190, 'TEXT', 3)
+        dxf.text(cx, cy, sysLetter, 180, 'TEXT', { color: 3, hAlign: 1, vAlign: 2 })
         void sysTag
       } else {
         // Place unit-by-unit & total depth dimension chain cleanly on the side OPPOSITE the handles ("against the handle")
@@ -4187,11 +4193,15 @@ export function buildCompactorDxfString(
             if (pu.type !== 'DFFU' && sCfg.handleDepthMm > 0) {
               drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY, sCfg.handleDepthMm)
             }
-            // Clean 305 | 305 face-depth split labels inside the NON-handle edge for vertical orientation
+            // Clean rotated 305 | 305 face-depth labels inside the NON-handle edge for vertical orientation (never overlap!)
             const nonHdlEdgeY = sCfg.handleSide === 'start' ? by1 : by0
-            const halfDimInY = sCfg.handleSide === 'start' ? by1 - 75 : by0 + 75
-            dxf.dimH(uX1, uX1 + halfD, nonHdlEdgeY, halfDimInY, String(halfD), 'DIMENSIONS', 56, 7)
-            dxf.dimH(uX1 + halfD, uX2, nonHdlEdgeY, halfDimInY, String(Math.round(uW - halfD)), 'DIMENSIONS', 56, 7)
+            const faceLblY = sCfg.handleSide === 'start' ? by1 - 155 : by0 + 155
+            const f1Txt = String(halfD)
+            const f2Txt = String(Math.round(uW - halfD))
+            dxf.line(uX1, nonHdlEdgeY, uX1 + halfD, nonHdlEdgeY, 'DIMENSIONS', 1)
+            dxf.line(uX1 + halfD, nonHdlEdgeY, uX2, nonHdlEdgeY, 'DIMENSIONS', 1)
+            dxf.text(uX1 + halfD * 0.5, faceLblY, f1Txt, 68, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+            dxf.text(uX1 + halfD + (uW - halfD) * 0.5, faceLblY, f2Txt, 68, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
           }
           if (pu.type === 'DFFU') {
             for (let b = 0; b < sNumBays; b++) {
@@ -4206,7 +4216,7 @@ export function buildCompactorDxfString(
       }
 
       for (const ab of sCfg.aisleBoxes || [sCfg.aisleBox]) {
-        if (ab.width <= 0) continue
+        if (ab.width < 350) continue
         const ax1 = rx1 + ab.x1
         const ax2 = rx1 + ab.x2
         dxf.text((ax1 + ax2) * 0.5, by0 + sSpan * 0.5, `AISLE SPACE (${ab.width})`, 115, 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
@@ -4221,22 +4231,35 @@ export function buildCompactorDxfString(
       if (isSharedMulti) {
         const minUx = sCfg.positionedUnits.length ? Math.min(...sCfg.positionedUnits.map((u) => rx1 + u.x1)) : rx1
         const maxUx = sCfg.positionedUnits.length ? Math.max(...sCfg.positionedUnits.map((u) => rx1 + u.x2)) : rx2
-        const unitDimOriginY = by1 >= ry2 - 400 ? ry2 : by1
-        const unitDimY = by1 >= ry2 - 400 ? ry2 + 240 : by1 + 220
+        const depthOnTop = sCfg.handleSide === 'start'
+        const unitDimOriginY = depthOnTop ? ry2 : ry1
+        const unitDimY = depthOnTop ? ry2 + 340 + sIdx * 240 : ry1 - 340 - sIdx * 240
         for (const pu of sCfg.positionedUnits) {
-          dxf.dimH(rx1 + pu.x1, rx1 + pu.x2, unitDimOriginY, unitDimY, String(Math.round(pu.x2 - pu.x1)), 'DIMENSIONS', 82, 1)
+          dxf.dimH(rx1 + pu.x1, rx1 + pu.x2, unitDimOriginY, unitDimY, String(Math.round(pu.x2 - pu.x1)), 'DIMENSIONS', 86, 1)
         }
-        const baysOnEndV = sCfg.aisleSide === 'end'
-        const useRightShared = baysOnEndV ? maxUx + 180 <= rx2 || maxUx >= rx2 - 400 : minUx < rx1 + 350 && (maxUx + 180 <= rx2 || maxUx >= rx2 - 400)
-        const bayOrigX = useRightShared ? (maxUx >= rx2 - 400 ? rx2 : maxUx) : (minUx <= rx1 + 400 ? rx1 : minUx)
-        const bayDimX = useRightShared ? (maxUx >= rx2 - 400 ? rx2 + 240 + sIdx * 180 : maxUx + 200) : (minUx <= rx1 + 400 ? rx1 - 240 - sIdx * 180 : minUx - 200)
+        for (const ab of sCfg.aisleBoxes || [sCfg.aisleBox]) {
+          if (ab.width < 200) continue
+          dxf.dimH(rx1 + ab.x1, rx1 + ab.x2, unitDimOriginY, unitDimY, String(ab.width), 'DIMENSIONS', 86, 6)
+        }
+        const sysMidX = (minUx + maxUx) * 0.5
+        const baysOnRight = sCfg.handleDepthMm <= 0 ? sCfg.aisleSide === 'start' && sysMidX > rx1 + sCfg.roomWidthX * 0.5 : sCfg.aisleSide === 'end' || sysMidX > rx1 + sCfg.roomWidthX * 0.55
+        const bayOrigX = baysOnRight ? rx2 : rx1
+        const bayDirX = baysOnRight ? 1 : -1
+        const stackStep = sIdx * 220
+        const bayLabelX = bayOrigX + bayDirX * (baysOnRight ? 540 : 340 + stackStep)
+        const bayDimX = bayOrigX + bayDirX * (baysOnRight ? 740 : 540 + stackStep)
+        const spanDimX = bayOrigX + bayDirX * (baysOnRight ? 940 : 740 + stackStep)
         for (let b = 0; b < sNumBays; b++) {
-          dxf.dimV(bayOrigX, bayDimX, by0 + sBayCum[b], by0 + sBayCum[b + 1], String(sBayWidths[b]), 'DIMENSIONS', 88, 1)
+          const y1 = by0 + sBayCum[b]
+          const y2 = by0 + sBayCum[b + 1]
+          dxf.text(bayLabelX, (y1 + y2) / 2, `BAY 0${b + 1}`, 82, 'TEXT', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+          dxf.dimV(bayOrigX, bayDimX, y1, y2, String(sBayWidths[b]), 'DIMENSIONS', 88, 1)
         }
+        dxf.dimV(bayOrigX, spanDimX, by0, by1, String(sSpan), 'DIMENSIONS', 96, 1)
         const cx = (minUx + maxUx) * 0.5
-        const cy = (by0 + by1) * 0.5
-        dxf.circle(cx, cy, 240, 'TEXT', 3)
-        dxf.text(cx, cy, sysLetter, 220, 'TEXT', { color: 3, hAlign: 1, vAlign: 2 })
+        const cy = by0 + Math.round(sSpan * 0.16)
+        dxf.circle(cx, cy, 190, 'TEXT', 3)
+        dxf.text(cx, cy, sysLetter, 180, 'TEXT', { color: 3, hAlign: 1, vAlign: 2 })
       } else {
         const depthOnTop = sCfg.handleSide === 'start'
         const unitDimOriginY = sCfg.hasRoom ? (depthOnTop ? ry2 : ry1) : (depthOnTop ? by1 : by0)
@@ -4293,8 +4316,8 @@ export function buildCompactorDxfString(
     planTitleY = ry1 - 780
   } else if (isSharedMulti) {
     if (cfg.hasRoom) {
-      dxf.dimH(rx1, rx2, ry2, ry2 + 640, String(cfg.roomWidthX), 'DIMENSIONS', 125, 1)
-      dxf.dimV(rx1, rx1 - 760, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 125, 1)
+      dxf.dimH(rx1, rx2, ry2, ry2 + 440 + allPlanSystems.length * 240, String(cfg.roomWidthX), 'DIMENSIONS', 125, 1)
+      dxf.dimV(rx1, rx1 - 980, ry1, ry2, String(cfg.roomLengthY), 'DIMENSIONS', 125, 1)
     }
     planCenterX = rx1 + cfg.roomWidthX / 2
     planTitleY = ry1 - (cfg.hasRoom ? 960 : 760)
@@ -4944,7 +4967,13 @@ export function buildCompactorDxfString(
 
   const clientTxt = cfg.clientName ? `CLIENT:${cfg.clientName}` : 'CLIENT:'
   const clientH = fitCellTextH(clientTxt, rW - 140, 208, 0.54)
-  const projectLine = tov?.projectText?.trim() || (cfg.systemLabel ? `PROJECT:${cfg.projectName} (${cfg.systemLabel.toUpperCase()})` : `PROJECT:${cfg.projectName}`)
+  const projectLine =
+    tov?.projectText?.trim() ||
+    (isSharedMulti
+      ? `PROJECT:${cfg.projectName} (${allPlanSystems.map((_, idx) => `SYS ${String.fromCharCode(65 + idx)}`).join(' + ')})`
+      : cfg.systemLabel
+        ? `PROJECT:${cfg.projectName} (${cfg.systemLabel.toUpperCase()})`
+        : `PROJECT:${cfg.projectName}`)
   dxf.rect(rxT1, 2810, rW, 1000, 'TITLE_BLOCK', 7)
   if (cfg.drawingName) {
     dxf.text(tblCenterX, 3555, clientTxt, Math.min(188, clientH), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
