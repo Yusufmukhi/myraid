@@ -81,9 +81,11 @@ export function findLargestRemainingRoomRect(
   occupiedZones: RoomZoneRect[],
   pillars: PillarSpec[] = [],
   doors: DoorSpec[] = [],
+  roomPolygon?: RoomVertex[],
 ): RoomZoneRect | null {
-  if (roomX < 1000 || roomY < 1000) return null
-  const makeObstacles = (gapMm: number) => {
+  if (roomX < 400 || roomY < 400) return null
+  const cleanPoly = normalizeRoomPolygon(roomPolygon)
+  const makeObstacles = (gapMm: number, pilPad: number) => {
     const obs: Array<{ x1: number; y1: number; x2: number; y2: number }> = []
     for (const z of occupiedZones) {
       if (z.w <= 0 || z.h <= 0) continue
@@ -97,10 +99,10 @@ export function findLargestRemainingRoomRect(
     for (const p of pillars) {
       if (p.w <= 0 || p.h <= 0) continue
       obs.push({
-        x1: Math.max(0, p.x - 50),
-        y1: Math.max(0, p.y - 50),
-        x2: Math.min(roomX, p.x + p.w + 50),
-        y2: Math.min(roomY, p.y + p.h + 50),
+        x1: Math.max(0, p.x - pilPad),
+        y1: Math.max(0, p.y - pilPad),
+        x2: Math.min(roomX, p.x + p.w + pilPad),
+        y2: Math.min(roomY, p.y + p.h + pilPad),
       })
     }
     for (const d of doors) {
@@ -110,38 +112,47 @@ export function findLargestRemainingRoomRect(
     return obs
   }
 
-  for (const gapMm of [800, 300, 50]) {
-    const obs = makeObstacles(gapMm)
-    const xs = Array.from(new Set([0, roomX, ...obs.flatMap((o) => [o.x1, o.x2])]))
-      .map((v) => Math.max(0, Math.min(roomX, Math.round(v))))
-      .sort((a, b) => a - b)
-    const ys = Array.from(new Set([0, roomY, ...obs.flatMap((o) => [o.y1, o.y2])]))
-      .map((v) => Math.max(0, Math.min(roomY, Math.round(v))))
-      .sort((a, b) => a - b)
+  for (const [minShort, minLong, gaps] of [
+    [1100, 1100, [[800, 50], [300, 50], [50, 0], [10, 0]] as const],
+    [480, 1000, [[50, 0], [10, 0]] as const],
+  ] as const) {
+    for (const [gapMm, pilPad] of gaps) {
+      const obs = makeObstacles(gapMm, pilPad)
+      const xs = Array.from(
+        new Set([0, roomX, ...(cleanPoly ? cleanPoly.map((v) => v.x) : []), ...obs.flatMap((o) => [o.x1, o.x2])]),
+      )
+        .map((v) => Math.max(0, Math.min(roomX, Math.round(v))))
+        .sort((a, b) => a - b)
+      const ys = Array.from(
+        new Set([0, roomY, ...(cleanPoly ? cleanPoly.map((v) => v.y) : []), ...obs.flatMap((o) => [o.y1, o.y2])]),
+      )
+        .map((v) => Math.max(0, Math.min(roomY, Math.round(v))))
+        .sort((a, b) => a - b)
 
-    let best: { rect: RoomZoneRect; area: number } | null = null
-    for (let i = 0; i < xs.length; i++) {
-      for (let j = i + 1; j < xs.length; j++) {
-        const w = xs[j] - xs[i]
-        if (w < 1100) continue
-        for (let a = 0; a < ys.length; a++) {
-          for (let b = a + 1; b < ys.length; b++) {
-            const h = ys[b] - ys[a]
-            if (h < 1100) continue
-            const x1 = xs[i]
-            const x2 = xs[j]
-            const y1 = ys[a]
-            const y2 = ys[b]
-            const blocked = obs.some((o) => x1 < o.x2 - 2 && x2 > o.x1 + 2 && y1 < o.y2 - 2 && y2 > o.y1 + 2)
-            if (!blocked) {
+      let best: { rect: RoomZoneRect; area: number } | null = null
+      for (let i = 0; i < xs.length; i++) {
+        for (let j = i + 1; j < xs.length; j++) {
+          const w = xs[j] - xs[i]
+          if (w < minShort) continue
+          for (let a = 0; a < ys.length; a++) {
+            for (let b = a + 1; b < ys.length; b++) {
+              const h = ys[b] - ys[a]
+              if (h < minShort || Math.max(w, h) < minLong) continue
+              const x1 = xs[i]
+              const x2 = xs[j]
+              const y1 = ys[a]
+              const y2 = ys[b]
+              const blocked = obs.some((o) => x1 < o.x2 - 2 && x2 > o.x1 + 2 && y1 < o.y2 - 2 && y2 > o.y1 + 2)
+              if (blocked) continue
+              if (cleanPoly && !isRectInsideRoomPolygon(x1 + 2, y1 + 2, x2 - 2, y2 - 2, cleanPoly)) continue
               const area = w * h
               if (!best || area > best.area) best = { rect: { x: x1, y: y1, w, h }, area }
             }
           }
         }
       }
+      if (best) return best.rect
     }
-    if (best) return best.rect
   }
   return null
 }
@@ -161,7 +172,7 @@ export function trimZoneClearOfObstacles(
   const dy1 = Math.max(0, Math.min(roomY, Math.round(draft.y)))
   const dx2 = Math.max(0, Math.min(roomX, Math.round(draft.x + draft.w)))
   const dy2 = Math.max(0, Math.min(roomY, Math.round(draft.y + draft.h)))
-  if (dx2 - dx1 < 800 || dy2 - dy1 < 800) return null
+  if (Math.min(dx2 - dx1, dy2 - dy1) < 280 || Math.max(dx2 - dx1, dy2 - dy1) < 800) return null
 
   let candidates: RoomZoneRect[] = [{ x: dx1, y: dy1, w: dx2 - dx1, h: dy2 - dy1 }]
   for (const oz of occupiedZones) {
@@ -1637,36 +1648,40 @@ function solveCandidate(
     const shiftedMaxD = shiftedUnits.length
       ? Math.max(...shiftedUnits.map((u) => (localRes.orientation === 'horizontal' ? u.y2 : u.x2)))
       : (localRes.orientation === 'horizontal' ? zy2 : zx2)
+    const actualHandleDepthZ = localRes.handleDepthMm <= 0 ? 0 : effHandleDepthZ
     const masterHandleBox =
-      localRes.orientation === 'horizontal'
-        ? handleSide === 'start'
-          ? { x1: Math.max(0, shiftedBayOffset - effHandleDepthZ), y1: shiftedMinD, x2: shiftedBayOffset, y2: shiftedMaxD, label: 'Handle Swing' }
-          : { x1: shiftedBayEnd, y1: shiftedMinD, x2: Math.min(masterX, shiftedBayEnd + effHandleDepthZ), y2: shiftedMaxD, label: 'Handle Swing' }
-        : handleSide === 'start'
-          ? { x1: shiftedMinD, y1: Math.max(0, shiftedBayOffset - effHandleDepthZ), x2: shiftedMaxD, y2: shiftedBayOffset, label: 'Handle Swing' }
-          : { x1: shiftedMinD, y1: shiftedBayEnd, x2: shiftedMaxD, y2: Math.min(masterY, shiftedBayEnd + effHandleDepthZ), label: 'Handle Swing' }
+      actualHandleDepthZ <= 0
+        ? { x1: 0, y1: 0, x2: 0, y2: 0, label: 'Handle Swing' }
+        : localRes.orientation === 'horizontal'
+          ? handleSide === 'start'
+            ? { x1: Math.max(0, shiftedBayOffset - actualHandleDepthZ), y1: shiftedMinD, x2: shiftedBayOffset, y2: shiftedMaxD, label: 'Handle Swing' }
+            : { x1: shiftedBayEnd, y1: shiftedMinD, x2: Math.min(masterX, shiftedBayEnd + actualHandleDepthZ), y2: shiftedMaxD, label: 'Handle Swing' }
+          : handleSide === 'start'
+            ? { x1: shiftedMinD, y1: Math.max(0, shiftedBayOffset - actualHandleDepthZ), x2: shiftedMaxD, y2: shiftedBayOffset, label: 'Handle Swing' }
+            : { x1: shiftedMinD, y1: shiftedBayEnd, x2: shiftedMaxD, y2: Math.min(masterY, shiftedBayEnd + actualHandleDepthZ), label: 'Handle Swing' }
+    const masterTargetsZ = actualHandleDepthZ > 0 ? [...shiftedUnits, masterHandleBox] : shiftedUnits
     const masterClashes = checkAllDoorCollisions(
       masterX,
       masterY,
-      [...shiftedUnits, masterHandleBox],
+      masterTargetsZ,
       params.doors || [],
       [...(params.pillars || []), ...(params.otherSystemBoxes || [])].filter((p) => p.w > 0 && p.h > 0),
     )
 
-    const masterClearMm = outsideHandleGap >= 20 ? Math.round(localRes.handleClearMm + outsideHandleGap) : localRes.handleClearMm
-    const masterAfterMm = Math.max(0, masterClearMm - effHandleDepthZ)
+    const masterClearMm = actualHandleDepthZ > 0 && outsideHandleGap >= 20 ? Math.round(localRes.handleClearMm + outsideHandleGap) : localRes.handleClearMm
+    const masterAfterMm = actualHandleDepthZ > 0 ? Math.max(0, masterClearMm - actualHandleDepthZ) : 0
     const expAfterZ = params.handleAfterMm !== undefined ? Math.max(0, Number(params.handleAfterMm)) : undefined
-    const hardMinZ = effHandleDepthZ + (expAfterZ !== undefined ? Math.min(250, expAfterZ) : 250)
-    const walkMinZ = Math.max(hardMinZ, effHandleDepthZ + (expAfterZ !== undefined ? Math.min(400, Math.max(100, expAfterZ)) : 400))
+    const hardMinZ = actualHandleDepthZ + (expAfterZ !== undefined ? Math.min(250, expAfterZ) : 250)
+    const walkMinZ = Math.max(hardMinZ, actualHandleDepthZ + (expAfterZ !== undefined ? Math.min(400, Math.max(100, expAfterZ)) : 400))
     const patchedValidations = localRes.validations.map((v) =>
-      v.key === 'handle_side' && outsideHandleGap >= 20
+      v.key === 'handle_side' && actualHandleDepthZ > 0 && outsideHandleGap >= 20
         ? {
             ...v,
             status: (masterClearMm < hardMinZ ? 'error' : masterClearMm < walkMinZ && (expAfterZ === undefined || masterAfterMm < expAfterZ) ? 'warn' : 'ok') as 'ok' | 'warn' | 'error',
             message:
               masterClearMm < hardMinZ
                 ? `Only ${masterClearMm} mm on ${handleSide === 'start' ? (localRes.orientation === 'horizontal' ? 'Left' : 'Bottom') : (localRes.orientation === 'horizontal' ? 'Right' : 'Top')} side — need ≥ ${hardMinZ} mm.`
-                : `${handleSide === 'start' ? (localRes.orientation === 'horizontal' ? 'Left' : 'Bottom') : (localRes.orientation === 'horizontal' ? 'Right' : 'Top')} handles (${effHandleDepthZ} mm + ${masterAfterMm} mm corridor = ${masterClearMm} mm clear).`,
+                : `${handleSide === 'start' ? (localRes.orientation === 'horizontal' ? 'Left' : 'Bottom') : (localRes.orientation === 'horizontal' ? 'Right' : 'Top')} handles (${actualHandleDepthZ} mm + ${masterAfterMm} mm corridor = ${masterClearMm} mm clear).`,
           }
         : v,
     )
@@ -1723,7 +1738,7 @@ function solveCandidate(
     ? (roomH > 0 ? Math.max(directSysH, roomH) : directSysH + topClearMm)
     : (roomH > 0 ? Math.max(1200 + topClearMm, roomH) : 2200 + topClearMm)
 
-  const dfmuDoorDepth = dfmuDepth + 30
+  const dfmuDoorDepth = dfmuDepth < 500 ? dfmuDepth : dfmuDepth + 30
   const sfmuDepth = Math.max(150, Number(params.sfmuDepth ?? 475))
   const hasStartSffu = params.includeStartSffu !== false
   const effectiveAutoUnits = hasRoom ? autoUnits : false
@@ -1870,7 +1885,7 @@ function solveCandidate(
   const z1End = blockingEndPillar
     ? (orientation === 'vertical' ? blockingEndPillar.x : blockingEndPillar.y) - 40
     : depthRunRaw
-  const z1DepthLen = Math.max(900, z1End - z1Start)
+  const z1DepthLen = Math.max(250, z1End - z1Start)
 
   let units: CompactorUnitSpec[] = []
   let packed: ReturnType<typeof packDepthSegments> & { dfmuCount?: number; units?: CompactorUnitSpec[] }
@@ -1963,11 +1978,18 @@ function solveCandidate(
     )
   }
 
+  const isStaticSingleFixed = units.length === 1 && !units.some((u) => u.type === 'DFMU' || u.type === 'SFMU')
+  if (isStaticSingleFixed && units[0].type === 'DFMU-D' && units[0].depth <= 450 && !params.unitFaceDepths?.[units[0].label]) {
+    units[0] = { ...units[0], faces: 1, faceDepths: [units[0].depth] }
+  }
   let unitsDepthSum = units.reduce((a, u) => a + u.depth, 0)
-  const effHandleGap = params.handleAfterMm !== undefined
-    ? Math.max(handleDepthMm, handleDepthMm + Math.max(0, Number(params.handleAfterMm)))
-    : Math.max(handleDepthMm, handleGapMm || 800)
-  const effBackGap = Math.max(0, Number.isFinite(backGapMm) ? backGapMm : 100)
+  const effHandleDepth = isStaticSingleFixed ? 0 : handleDepthMm
+  const effHandleGap = isStaticSingleFixed
+    ? Math.min(20, Math.max(0, Number.isFinite(backGapMm) ? backGapMm : 100))
+    : params.handleAfterMm !== undefined
+      ? Math.max(effHandleDepth, effHandleDepth + Math.max(0, Number(params.handleAfterMm)))
+      : Math.max(effHandleDepth, handleGapMm || 800)
+  const effBackGap = isStaticSingleFixed ? Math.min(20, Math.max(0, Number.isFinite(backGapMm) ? backGapMm : 100)) : Math.max(0, Number.isFinite(backGapMm) ? backGapMm : 100)
   const activeDoors = doors
   const doorBayStartExtra =
     !hasRoom && activeDoors.length > 0
@@ -1986,10 +2008,10 @@ function solveCandidate(
 
   const effRoomX = hasRoom
     ? roomX
-    : (orientation === 'horizontal' ? fallbackBaySpan + startGapForOpen + endGapForOpen : unitsDepthSum + walkingMm)
+    : (orientation === 'horizontal' ? fallbackBaySpan + startGapForOpen + endGapForOpen : unitsDepthSum + (isStaticSingleFixed ? 0 : walkingMm))
   const effRoomY = hasRoom
     ? roomY
-    : (orientation === 'vertical' ? fallbackBaySpan + startGapForOpen + endGapForOpen : unitsDepthSum + walkingMm)
+    : (orientation === 'vertical' ? fallbackBaySpan + startGapForOpen + endGapForOpen : unitsDepthSum + (isStaticSingleFixed ? 0 : walkingMm))
 
   const depthRunMm = orientation === 'vertical' ? effRoomX : effRoomY
   const bayWallLen = orientation === 'vertical' ? effRoomY : effRoomX
@@ -1998,7 +2020,7 @@ function solveCandidate(
   const mainMinD = !hasRoom ? packed.unitMinD : (mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD)
   const mainMaxD = !hasRoom ? packed.unitMaxD : (mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD)
 
-  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, backGapMm, activeDoors, handleDepthMm, allLayoutObstacles)
+  const env = computePlacementAlongBayAxis(effRoomX, effRoomY, orientation, mainMinD, mainMaxD, handleSide, effHandleGap, effBackGap, activeDoors, effHandleDepth, allLayoutObstacles)
   const safeBaySpan = Math.max(750, env.bayEndLimit - env.bayStartOffset)
   const bayWidths = effectiveAutoBays
     ? (enumerateBayCombinations(safeBaySpan, allowedBays, maxRealisticBays)[0]?.bayWidths || [allowedBays[0] || 915])
@@ -2128,18 +2150,20 @@ function solveCandidate(
   const approxFiles = filesPerRow * totalFaces * compartments
 
   const handleBox =
-    orientation === 'horizontal'
-      ? handleSide === 'start'
-        ? { x1: Math.max(0, bayStart - handleDepthMm), y1: mainMinD, x2: bayStart, y2: mainMaxD, label: 'Handle Swing' }
-        : { x1: bayEnd, y1: mainMinD, x2: Math.min(effRoomX, bayEnd + handleDepthMm), y2: mainMaxD, label: 'Handle Swing' }
-      : handleSide === 'start'
-        ? { x1: mainMinD, y1: Math.max(0, bayStart - handleDepthMm), x2: mainMaxD, y2: bayStart, label: 'Handle Swing' }
-        : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(effRoomY, bayEnd + handleDepthMm), label: 'Handle Swing' }
+    isStaticSingleFixed || effHandleDepth <= 0
+      ? { x1: 0, y1: 0, x2: 0, y2: 0, label: 'Handle Swing' }
+      : orientation === 'horizontal'
+        ? handleSide === 'start'
+          ? { x1: Math.max(0, bayStart - effHandleDepth), y1: mainMinD, x2: bayStart, y2: mainMaxD, label: 'Handle Swing' }
+          : { x1: bayEnd, y1: mainMinD, x2: Math.min(effRoomX, bayEnd + effHandleDepth), y2: mainMaxD, label: 'Handle Swing' }
+        : handleSide === 'start'
+          ? { x1: mainMinD, y1: Math.max(0, bayStart - effHandleDepth), x2: mainMaxD, y2: bayStart, label: 'Handle Swing' }
+          : { x1: mainMinD, y1: bayEnd, x2: mainMaxD, y2: Math.min(effRoomY, bayEnd + effHandleDepth), label: 'Handle Swing' }
 
   const effTrackBarW = Math.max(10, Math.min(120, Math.round(Number(params.trackBarWidthMm ?? 28))))
-  const trackOffsets = computeTrackPositions(systemSpan, trackCount, trackSideOffset)
+  const trackOffsets = isStaticSingleFixed ? [] : computeTrackPositions(systemSpan, trackCount, trackSideOffset)
   const trackObstructionRects: Array<{ x1: number; y1: number; x2: number; y2: number; label: string }> = []
-  if (hasRoom) {
+  if (hasRoom && !isStaticSingleFixed) {
     for (const bz of blockZones) {
       for (let ti = 0; ti < trackOffsets.length; ti++) {
         const tPos = bz.bayStart + trackOffsets[ti]
@@ -2153,9 +2177,10 @@ function solveCandidate(
   }
 
   const cleanRoomPoly = hasRoom ? normalizeRoomPolygon(params.roomPolygon) : undefined
+  const activeCollisionTargets = isStaticSingleFixed || effHandleDepth <= 0 ? positionedUnits : [...positionedUnits, handleBox]
   const clashes =
     hasRoom || activeDoors.length > 0 || activePillars.length > 0 || peerSysObstacles.length > 0
-      ? checkAllDoorCollisions(effRoomX, effRoomY, [...positionedUnits, handleBox], activeDoors, allLayoutObstacles, trackObstructionRects)
+      ? checkAllDoorCollisions(effRoomX, effRoomY, activeCollisionTargets, activeDoors, allLayoutObstacles, trackObstructionRects)
       : []
   if (cleanRoomPoly && cleanRoomPoly.length >= 3) {
     for (const u of positionedUnits) {
@@ -2164,7 +2189,7 @@ function solveCandidate(
         break
       }
     }
-    if (!isRectInsideRoomPolygon(handleBox.x1, handleBox.y1, handleBox.x2, handleBox.y2, cleanRoomPoly)) {
+    if (!isStaticSingleFixed && effHandleDepth > 0 && !isRectInsideRoomPolygon(handleBox.x1, handleBox.y1, handleBox.x2, handleBox.y2, cleanRoomPoly)) {
       clashes.push('Handle reach/standing space crosses slanted/cutout room wall!')
     }
     for (const tr of trackObstructionRects) {
@@ -2174,21 +2199,25 @@ function solveCandidate(
       }
     }
   }
-  const minTrackStart = handleSide === 'start' ? (handleDepthMm <= 0 ? Math.min(100, effBackGap) : 100) : Math.min(100, effBackGap)
-  const minTrackEnd = handleSide === 'end' ? (handleDepthMm <= 0 ? Math.min(100, effBackGap) : 100) : Math.min(100, effBackGap)
+  const minTrackStart = isStaticSingleFixed ? 0 : (handleSide === 'start' ? (effHandleDepth <= 0 ? Math.min(100, effBackGap) : 100) : Math.min(100, effBackGap))
+  const minTrackEnd = isStaticSingleFixed ? 0 : (handleSide === 'end' ? (effHandleDepth <= 0 ? Math.min(100, effBackGap) : 100) : Math.min(100, effBackGap))
   if (hasRoom) {
     const neededAisles = Math.max(1, aisleBoxes.length)
     const totalAisleSum = aisleBoxes.reduce((a, b) => a + b.width, 0)
-    const fitsRoomDepth = blockZones.length > 1 ? z1Start + units.filter((u) => !u.label.startsWith('Z2-')).reduce((a, u) => a + u.depth, 0) + walkingMm <= z1End + 2 : unitsDepthSum + (splitParts >= 2 ? 2 * (splitParts - 1) * walkingMm : walkingMm) <= z1DepthLen + 2
+    const fitsRoomDepth = isStaticSingleFixed
+      ? unitsDepthSum <= z1DepthLen + 2
+      : blockZones.length > 1
+        ? z1Start + units.filter((u) => !u.label.startsWith('Z2-')).reduce((a, u) => a + u.depth, 0) + walkingMm <= z1End + 2
+        : unitsDepthSum + (splitParts >= 2 ? 2 * (splitParts - 1) * walkingMm : walkingMm) <= z1DepthLen + 2
     const fitsRoomBay = bayStart >= minTrackStart - 2 && bayEnd + minTrackEnd <= bayWallLen + 2
-    if (!fitsRoomDepth && totalAisleSum < neededAisles * walkingMm - 5) {
-      clashes.push(`Units + Walking Aisle exceeds available ${z1DepthLen} mm zone`)
+    if (!fitsRoomDepth && (isStaticSingleFixed || totalAisleSum < neededAisles * walkingMm - 5)) {
+      clashes.push(isStaticSingleFixed ? `Unit (${unitsDepthSum} mm) exceeds ${z1DepthLen} mm zone` : `Units + Walking Aisle exceeds available ${z1DepthLen} mm zone`)
     }
-    if (!fitsRoomBay) clashes.push(`Bays + track (${bayStart - minTrackStart}..${bayEnd + minTrackEnd} mm) exceeds ${bayWallLen} mm wall`)
+    if (!fitsRoomBay) clashes.push(`Bays${isStaticSingleFixed ? '' : ' + track'} (${bayStart - minTrackStart}..${bayEnd + minTrackEnd} mm) exceeds ${bayWallLen} mm wall`)
   }
 
-  const handleClearMm = handleSide === 'start' ? bayStart : Math.round(bayWallLen - bayEnd)
-  const handleAfterMm = Math.max(0, Math.round(handleClearMm - handleDepthMm))
+  const handleClearMm = isStaticSingleFixed ? 0 : (handleSide === 'start' ? bayStart : Math.round(bayWallLen - bayEnd))
+  const handleAfterMm = isStaticSingleFixed ? 0 : Math.max(0, Math.round(handleClearMm - effHandleDepth))
 
   // Real-world door-to-handle accessibility & engineering validation checks
   let recommendedHandleSide: 'start' | 'end' | null = null
@@ -2226,7 +2255,7 @@ function solveCandidate(
   const allClashes = [...clashes, ...outOfWallDoorMsg]
 
   const fitsRoomWidth = !hasRoom || (bayStart >= minTrackStart - 2 && bayEnd + minTrackEnd <= bayWallLen + 2)
-  const fitsRoomLength = !hasRoom || unitsDepthSum + walkingMm <= depthRunMm + 2
+  const fitsRoomLength = !hasRoom || (isStaticSingleFixed ? unitsDepthSum <= depthRunMm + 2 : unitsDepthSum + walkingMm <= depthRunMm + 2)
   const fitsCeiling = !(hasRoom && params.roomH && params.roomH > 0 && heightMm + topClearMm > params.roomH + 1)
   const bayOutOfRange = bayWidths.find((bw) => bw < 450 || bw > 1500)
   const minTrackGap =
@@ -2247,12 +2276,12 @@ function solveCandidate(
           ? 'Bottom'
           : 'Top'
 
-  const doorAccessMismatch = Boolean(hasRoom && recommendedHandleSide && handleSide !== recommendedHandleSide)
+  const doorAccessMismatch = Boolean(!isStaticSingleFixed && hasRoom && recommendedHandleSide && handleSide !== recommendedHandleSide)
   const explicitHandleAfter = params.handleAfterMm !== undefined ? Math.max(0, Number(params.handleAfterMm)) : undefined
-  const hardHandleMin = handleDepthMm + (explicitHandleAfter !== undefined ? Math.min(250, explicitHandleAfter) : 250)
+  const hardHandleMin = effHandleDepth + (explicitHandleAfter !== undefined ? Math.min(250, explicitHandleAfter) : 250)
   const minHandleWalk = Math.max(
     hardHandleMin,
-    handleDepthMm + (explicitHandleAfter !== undefined ? Math.min(400, Math.max(100, explicitHandleAfter)) : 400),
+    effHandleDepth + (explicitHandleAfter !== undefined ? Math.min(400, Math.max(100, explicitHandleAfter)) : 400),
   )
 
   const validations: CadValidationItem[] = [
@@ -2262,17 +2291,19 @@ function solveCandidate(
       status: fitsRoomWidth ? 'ok' : 'error',
       message: fitsRoomWidth
         ? hasRoom
-          ? `Fits ${bayWallLen} mm wall (${systemSpan} mm bays + 200 mm track overhangs).`
-          : `Open-floor width ${systemSpan} mm (${systemSpan + 200} mm total tracks).`
-        : `Bays + tracks (${bayStart - 100}..${bayEnd + 100} mm) exceed ${bayWallLen} mm wall!`,
+          ? `Fits ${bayWallLen} mm wall (${systemSpan} mm bays${isStaticSingleFixed ? '' : ' + 200 mm track overhangs'}).`
+          : `Open-floor width ${systemSpan} mm${isStaticSingleFixed ? '' : ` (${systemSpan + 200} mm total tracks)`}.`
+        : `Bays${isStaticSingleFixed ? '' : ' + tracks'} (${bayStart - minTrackStart}..${bayEnd + minTrackEnd} mm) exceed ${bayWallLen} mm wall!`,
     },
     {
       key: 'room_length',
       label: 'Units + Aisle Length',
       status: fitsRoomLength ? 'ok' : 'error',
       message: fitsRoomLength
-        ? `${units.length} units (${unitsDepthSum} mm) + ${aisleBox.width} mm aisle fit inside ${depthRunMm} mm.`
-        : `Units (${unitsDepthSum} mm) + walking aisle (${walkingMm} mm) = ${unitsDepthSum + walkingMm} mm exceeds ${depthRunMm} mm!`,
+        ? `${units.length} ${units.length === 1 ? 'unit' : 'units'} (${unitsDepthSum} mm) + ${aisleBox.width} mm ${isStaticSingleFixed ? 'front space' : 'aisle'} fit inside ${depthRunMm} mm.`
+        : isStaticSingleFixed
+          ? `Unit depth (${unitsDepthSum} mm) exceeds ${depthRunMm} mm!`
+          : `Units (${unitsDepthSum} mm) + walking aisle (${walkingMm} mm) = ${unitsDepthSum + walkingMm} mm exceeds ${depthRunMm} mm!`,
     },
     {
       key: 'room_height',
@@ -2338,19 +2369,23 @@ function solveCandidate(
       key: 'handle_side',
       label: 'Handle Side & Access',
       status:
-        hasRoom && handleClearMm < hardHandleMin
-          ? 'error'
-          : doorAccessMismatch || (hasRoom && handleClearMm < minHandleWalk && (explicitHandleAfter === undefined || handleAfterMm < explicitHandleAfter))
-            ? 'warn'
-            : 'ok',
+        isStaticSingleFixed
+          ? 'ok'
+          : hasRoom && handleClearMm < hardHandleMin
+            ? 'error'
+            : doorAccessMismatch || (hasRoom && handleClearMm < minHandleWalk && (explicitHandleAfter === undefined || handleAfterMm < explicitHandleAfter))
+              ? 'warn'
+              : 'ok',
       message:
-        hasRoom && handleClearMm < hardHandleMin
-          ? `Only ${handleClearMm} mm on ${handleSideHuman} side — impossible for operator to stand & turn ${handleDepthMm} mm handle (need ≥ ${minHandleWalk} mm).`
-          : doorAccessMismatch
-            ? `Door enters on ${recSideHuman} side while handles are on ${handleSideHuman} side — switch Handle Side to ${recSideHuman} (or Auto) for realistic direct access.`
-            : hasRoom && handleClearMm < minHandleWalk
-              ? `Tight ${handleSideHuman} handle space (${handleClearMm} mm; recommend ≥ ${minHandleWalk} mm).`
-              : `${handleSideHuman} handles (${handleDepthMm} mm + ${handleAfterMm} mm standing = ${handleClearMm} mm clear).`,
+        isStaticSingleFixed
+          ? 'Static fixed unit — opens directly into adjacent room/corridor (no side handle required).'
+          : hasRoom && handleClearMm < hardHandleMin
+            ? `Only ${handleClearMm} mm on ${handleSideHuman} side — impossible for operator to stand & turn ${effHandleDepth} mm handle (need ≥ ${minHandleWalk} mm).`
+            : doorAccessMismatch
+              ? `Door enters on ${recSideHuman} side while handles are on ${handleSideHuman} side — switch Handle Side to ${recSideHuman} (or Auto) for realistic direct access.`
+              : hasRoom && handleClearMm < minHandleWalk
+                ? `Tight ${handleSideHuman} handle space (${handleClearMm} mm; recommend ≥ ${minHandleWalk} mm).`
+                : `${handleSideHuman} handles (${effHandleDepth} mm + ${handleAfterMm} mm standing = ${handleClearMm} mm clear).`,
     },
     {
       key: 'aisle',
@@ -2362,11 +2397,13 @@ function solveCandidate(
             ? 'warn'
             : 'ok',
       message:
-        aisleBox.width < 550
-          ? `Aisle (${aisleBox.width} mm) is narrower than 550 mm — too narrow for human entry!`
-          : aisleBox.width < 750
-            ? `Aisle (${aisleBox.width} mm) is tight — 750–900 mm recommended.`
-            : `${aisleBox.width} mm walkable aisle.`,
+        isStaticSingleFixed && aisleBox.width < 550
+          ? `${aisleBox.width} mm front clear + adjacent open room/SFMU closing corridor.`
+          : aisleBox.width < 550
+            ? `Aisle (${aisleBox.width} mm) is narrower than 550 mm — too narrow for human entry!`
+            : aisleBox.width < 750
+              ? `Aisle (${aisleBox.width} mm) is tight — 750–900 mm recommended.`
+              : `${aisleBox.width} mm walkable aisle.`,
     },
     {
       key: 'bays',
@@ -2409,7 +2446,7 @@ function solveCandidate(
     systemLabel: params.systemLabel || '',
     topClearMm,
     baseTrackMm,
-    handleDepthMm,
+    handleDepthMm: effHandleDepth,
     handleAfterMm,
     backGapMm: effBackGap,
     orientation,
@@ -2564,6 +2601,44 @@ export function solveCompactorCadLayouts(params: CompactorCadParams): CompactorC
     }
   }
 
+  // When a narrow zone/pocket (< 1250 mm deep) is being solved automatically, also evaluate static single-unit wall bays (SFFU / DFMU-D with 0 DFMUs)
+  const effSpanX = params.zoneRect && params.zoneRect.w > 0 ? params.zoneRect.w : params.roomX
+  const effSpanY = params.zoneRect && params.zoneRect.h > 0 ? params.zoneRect.h : params.roomY
+  if (effSpanX > 0 && effSpanY > 0 && Math.min(effSpanX, effSpanY) < 1250) {
+    for (const orient of orientations) {
+      const depthHere = orient === 'vertical' ? effSpanX : effSpanY
+      if (depthHere < 1250) {
+        const oriLabel = orient === 'horizontal' ? 'H' : 'V'
+        for (const aSide of aisleSides) {
+          pushUnique(
+            solveCandidate(
+              { ...params, autoUnits: false, manualDfmuQty: 0, includeStartSffu: false, endUnitPref: 'dfmu_door' },
+              orient,
+              'dfmu_door',
+              aSide,
+              'start',
+              `${oriLabel} · Static DFMU-D (Open-${aSide === 'start' ? (orient === 'vertical' ? 'L' : 'Bot') : (orient === 'vertical' ? 'R' : 'Top')})`,
+              0,
+              false,
+            ),
+          )
+          pushUnique(
+            solveCandidate(
+              { ...params, autoUnits: false, manualDfmuQty: 0, includeStartSffu: true, endUnitPref: 'none' },
+              orient,
+              'none',
+              aSide,
+              'start',
+              `${oriLabel} · Static SFFU (Open-${aSide === 'start' ? (orient === 'vertical' ? 'L' : 'Bot') : (orient === 'vertical' ? 'R' : 'Top')})`,
+              0,
+              false,
+            ),
+          )
+        }
+      }
+    }
+  }
+
   candidates.sort((a, b) => {
     const aErr = a.validations.filter((v) => v.status === 'error').length
     const bErr = b.validations.filter((v) => v.status === 'error').length
@@ -2693,10 +2768,10 @@ export function placeCompactorInDraggedArea(
     w: Math.max(0, Math.min(roomX - Math.max(0, Math.round(rawZone.x)), Math.round(rawZone.w))),
     h: Math.max(0, Math.min(roomY - Math.max(0, Math.round(rawZone.y)), Math.round(rawZone.h))),
   }
-  if (clampedRaw.w < 950 || clampedRaw.h < 950) {
+  if (Math.min(clampedRaw.w, clampedRaw.h) < 280 || Math.max(clampedRaw.w, clampedRaw.h) < 850) {
     return {
       ok: false,
-      reason: `Selected area (${clampedRaw.w} × ${clampedRaw.h} mm) is too small — cannot realistically fit bays, tracks, units & walking aisle.`,
+      reason: `Selected area (${clampedRaw.w} × ${clampedRaw.h} mm) is too small — cannot realistically fit bays or units.`,
     }
   }
 
@@ -2729,7 +2804,7 @@ export function placeCompactorInDraggedArea(
   const candList: RoomZoneRect[] = []
   const seenCand = new Set<string>()
   const pushCand = (z: RoomZoneRect | null) => {
-    if (!z || z.w < 950 || z.h < 950) return
+    if (!z || Math.min(z.w, z.h) < 280 || Math.max(z.w, z.h) < 850) return
     const k = `${z.x}|${z.y}|${z.w}|${z.h}`
     if (!seenCand.has(k)) {
       seenCand.add(k)
@@ -2737,12 +2812,13 @@ export function placeCompactorInDraggedArea(
     }
   }
 
-  pushCand(otherZones.length > 0 ? trimZoneClearOfObstacles(clampedRaw, roomX, roomY, otherZones, 100) : clampedRaw)
+  pushCand(otherZones.length > 0 ? trimZoneClearOfObstacles(clampedRaw, roomX, roomY, otherZones, 50) : clampedRaw)
   if (doorZones.length > 0) {
     pushCand(trimZoneClearOfObstacles(clampedRaw, roomX, roomY, [...otherZones, ...doorZones], 50))
   }
   if (pillarZones.length > 0) {
-    pushCand(trimZoneClearOfObstacles(clampedRaw, roomX, roomY, [...otherZones, ...doorZones, ...pillarZones], 50))
+    pushCand(trimZoneClearOfObstacles(clampedRaw, roomX, roomY, [...otherZones, ...doorZones, ...pillarZones], 20))
+    pushCand(trimZoneClearOfObstacles(clampedRaw, roomX, roomY, [...otherZones, ...doorZones, ...pillarZones], 0))
   }
   const dragPoly = normalizeRoomPolygon(baseParams.roomPolygon)
   if (dragPoly && !isRectInsideRoomPolygon(clampedRaw.x, clampedRaw.y, clampedRaw.x + clampedRaw.w, clampedRaw.y + clampedRaw.h, dragPoly)) {
@@ -2752,21 +2828,27 @@ export function placeCompactorInDraggedArea(
       const iy1 = Math.max(clampedRaw.y, r.y)
       const ix2 = Math.min(clampedRaw.x + clampedRaw.w, r.x + r.w)
       const iy2 = Math.min(clampedRaw.y + clampedRaw.h, r.y + r.h)
-      if (ix2 - ix1 >= 950 && iy2 - iy1 >= 950) {
+      if (Math.min(ix2 - ix1, iy2 - iy1) >= 280 && Math.max(ix2 - ix1, iy2 - iy1) >= 850) {
         pushCand({ x: ix1, y: iy1, w: ix2 - ix1, h: iy2 - iy1 })
       }
     }
   }
 
-  const isRealisticValid = (r: CompactorCadResult) =>
-    r.clashes.length === 0 &&
-    r.validations.every((v) => v.status !== 'error') &&
-    r.bayWidths.length >= 1 &&
-    r.bayWidths.every((bw) => bw >= 450 && bw <= 1500) &&
-    r.units.length >= 2 &&
-    (r.dfmuCount >= 1 || r.units.some((u) => u.type === 'SFMU' || u.type === 'DFMU-D')) &&
-    r.bodies >= 2 &&
-    r.aisleBox.width >= 550
+  const isRealisticValid = (r: CompactorCadResult) => {
+    const isStaticSingle = r.units.length === 1 && !r.units.some((u) => u.type === 'DFMU' || u.type === 'SFMU')
+    return (
+      r.clashes.length === 0 &&
+      r.validations.every((v) => v.status !== 'error') &&
+      r.bayWidths.length >= 1 &&
+      r.bayWidths.every((bw) => bw >= 450 && bw <= 1500) &&
+      (isStaticSingle
+        ? r.bodies >= 1
+        : r.units.length >= 2 &&
+          (r.dfmuCount >= 1 || r.units.some((u) => u.type === 'SFMU' || u.type === 'DFMU-D')) &&
+          r.bodies >= 2 &&
+          r.aisleBox.width >= 550)
+    )
+  }
 
   for (const cand of candList) {
     const explored = autoOptimizeBestMaxFiles(
@@ -3680,6 +3762,7 @@ export function buildCompactorDxfString(
 
   // Exact Myriad Mechanism Handle Block extracted from PLAN_LAYOUT_1726.dwg (200x100 drive cover + 100x50 collar + dual double-strut arms & r=20 knobs)
   const drawHandle3Arm = (bx: number, by: number, nx: number, ny: number, depthMm = cfg.handleDepthMm || 200) => {
+    if (depthMm <= 0) return
     const tx = -ny
     const ty = nx
     const s = Math.max(0.45, Math.min(1.15, depthMm / 200))
@@ -3812,14 +3895,19 @@ export function buildCompactorDxfString(
     const sSpan = sBayCum[sBayCum.length - 1]
     const sBackCap = sCfg.backGapMm !== undefined ? Math.min(100, Math.max(0, sCfg.backGapMm)) : 100
     const sRoomBaySpan = sCfg.orientation === 'horizontal' ? sCfg.roomWidthX : sCfg.roomLengthY
-    const sOverStart = sCfg.hasRoom
-      ? (sCfg.handleSide === 'start' ? (sCfg.handleDepthMm <= 0 ? Math.min(100, sCfg.bayStartOffset) : 100) : Math.min(sBackCap, sCfg.bayStartOffset))
-      : (sCfg.handleSide === 'start' ? (sCfg.handleDepthMm <= 0 ? sBackCap : 100) : sBackCap)
-    const sOverEnd = sCfg.hasRoom
-      ? (sCfg.handleSide === 'end'
-          ? Math.min(100, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan)))
-          : Math.min(sBackCap, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))))
-      : (sCfg.handleSide === 'end' ? (sCfg.handleDepthMm <= 0 ? sBackCap : 100) : sBackCap)
+    const sHasTracks = sCfg.trackOffsets.length > 0
+    const sOverStart = !sHasTracks
+      ? 0
+      : sCfg.hasRoom
+        ? (sCfg.handleSide === 'start' ? (sCfg.handleDepthMm <= 0 ? Math.min(100, sCfg.bayStartOffset) : 100) : Math.min(sBackCap, sCfg.bayStartOffset))
+        : (sCfg.handleSide === 'start' ? (sCfg.handleDepthMm <= 0 ? sBackCap : 100) : sBackCap)
+    const sOverEnd = !sHasTracks
+      ? 0
+      : sCfg.hasRoom
+        ? (sCfg.handleSide === 'end'
+            ? Math.min(100, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan)))
+            : Math.min(sBackCap, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))))
+        : (sCfg.handleSide === 'end' ? (sCfg.handleDepthMm <= 0 ? sBackCap : 100) : sBackCap)
     const sTrackTotal = sSpan + sOverStart + sOverEnd
     const sysTag = sCfg.systemLabel?.trim()
       ? sCfg.systemLabel.trim().slice(0, 12).toUpperCase()
@@ -3947,23 +4035,25 @@ export function buildCompactorDxfString(
           drawDfmuBayDoors(bx0, uY1, bx1, uY2, true, pu.y1, pu.y2, pu.x1, pu.x2)
         }
         if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
-          const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uH / 2)
-          dxf.line(bx0, uY1 + halfD, bx1, uY1 + halfD, 'COMPACTOR_UNITS', 5, 'DASHED')
+          if (pu.unit.faces > 1) {
+            const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uH / 2)
+            dxf.line(bx0, uY1 + halfD, bx1, uY1 + halfD, 'COMPACTOR_UNITS', 5, 'DASHED')
+            if (pu.type !== 'DFFU' && sCfg.handleDepthMm > 0) {
+              drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0, sCfg.handleDepthMm)
+            }
+            const nonHdlEdgeX = sCfg.handleSide === 'start' ? bx1 : bx0
+            const halfDimInX = sCfg.handleSide === 'start' ? bx1 - 75 : bx0 + 75
+            dxf.dimV(nonHdlEdgeX, halfDimInX, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 58, 7)
+            dxf.dimV(nonHdlEdgeX, halfDimInX, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 58, 7)
+          }
           if (pu.type === 'DFFU') {
             for (let b = 0; b < sNumBays; b++) {
               dxf.line(bx0 + sBayCum[b], uY1, bx0 + sBayCum[b + 1], uY2, 'COMPACTOR_UNITS', 5, 'DASHED')
               dxf.line(bx0 + sBayCum[b], uY2, bx0 + sBayCum[b + 1], uY1, 'COMPACTOR_UNITS', 5, 'DASHED')
             }
-          } else {
-            drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0)
           }
-          // Clean 305 | 305 face-depth split labels inside the NON-handle edge (matches reference PLAN)
-          const nonHdlEdgeX = sCfg.handleSide === 'start' ? bx1 : bx0
-          const halfDimInX = sCfg.handleSide === 'start' ? bx1 - 75 : bx0 + 75
-          dxf.dimV(nonHdlEdgeX, halfDimInX, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 58, 7)
-          dxf.dimV(nonHdlEdgeX, halfDimInX, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 58, 7)
-        } else if (pu.type === 'SFMU') {
-          drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0)
+        } else if (pu.type === 'SFMU' && sCfg.handleDepthMm > 0) {
+          drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0, sCfg.handleDepthMm)
         }
         dxf.text(bx0 + sSpan * 0.5, uY1 + uH / 2, pu.label, 110, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
       }
@@ -3978,7 +4068,7 @@ export function buildCompactorDxfString(
       const hTipX = sCfg.handleSide === 'start' ? bx0 - Math.min(220, sCfg.handleDepthMm) : bx1 + Math.min(220, sCfg.handleDepthMm)
       const dfmuListH = sCfg.positionedUnits.filter((p) => p.type === 'DFMU' || p.type === 'DFMU-D')
       const midMovH = dfmuListH[Math.floor(dfmuListH.length / 2)] || sCfg.positionedUnits[0]
-      if (midMovH) {
+      if (sCfg.handleDepthMm > 0 && midMovH) {
         drawOperatorPlan(hTipX + hNormX * 195, ry1 + (midMovH.y1 + midMovH.y2) / 2, -hNormX, 0)
       }
 
@@ -4091,23 +4181,26 @@ export function buildCompactorDxfString(
           drawDfmuBayDoors(uX1, by0, uX2, by1, false, pu.y1, pu.y2, pu.x1, pu.x2)
         }
         if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
-          const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uW / 2)
-          dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5, 'DASHED')
+          if (pu.unit.faces > 1) {
+            const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uW / 2)
+            dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5, 'DASHED')
+            if (pu.type !== 'DFFU' && sCfg.handleDepthMm > 0) {
+              drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY, sCfg.handleDepthMm)
+            }
+            // Clean 305 | 305 face-depth split labels inside the NON-handle edge for vertical orientation
+            const nonHdlEdgeY = sCfg.handleSide === 'start' ? by1 : by0
+            const halfDimInY = sCfg.handleSide === 'start' ? by1 - 75 : by0 + 75
+            dxf.dimH(uX1, uX1 + halfD, nonHdlEdgeY, halfDimInY, String(halfD), 'DIMENSIONS', 56, 7)
+            dxf.dimH(uX1 + halfD, uX2, nonHdlEdgeY, halfDimInY, String(Math.round(uW - halfD)), 'DIMENSIONS', 56, 7)
+          }
           if (pu.type === 'DFFU') {
             for (let b = 0; b < sNumBays; b++) {
               dxf.line(uX1, by0 + sBayCum[b], uX2, by0 + sBayCum[b + 1], 'COMPACTOR_UNITS', 5, 'DASHED')
               dxf.line(uX1, by0 + sBayCum[b + 1], uX2, by0 + sBayCum[b], 'COMPACTOR_UNITS', 5, 'DASHED')
             }
-          } else {
-            drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY)
           }
-          // Clean 305 | 305 face-depth split labels inside the NON-handle edge for vertical orientation
-          const nonHdlEdgeY = sCfg.handleSide === 'start' ? by1 : by0
-          const halfDimInY = sCfg.handleSide === 'start' ? by1 - 75 : by0 + 75
-          dxf.dimH(uX1, uX1 + halfD, nonHdlEdgeY, halfDimInY, String(halfD), 'DIMENSIONS', 56, 7)
-          dxf.dimH(uX1 + halfD, uX2, nonHdlEdgeY, halfDimInY, String(Math.round(uW - halfD)), 'DIMENSIONS', 56, 7)
-        } else if (pu.type === 'SFMU') {
-          drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY)
+        } else if (pu.type === 'SFMU' && sCfg.handleDepthMm > 0) {
+          drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY, sCfg.handleDepthMm)
         }
         dxf.text(uX1 + uW / 2, by0 + sSpan * 0.5, pu.label, 110, 'TEXT', { color: 1, rotation: 90, hAlign: 1, vAlign: 2 })
       }
@@ -4121,7 +4214,7 @@ export function buildCompactorDxfString(
 
       const hTipY = sCfg.handleSide === 'start' ? by0 - Math.min(220, sCfg.handleDepthMm) : by1 + Math.min(220, sCfg.handleDepthMm)
       const midMovV = sCfg.positionedUnits.find((p) => p.type === 'DFMU') || sCfg.positionedUnits[0]
-      if (midMovV) {
+      if (sCfg.handleDepthMm > 0 && midMovV) {
         drawOperatorPlan(rx1 + (midMovV.x1 + midMovV.x2) / 2, hTipY + hNormY * 195, 0, -hNormY)
       }
 
@@ -4954,7 +5047,9 @@ export function buildSharedRoomCompactorDxfString(
   const placed = valid.filter((r) => !r.zoneUnplaced && r.positionedUnits.length > 0)
   if (placed.length === 0) return buildCompactorDxfString(valid[0], { sketchEntities: opts?.sketchEntities, extraNotes: opts?.extraNotes, viewOffsets: opts?.viewOffsets, tableOverrides: opts?.tableOverrides })
   const rawIdx = Math.min(valid.length - 1, Math.max(0, opts?.activeIdx ?? 0))
-  const activeCfg = (!valid[rawIdx]?.zoneUnplaced && valid[rawIdx]?.positionedUnits.length ? valid[rawIdx] : placed[0])
+  const pickedCfg = (!valid[rawIdx]?.zoneUnplaced && valid[rawIdx]?.positionedUnits.length ? valid[rawIdx] : placed[0])
+  const sharedPoly = pickedCfg.roomPolygon ?? valid.find((r) => r.roomPolygon && r.roomPolygon.length >= 3)?.roomPolygon
+  const activeCfg = sharedPoly && !pickedCfg.roomPolygon ? { ...pickedCfg, roomPolygon: sharedPoly } : pickedCfg
   return buildCompactorDxfString(activeCfg, {
     extraSystems: valid,
     activeIdx: rawIdx,

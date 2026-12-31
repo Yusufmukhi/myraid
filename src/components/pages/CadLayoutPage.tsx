@@ -834,9 +834,11 @@ export function CadLayoutPage({
   const allSystemLayouts = useMemo(() => {
     const bundles: Array<{ sys: CadSystemState; ranked: CompactorCadResult[]; chosen: CompactorCadResult }> = []
     const priorBoxes: PillarSpec[] = []
+    const sharedPolyFallback = sameRoomMode && systems[0]?.roomPolygon?.length ? systems[0].roomPolygon : undefined
     for (let sIdx = 0; sIdx < systems.length; sIdx++) {
       const sys = systems[sIdx]
-      const baseP = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem, drawingName)
+      const rawP = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem, drawingName)
+      const baseP = sharedPolyFallback && !rawP.roomPolygon ? { ...rawP, roomPolygon: sharedPolyFallback } : rawP
       const p: CompactorCadParams = sameRoomMode && isMultiSystem && priorBoxes.length > 0
         ? { ...baseP, otherSystemBoxes: [...priorBoxes] }
         : baseP
@@ -2558,7 +2560,7 @@ export function CadLayoutPage({
 
     const baseMasterParams = buildParamsForSystem(master, clientName, dwgNo, true, drawingName)
     const remZone = rx > 0 && ry > 0
-      ? findLargestRemainingRoomRect(rx, ry, occupiedZones, baseMasterParams.pillars || [], baseMasterParams.doors || [])
+      ? findLargestRemainingRoomRect(rx, ry, occupiedZones, baseMasterParams.pillars || [], baseMasterParams.doors || [], baseMasterParams.roomPolygon)
       : null
 
     const baseNewSys: CadSystemState = {
@@ -2566,6 +2568,7 @@ export function CadLayoutPage({
       roomX: master.roomX,
       roomY: master.roomY,
       roomH: master.roomH,
+      roomPolygon: master.roomPolygon,
       systemHeightMm: master.systemHeightMm,
       topClearMm: master.topClearMm,
       baseTrackMm: master.baseTrackMm,
@@ -3822,7 +3825,7 @@ export function CadLayoutPage({
                             style={{ fontSize: 10, padding: '1px 6px' }}
                             onClick={() => {
                               const p = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
-                              const rem = findLargestRemainingRoomRect(roomW, roomL, otherZones, p.pillars || [], p.doors || [])
+                              const rem = findLargestRemainingRoomRect(roomW, roomL, otherZones, p.pillars || [], p.doors || [], p.roomPolygon)
                               if (rem) applyPresetZone(rem)
                               else toast('No larger free rectangle found outside existing zones.', 'err')
                             }}

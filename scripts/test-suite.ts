@@ -14524,6 +14524,142 @@ async function runAllTests() {
     )
   }
 
+  // -------------------------------------------------------------------------
+  // Test 192: Narrow Pillar Pocket (800x4130) Static 310mm 4-Bay DFMU-D + System B Shape Preservation
+  // -------------------------------------------------------------------------
+  try {
+    const failures192: string[] = []
+    const {
+      findLargestRemainingRoomRect,
+      placeCompactorInDraggedArea,
+      solveCompactorCadLayouts,
+      buildSharedRoomCompactorDxfString,
+    } = await import('../src/lib/cadLayoutEngine')
+    const fs = await import('fs')
+
+    const fmPoly192 = [
+      { x: 0, y: 0 },
+      { x: 10750, y: 0 },
+      { x: 10750, y: 6032 },
+      { x: 1450, y: 6590 },
+      { x: 1450, y: 2630 },
+      { x: 0, y: 2630 },
+    ]
+    const doors192 = [
+      { wall: 'left' as const, offset: 1000, width: 1200, swing: 'inward' as const, gap: 150 },
+      { wall: 'bottom' as const, offset: 5950, width: 2000, swing: 'double_outward' as const, gap: 0 },
+    ]
+    const pillars192 = [
+      { x: 0, y: 0, w: 200, h: 1000, label: 'P1' },
+      { x: 9950, y: 5130, w: 800, h: 902, label: 'C12' },
+      { x: 9950, y: 0, w: 800, h: 1000, label: 'C26' },
+    ]
+
+    // 1) Remaining Space discovers the 800 x 4130 pocket between C26 & C12 inside the room polygon
+    const remPocket = findLargestRemainingRoomRect(
+      10750,
+      6590,
+      [{ x: 1550, y: 50, w: 8300, h: 5850 }],
+      pillars192,
+      doors192,
+      fmPoly192,
+    )
+    if (!remPocket || remPocket.w < 800 || remPocket.h < 4100 || remPocket.x + remPocket.w !== 10750 || remPocket.y !== 1000) {
+      failures192.push(`Expected >=800x4130 remaining pocket between C26 & C12, got ${JSON.stringify(remPocket)}`)
+    }
+
+    // 2) Dragging 800x4130 pocket succeeds with 0 clashes / 0 errors for static 310mm unit
+    const baseSysB192 = {
+      roomX: 10750,
+      roomY: 6590,
+      roomH: 2240,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      roomPolygon: fmPoly192,
+      doors: doors192,
+      pillars: pillars192,
+      otherSystemBoxes: [{ x: 1550, y: 200, w: 8300, h: 5200, label: 'System A' }],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915, 915],
+      autoUnits: false,
+      includeStartSffu: false,
+      orientationPref: 'vertical' as const,
+      aisleSidePref: 'start' as const,
+      handleSidePref: 'start' as const,
+      sffuDepth: 310,
+      dfmuDepth: 310,
+      endUnitPref: 'dfmu_door' as const,
+      manualDfmuQty: 0,
+      compartmentsPref: 5 as const,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'System B Pocket',
+      dwgNo: '192',
+    }
+    const draggedB = placeCompactorInDraggedArea({ x: 9950, y: 1000, w: 800, h: 4130 }, baseSysB192, { lockDepths: true })
+    if (!draggedB.ok || !draggedB.best || draggedB.best.clashes.length > 0) {
+      failures192.push(`Dragging 800x4130 pocket failed: ok=${draggedB.ok}, reason=${draggedB.reason}, clashes=${draggedB.best?.clashes.join(';')}`)
+    }
+
+    // 3) Manual 4-bay (4x915=3660), 310mm depth, DFMU WITH DOOR (0 DFMU) inside 800x4130 fits cleanly
+    const manualB = solveCompactorCadLayouts({ ...baseSysB192, zoneRect: { x: 9950, y: 1000, w: 800, h: 4130 } })[0]
+    if (!manualB || manualB.clashes.length > 0 || manualB.validations.some((v) => v.status === 'error')) {
+      failures192.push(`Manual 310mm 4-bay DFMU-D in 800x4130 failed: clashes=${manualB?.clashes.join(';')}, errs=${manualB?.validations.filter((v) => v.status === 'error').map((v) => v.message).join(';')}`)
+    } else if (manualB.units[0]?.depth !== 310 || manualB.bayWidths.length !== 4 || manualB.trackOffsets.length !== 0) {
+      failures192.push(`Unexpected System B geometry: depth=${manualB.units[0]?.depth}, bays=${manualB.bayWidths.length}, tracks=${manualB.trackOffsets.length}`)
+    }
+
+    // 4) Switching to System B preserves 6-pt shaft roomPolygon in buildSharedRoomCompactorDxfString & CadLayoutPage.tsx
+    const sysANoZone = solveCompactorCadLayouts({ ...baseSysB192, orientationPref: 'vertical', autoBays: true, autoUnits: true, includeStartSffu: true, dfmuDepth: 610, sffuDepth: 330, endUnitPref: 'dual_sfmu', otherSystemBoxes: [] })[0]
+    const manualBNoPoly = { ...manualB!, roomPolygon: undefined }
+    const sharedDxf = buildSharedRoomCompactorDxfString([sysANoZone!, manualBNoPoly], { activeIdx: 1 })
+    const { parseDxfEntities: parseDxf192 } = await import('../src/lib/cadLayoutEngine')
+    const { getCadSheetLayoutCoords: getCoords192 } = await import('../src/lib/cadSketchHelpers')
+    const parsedShared = parseDxf192(sharedDxf)
+    const cShared = getCoords192(manualB!)
+    const hasShaftWall = parsedShared.entities.some(
+      (e) =>
+        e.type === 'LINE' &&
+        e.layer === 'WALLS' &&
+        Math.abs((e.x1 || 0) - (cShared.rx1 + 1450)) < 15 &&
+        Math.abs((e.x2 || 0) - (cShared.rx1 + 1450)) < 15 &&
+        Math.max(e.y1 || 0, e.y2 || 0) > cShared.ry1 + 6000,
+    )
+    if (!hasShaftWall) {
+      failures192.push('Expected shared-room DXF at activeIdx=1 to preserve master roomPolygon shaft wall at x=1450')
+    }
+    const cadPageSrc = fs.readFileSync('src/components/pages/CadLayoutPage.tsx', 'utf8')
+    if (!cadPageSrc.includes('roomPolygon: master.roomPolygon')) {
+      failures192.push('CadLayoutPage.tsx handleAddSystemInSameRoom missing roomPolygon: master.roomPolygon')
+    }
+
+    if (failures192.length === 0) {
+      logResult(
+        192,
+        'Narrow Pillar Pocket (800x4130) Static 310mm 4-Bay DFMU-D + System B Shape Preservation',
+        'PASSED',
+        `Verified Remaining Space (800x${remPocket?.h}), 0-clash 310mm 4-bay DFMU-D in 800x4130 pocket, and master roomPolygon preservation across System B.`,
+      )
+    } else {
+      logResult(
+        192,
+        'Narrow Pillar Pocket (800x4130) Static 310mm 4-Bay DFMU-D + System B Shape Preservation',
+        'FAILED',
+        failures192.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      192,
+      'Narrow Pillar Pocket (800x4130) Static 310mm 4-Bay DFMU-D + System B Shape Preservation',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length
