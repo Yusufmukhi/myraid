@@ -6108,10 +6108,10 @@ export function CadLayoutPage({
                 </button>
                 <button
                   type="button"
-                  className={(activeSys.dashedElevation ?? (chosen?.endTypeMode === 'dfmu_door' || chosen?.endTypeMode === 'sfmu')) ? 'btn primary xs' : 'btn ghost xs'}
+                  className={Boolean(activeSys.dashedElevation) ? 'btn primary xs' : 'btn ghost xs'}
                   style={{ fontSize: 10.5, padding: '2px 6px' }}
                   onClick={() => {
-                    const cur = activeSys.dashedElevation ?? (chosen?.endTypeMode === 'dfmu_door' || chosen?.endTypeMode === 'sfmu')
+                    const cur = Boolean(activeSys.dashedElevation)
                     updateActiveSys({ dashedElevation: !cur })
                   }}
                   title="Toggle Dashed Hidden Shelves & Door Seams in Front Elevation / Isometric"

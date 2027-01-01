@@ -4542,11 +4542,11 @@ export function buildCompactorDxfString(
     return dxf.build(layers)
   }
 
-  // Front Elevation (double-line structural frame & shelves matching reference AutoCAD drawing, plus optional dashed closed-door mode)
+  // Front Elevation (double-line structural frame & shelves matching reference AutoCAD drawing, plus optional user-toggled dashed mode)
   const eyTrackTop = eyFloor + cfg.trackHeightMm
   const eyBaseTop = eyTrackTop + cfg.baseHeightMm
   const eyTop = eyFloor + cfg.heightMm
-  const useDashedElev = cfg.dashedElevation !== undefined ? cfg.dashedElevation : cfg.endTypeMode === 'dfmu_door'
+  const useDashedElev = Boolean(cfg.dashedElevation)
   const elevPostHalf = 12
   const elevPlateHalf = 9
 
@@ -4566,19 +4566,23 @@ export function buildCompactorDxfString(
     dxf.circle(tCx, eyTrackTop - wheelR - 2, wheelR, 'TRACKS', 7)
   }
 
-  // Outer blue body frame + double-line upright corner & bay divider posts + double-line top & bottom deck plates
+  // Outer blue body frame + clean mitered inner upright corner & bay divider posts + top & bottom deck channels (no crossing cuts!)
+  const elevPostY1 = eyBaseTop + elevPlateHalf * 2
+  const elevPostY2 = eyTop - elevPlateHalf * 2
+  const elevInnerX1 = ex0 + elevPostHalf * 2
+  const elevInnerX2 = ex0 + systemSpan - elevPostHalf * 2
   dxf.rect(ex0, eyBaseTop, systemSpan, cfg.bodyHeightMm, 'ELEVATION', 5)
-  dxf.line(ex0 + elevPostHalf * 2, eyBaseTop, ex0 + elevPostHalf * 2, eyTop, 'ELEVATION', 5)
-  dxf.line(ex0 + systemSpan - elevPostHalf * 2, eyBaseTop, ex0 + systemSpan - elevPostHalf * 2, eyTop, 'ELEVATION', 5)
+  dxf.line(elevInnerX1, elevPostY1, elevInnerX1, elevPostY2, 'ELEVATION', 5)
+  dxf.line(elevInnerX2, elevPostY1, elevInnerX2, elevPostY2, 'ELEVATION', 5)
   for (let b = 1; b < numBays; b++) {
     const bx = ex0 + bayCum[b]
-    dxf.line(bx - elevPostHalf, eyBaseTop, bx - elevPostHalf, eyTop, 'ELEVATION', 5)
-    dxf.line(bx + elevPostHalf, eyBaseTop, bx + elevPostHalf, eyTop, 'ELEVATION', 5)
+    dxf.line(bx - elevPostHalf, elevPostY1, bx - elevPostHalf, elevPostY2, 'ELEVATION', 5)
+    dxf.line(bx + elevPostHalf, elevPostY1, bx + elevPostHalf, elevPostY2, 'ELEVATION', 5)
   }
-  dxf.line(ex0, eyTop - elevPlateHalf * 2, ex0 + systemSpan, eyTop - elevPlateHalf * 2, 'ELEVATION', 5)
-  dxf.line(ex0, eyBaseTop + elevPlateHalf * 2, ex0 + systemSpan, eyBaseTop + elevPlateHalf * 2, 'ELEVATION', 5)
+  dxf.line(elevInnerX1, elevPostY2, elevInnerX2, elevPostY2, 'ELEVATION', 5)
+  dxf.line(elevInnerX1, elevPostY1, elevInnerX2, elevPostY1, 'ELEVATION', 5)
 
-  // Shelves: double solid blue lines broken cleanly between posts by default; red dashed lines if closed doors/dashed active
+  // Shelves: double solid blue lines broken cleanly between posts by default; red dashed lines only when explicitly toggled
   for (let c = 1; c < cfg.compartments; c++) {
     const sy = eyBaseTop + c * cfg.compartmentPitchMm
     if (useDashedElev) {
@@ -4594,21 +4598,13 @@ export function buildCompactorDxfString(
       }
     }
   }
-  if (cfg.endTypeMode === 'dfmu_door') {
-    const latchY = eyBaseTop + cfg.bodyHeightMm * 0.48
-    for (let b = 0; b < numBays; b++) {
-      const bMid = ex0 + (bayCum[b] + bayCum[b + 1]) * 0.5
-      dxf.line(bMid, eyBaseTop, bMid, eyTop, 'ELEVATION', 5, 'DASHED')
-      dxf.rect(bMid - 34, latchY - 45, 22, 90, 'ELEVATION', 7)
-      dxf.rect(bMid + 12, latchY - 45, 22, 90, 'ELEVATION', 7)
-    }
-  }
 
-  // Compartment numbers (1..N) in RED inside rightmost bay, + ONE clean compartment pitch dim inside leftmost bay
+  // Compartment numbers (1..N) large & clearly readable in RED inside rightmost bay, + ONE clean pitch dim inside leftmost bay
   const midBayX = ex0 + systemSpan / 2
   const rightBayCenterX = ex0 + (bayCum[numBays - 1] + bayCum[numBays]) * 0.5
+  const compNumH = Math.max(150, Math.min(220, Math.round(cfg.compartmentPitchMm * 0.52)))
   for (let c = 0; c < cfg.compartments; c++) {
-    dxf.text(rightBayCenterX, eyBaseTop + (c + 0.5) * cfg.compartmentPitchMm, String(c + 1), 130, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+    dxf.text(rightBayCenterX, eyBaseTop + (c + 0.5) * cfg.compartmentPitchMm, String(c + 1), compNumH, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   }
   if (cfg.compartments >= 2) {
     const pC1 = eyBaseTop + cfg.compartmentPitchMm + (useDashedElev ? 0 : elevPlateHalf)
@@ -4632,9 +4628,14 @@ export function buildCompactorDxfString(
   drawOperatorElevation(ex0 + systemSpan + eHandleW + 30, eyFloor)
 
   // Architectural tick dimensions with black/white labels matching AutoCAD Elevation reference
-  for (let b = 0; b < numBays; b++) dxf.dimTickH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 230, String(bayWidths[b]), 'DIMENSIONS', 100, 1, 7)
-  dxf.dimTickH(ex0, ex0 + systemSpan, eyTop, eyTop + 455, String(systemSpan), 'DIMENSIONS', 115, 1, 7)
-  dxf.dimTickH(ex0 - elevOverLeft, ex0 + systemSpan + elevOverRight, eyTop, eyTop + 685, String(trackTotal), 'DIMENSIONS', 120, 1, 7)
+  if (numBays > 1) {
+    for (let b = 0; b < numBays; b++) dxf.dimTickH(ex0 + bayCum[b], ex0 + bayCum[b + 1], eyTop, eyTop + 230, String(bayWidths[b]), 'DIMENSIONS', 100, 1, 7)
+    dxf.dimTickH(ex0, ex0 + systemSpan, eyTop, eyTop + 455, String(systemSpan), 'DIMENSIONS', 115, 1, 7)
+    dxf.dimTickH(ex0 - elevOverLeft, ex0 + systemSpan + elevOverRight, eyTop, eyTop + 685, String(trackTotal), 'DIMENSIONS', 120, 1, 7)
+  } else {
+    dxf.dimTickH(ex0, ex0 + systemSpan, eyTop, eyTop + 230, String(systemSpan), 'DIMENSIONS', 115, 1, 7)
+    dxf.dimTickH(ex0 - elevOverLeft, ex0 + systemSpan + elevOverRight, eyTop, eyTop + 465, String(trackTotal), 'DIMENSIONS', 120, 1, 7)
+  }
 
   dxf.dimTickV(ex0, ex0 - 260, eyBaseTop, eyTop, String(cfg.bodyHeightMm), 'DIMENSIONS', 110, 1, 7)
   dxf.dimTickV(ex0, ex0 - 540, eyFloor, eyTop, String(cfg.heightMm), 'DIMENSIONS', 120, 1, 7)

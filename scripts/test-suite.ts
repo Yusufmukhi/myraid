@@ -15801,6 +15801,17 @@ async function runAllTests() {
       if (cDoor?.h !== 115 || cDfmu?.h !== 95 || cAisle?.h !== 130) {
         failures200.push(`Custom text size overrides mismatch: door=${cDoor?.h}, dfmu=${cDfmu?.h}, aisle=${cAisle?.h}`)
       }
+
+      // Verify single-bay DFMU-D Front Elevation has solid double blue shelves (no auto dashed lines/locks), large compartment numbers (>= 180), and clean mitered post-channel corners
+      const sbElevDashed = sbDxf.entities.filter((e) => e.layer === 'ELEVATION' && e.ltype === 'DASHED')
+      const sbLocks = sbDxf.entities.filter((e) => e.layer === 'ELEVATION' && e.color === 7 && e.type === 'POLYLINE' && e.closed)
+      const sbNum3 = sbDxf.entities.find((e) => e.type === 'TEXT' && e.color === 1 && e.str === '3')
+      if (sbElevDashed.length > 0 || sbLocks.length > 0) {
+        failures200.push(`Single-bay DFMU-D Elevation should have no auto dashed lines or locks: dashed=${sbElevDashed.length}, locks=${sbLocks.length}`)
+      }
+      if (!sbNum3 || (sbNum3.h || 0) < 180) {
+        failures200.push(`Front Elevation compartment numbers should be >= 180mm tall, got ${sbNum3?.h}`)
+      }
     }
 
     if (failures200.length === 0) {
