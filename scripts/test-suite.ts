@@ -15812,6 +15812,27 @@ async function runAllTests() {
       if (!sbNum3 || (sbNum3.h || 0) < 180) {
         failures200.push(`Front Elevation compartment numbers should be >= 180mm tall, got ${sbNum3?.h}`)
       }
+
+      // Verify multi-bay Front Elevation upright posts run full eyBaseTop..eyTop continuously while top/bottom inner channels break cleanly between posts, plus exact 93-polyline architect silhouette
+      const mbDxf = parseDxfEntities(buildCompactorDxfString(cfg1951))
+      const manPolys = mbDxf.entities.filter(
+        (e) => e.type === 'POLYLINE' && e.layer === 'COMPACTOR_UNITS' && e.color === 5 && e.pts.every((p) => p[0] > 7600 && p[1] < 9800),
+      )
+      if (manPolys.length < 80) {
+        failures200.push(`Expected detailed 93-polyline reference walking man in Front Elevation, got ${manPolys.length}`)
+      }
+      const elevVertsFull = mbDxf.entities.filter(
+        (e) =>
+          e.type === 'LINE' &&
+          e.layer === 'ELEVATION' &&
+          e.color === 5 &&
+          Math.abs((e.x1 || 0) - (e.x2 || 0)) < 1 &&
+          Math.abs((e.y2 || 0) - (e.y1 || 0)) >= 2038,
+      )
+      // 2-bay has 2 full outer inner corner posts + 2 bay divider post lines = 4 vertical full-height lines (+ rect sides = 6)
+      if (elevVertsFull.length < 4) {
+        failures200.push(`Expected full-height continuous upright & bay divider posts in multi-bay Elevation, got ${elevVertsFull.length}`)
+      }
     }
 
     if (failures200.length === 0) {

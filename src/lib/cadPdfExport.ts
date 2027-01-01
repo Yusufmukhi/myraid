@@ -189,12 +189,12 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
       if (sheet.hiddenLayers?.has(e.layer) || e.layer === 'MYRIAD_LOGO_VEC') continue
       const lw =
         e.layer === 'WALLS' && e.type === 'LINE' && Math.abs((e.x2 ?? 0) - (e.x1 ?? 0)) < 250 && Math.abs((e.y2 ?? 0) - (e.y1 ?? 0)) < 250
-          ? 0.11
+          ? 0.13
           : e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK' || e.layer === 'BORDER'
-            ? 0.34
+            ? 0.40
             : e.layer === 'COMPACTOR_UNITS' || e.layer === 'ELEVATION' || e.layer === 'ISOMETRIC'
-              ? 0.22
-              : 0.15
+              ? 0.28
+              : 0.20
       pdf.setLineWidth(lw)
       const [r, g, b] = hexToRgb(palette[e.color] || palette[7])
       pdf.setDrawColor(r, g, b)

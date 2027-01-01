@@ -4,6 +4,7 @@
  */
 
 import type { Project } from './api'
+import { ELEVATION_MAN_POLYS } from '../assets/cadManProfile'
 import { calculateSystemBodies, detectSystemBayCount } from './calculatorCore'
 import { parseAddr, type Overrides, type Workbook } from './engine'
 import { extractTemplateDefaults } from './model'
@@ -489,15 +490,15 @@ export const ACI_DARK: Record<number, string> = {
 }
 
 export const ACI_LIGHT: Record<number, string> = {
-  1: '#ee1111',
-  2: '#ca8a04',
-  3: '#15803d',
+  1: '#dc0000',
+  2: '#b45309',
+  3: '#127334',
   4: '#0891b2',
-  5: '#0000ff',
+  5: '#0000cc',
   6: '#a21caf',
   7: '#000000',
-  8: '#64748b',
-  9: '#4b4b4b',
+  8: '#475569',
+  9: '#334155',
   23: '#f39c82',
   30: '#f15a24',
   252: '#cbd5e1',
@@ -3970,81 +3971,18 @@ export function buildCompactorDxfString(
     dxf.circle(...p(85, 0), 10, 'TEXT', 2)
   }
 
-  // Side-profile walking/standing architect silhouette beside Front Elevation handle (clean 1:1 AutoCAD profile)
+  // Side-profile walking architect silhouette beside Front Elevation handle (1:1 AutoCAD vector profile)
   const drawOperatorElevation = (footX: number, floorY: number) => {
     const sc = Math.min(1.08, Math.max(0.84, cfg.heightMm / 2200))
-    const p = (dx: number, dy: number): [number, number] => [footX + dx * sc, floorY + dy * sc]
-    // Tailored trousers + shoes stepping naturally toward the handle on the floor line
-    dxf.polyline(
-      [
-        p(42, 0),
-        p(218, 0),
-        p(222, 32),
-        p(178, 52),
-        p(195, 395),
-        p(186, 680),
-        p(198, 865),
-        p(348, 865),
-        p(362, 620),
-        p(435, 315),
-        p(485, 138),
-        p(515, 72),
-        p(452, 0),
-        p(392, 0),
-        p(365, 58),
-        p(322, 325),
-        p(282, 645),
-        p(256, 365),
-        p(235, 45),
-      ],
-      'COMPACTOR_UNITS',
-      false,
-      5,
-    )
-    // Coat / jacket silhouette + pocketed hand pose + collar lapel
-    dxf.polyline(
-      [
-        p(185, 795),
-        p(168, 1020),
-        p(178, 1295),
-        p(224, 1410),
-        p(286, 1435),
-        p(362, 1378),
-        p(394, 1215),
-        p(402, 955),
-        p(368, 765),
-        p(288, 775),
-        p(268, 865),
-      ],
-      'COMPACTOR_UNITS',
-      false,
-      5,
-    )
-    // Bent sleeve arm reaching pocket cleanly
-    dxf.polyline([p(292, 1345), p(338, 1185), p(318, 995), p(242, 955), p(215, 985), p(262, 1150), p(255, 1295)], 'COMPACTOR_UNITS', false, 5)
-    // Side-profile head facing left (chin, lips, nose, brow, clean swept hair)
-    dxf.polyline(
-      [
-        p(228, 1412),
-        p(224, 1475),
-        p(185, 1485),
-        p(190, 1510),
-        p(196, 1525),
-        p(184, 1545),
-        p(170, 1558),
-        p(194, 1605),
-        p(202, 1648),
-        p(248, 1682),
-        p(314, 1676),
-        p(352, 1622),
-        p(345, 1528),
-        p(305, 1425),
-      ],
-      'COMPACTOR_UNITS',
-      false,
-      5,
-    )
-    dxf.polyline([p(206, 1632), p(254, 1645), p(298, 1610), p(312, 1550), p(344, 1555)], 'COMPACTOR_UNITS', false, 5)
+    const p = (dx: number, dy: number): [number, number] => [footX + (dx + 30) * sc, floorY + dy * sc]
+    for (const poly of ELEVATION_MAN_POLYS) {
+      dxf.polyline(
+        poly.map(([dx, dy]) => p(dx, dy)),
+        'COMPACTOR_UNITS',
+        false,
+        5,
+      )
+    }
   }
 
   let planTitleY = ry1 - 1080
@@ -4566,21 +4504,27 @@ export function buildCompactorDxfString(
     dxf.circle(tCx, eyTrackTop - wheelR - 2, wheelR, 'TRACKS', 7)
   }
 
-  // Outer blue body frame + clean mitered inner upright corner & bay divider posts + top & bottom deck channels (no crossing cuts!)
+  // Outer blue body frame + full-height continuous double upright corner & bay divider posts + per-bay top & bottom deck channels
   const elevPostY1 = eyBaseTop + elevPlateHalf * 2
   const elevPostY2 = eyTop - elevPlateHalf * 2
   const elevInnerX1 = ex0 + elevPostHalf * 2
   const elevInnerX2 = ex0 + systemSpan - elevPostHalf * 2
   dxf.rect(ex0, eyBaseTop, systemSpan, cfg.bodyHeightMm, 'ELEVATION', 5)
-  dxf.line(elevInnerX1, elevPostY1, elevInnerX1, elevPostY2, 'ELEVATION', 5)
-  dxf.line(elevInnerX2, elevPostY1, elevInnerX2, elevPostY2, 'ELEVATION', 5)
+  dxf.line(elevInnerX1, eyBaseTop, elevInnerX1, eyTop, 'ELEVATION', 5)
+  dxf.line(elevInnerX2, eyBaseTop, elevInnerX2, eyTop, 'ELEVATION', 5)
   for (let b = 1; b < numBays; b++) {
     const bx = ex0 + bayCum[b]
-    dxf.line(bx - elevPostHalf, elevPostY1, bx - elevPostHalf, elevPostY2, 'ELEVATION', 5)
-    dxf.line(bx + elevPostHalf, elevPostY1, bx + elevPostHalf, elevPostY2, 'ELEVATION', 5)
+    dxf.line(bx - elevPostHalf, eyBaseTop, bx - elevPostHalf, eyTop, 'ELEVATION', 5)
+    dxf.line(bx + elevPostHalf, eyBaseTop, bx + elevPostHalf, eyTop, 'ELEVATION', 5)
   }
-  dxf.line(elevInnerX1, elevPostY2, elevInnerX2, elevPostY2, 'ELEVATION', 5)
-  dxf.line(elevInnerX1, elevPostY1, elevInnerX2, elevPostY1, 'ELEVATION', 5)
+  for (let b = 0; b < numBays; b++) {
+    const sLeft = ex0 + bayCum[b] + (b === 0 ? elevPostHalf * 2 : elevPostHalf)
+    const sRight = ex0 + bayCum[b + 1] - (b === numBays - 1 ? elevPostHalf * 2 : elevPostHalf)
+    if (sRight > sLeft + 10) {
+      dxf.line(sLeft, elevPostY2, sRight, elevPostY2, 'ELEVATION', 5)
+      dxf.line(sLeft, elevPostY1, sRight, elevPostY1, 'ELEVATION', 5)
+    }
+  }
 
   // Shelves: double solid blue lines broken cleanly between posts by default; red dashed lines only when explicitly toggled
   for (let c = 1; c < cfg.compartments; c++) {

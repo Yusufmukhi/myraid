@@ -1406,7 +1406,7 @@ export function CadLayoutPage({
 
     for (const e of parsed.entities) {
       if (hiddenLayers.has(e.layer) || e.layer === 'MYRIAD_LOGO_VEC') continue
-      ctx.lineWidth = e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK' || e.layer === 'BORDER' ? 1.55 : 1.15
+      ctx.lineWidth = e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK' || e.layer === 'BORDER' ? 1.8 : 1.35
       const col = pal[e.color] || pal[7]
       ctx.strokeStyle = col
       ctx.fillStyle = col
