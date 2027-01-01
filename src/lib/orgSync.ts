@@ -4,6 +4,7 @@ import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js'
 export type OrgSyncScope =
   | 'projects'
   | 'clients'
+  | 'cad_drawings'
   | 'members'
   | 'templates'
   | 'vendors'

@@ -62,8 +62,13 @@ import { extractRoomLayoutWithGemini, loadCadGeminiKey, saveCadGeminiKey } from 
 import { downloadCadPdf, formatPlanLayoutFileBase } from '../../lib/cadPdfExport'
 import {
   ActiveCadSessionState,
+  buildCadFingerprint,
+  buildCopiedCadSnapshot,
+  buildRevisedCadSnapshot,
+  CadComparableState,
   CadSystemState,
   clearActiveCadSession,
+  detectCadUnsavedDiffs,
   findLocalCadForProject,
   getLastConsumedCadLaunchSeq,
   loadActiveCadSession,
@@ -73,7 +78,11 @@ import {
   saveActiveCadSession,
   saveLocalSavedCad,
   SavedCadSnapshot,
+  subscribeCadLocalChanges,
+  upsertLocalSavedCad,
 } from '../../lib/cadStorage'
+import { useOrgSync } from '../../lib/orgSync'
+import { buildOfficialQtnNo, parseRevision, type ValueChange } from '../../lib/revision'
 import { Overrides, Workbook } from '../../lib/engine'
 import { timeAgo } from '../../lib/format'
 import { useUI } from '../ui'
@@ -86,10 +95,14 @@ interface Props {
   currentProject: Project | null
   savedClients?: SavedClient[]
   templates?: Template[]
+  remoteDrawings?: SavedCadSnapshot[]
   launchTarget?: { projectId?: string; cadId?: string; isBlank?: boolean; seq: number } | null
   onOpenProject?: (projectId: string) => void
   onNavigateDrawings?: () => void
   onActiveCadChange?: (name: string | null) => void
+  onDirtyChange?: (dirty: boolean, diffs: ValueChange[]) => void
+  cadSaveRef?: { current: (() => Promise<boolean>) | null }
+  cadDiscardRef?: { current: (() => void) | null }
   onDrawingsChanged?: () => void
   onProjectsChanged?: () => void | Promise<void>
   onCreateQuotationFromCad?: (payload: {
@@ -258,10 +271,14 @@ export function CadLayoutPage({
   currentProject,
   savedClients = [],
   templates = [],
+  remoteDrawings = [],
   launchTarget = null,
   onOpenProject,
   onNavigateDrawings,
   onActiveCadChange,
+  onDirtyChange,
+  cadSaveRef,
+  cadDiscardRef,
   onDrawingsChanged,
   onProjectsChanged,
   onCreateQuotationFromCad,
@@ -301,6 +318,29 @@ export function CadLayoutPage({
   const [qtnClientNameInput, setQtnClientNameInput] = useState('')
   const [qtnTemplateIdInput, setQtnTemplateIdInput] = useState('')
   const [creatingQtn, setCreatingQtn] = useState(false)
+
+  // New CAD Drawing / Revise / Copy / Unsaved Guard Modals inside Studio
+  const [showNewCadModal, setShowNewCadModal] = useState(false)
+  const [newCadName, setNewCadName] = useState('')
+  const [newCadNo, setNewCadNo] = useState('')
+  const [newCadNoTouched, setNewCadNoTouched] = useState(false)
+  const [newCadClientSearch, setNewCadClientSearch] = useState('')
+  const [newCadClientId, setNewCadClientId] = useState('')
+  const [newCadClientOpen, setNewCadClientOpen] = useState(false)
+
+  const [showReviseModal, setShowReviseModal] = useState(false)
+  const [revNameInput, setRevNameInput] = useState('')
+  const [revDwgNoInput, setRevDwgNoInput] = useState('')
+
+  const [showCopyModal, setShowCopyModal] = useState(false)
+  const [copyNameInput, setCopyNameInput] = useState('')
+  const [copyDwgNoInput, setCopyDwgNoInput] = useState('')
+  const [copyClientSearchInput, setCopyClientSearchInput] = useState('')
+  const [copyClientIdInput, setCopyClientIdInput] = useState('')
+  const [copyClientOpen, setCopyClientOpen] = useState(false)
+
+  const [cadLeaveGuard, setCadLeaveGuard] = useState<{ label: string; action: () => void } | null>(null)
+  const [savingLeaveGuard, setSavingLeaveGuard] = useState(false)
 
   const [darkCad, setDarkCad] = useState(() => (initialRestoredSession?.darkCad !== undefined ? Boolean(initialRestoredSession.darkCad) : true))
   const [activeCamMode, setActiveCamMode] = useState<CamMode>('plan')
@@ -451,14 +491,113 @@ export function CadLayoutPage({
 
   useEffect(() => {
     setSavedLayouts(loadLocalSavedCad(resolvedOrgId))
+    return subscribeCadLocalChanges(resolvedOrgId, () => {
+      setSavedLayouts(loadLocalSavedCad(resolvedOrgId))
+    })
   }, [resolvedOrgId])
+
+  useOrgSync(resolvedOrgId, ['cad_drawings', 'projects'], () => {
+    setSavedLayouts(loadLocalSavedCad(resolvedOrgId))
+  })
+
+  // Unsaved-changes baseline tracking & instant visibility of newly created drawings
+  const makeSnapshotClone = (
+    cName: string,
+    dNo: string,
+    dName: string,
+    sRoom: boolean,
+    sysList: CadSystemState[],
+  ): CadComparableState => ({
+    clientName: cName,
+    dwgNo: dNo,
+    drawingName: dName,
+    sameRoomMode: Boolean(sRoom),
+    systems: JSON.parse(JSON.stringify(sysList)),
+  })
+
+  const initialDefaultStateRef = useRef<CadComparableState>(
+    makeSnapshotClone('', '', '', false, [createDefaultSystemState(0, 'System A')]),
+  )
+  const savedBaselineRef = useRef<CadComparableState>(
+    (() => {
+      if (initialRestoredSession?.activeSavedId) {
+        const match =
+          loadLocalSavedCad(resolvedOrgId).find((s) => s.id === initialRestoredSession.activeSavedId) ||
+          remoteDrawings.find((s) => s.id === initialRestoredSession.activeSavedId)
+        if (match) {
+          return makeSnapshotClone(
+            match.clientName || '',
+            match.dwgNo || '',
+            match.drawingName || match.title || '',
+            Boolean(match.sameRoomMode),
+            match.systems || [createDefaultSystemState(0, 'System A')],
+          )
+        }
+      }
+      return makeSnapshotClone(
+        initialRestoredSession?.clientName || '',
+        initialRestoredSession?.dwgNo || '',
+        initialRestoredSession?.drawingName || '',
+        Boolean(initialRestoredSession?.sameRoomMode),
+        initialRestoredSession?.systems?.length
+          ? initialRestoredSession.systems
+          : [createDefaultSystemState(0, 'System A')],
+      )
+    })(),
+  )
+  const [baselineTick, setBaselineTick] = useState(0)
+  const markSavedBaseline = useCallback(
+    (cName: string, dNo: string, dName: string, sRoom: boolean, sysList: CadSystemState[]) => {
+      savedBaselineRef.current = makeSnapshotClone(cName, dNo, dName, sRoom, sysList)
+      setBaselineTick((t) => t + 1)
+    },
+    [],
+  )
+
+  const currentComparableState = useMemo<CadComparableState>(
+    () => ({
+      clientName,
+      dwgNo,
+      drawingName,
+      sameRoomMode,
+      systems,
+    }),
+    [clientName, dwgNo, drawingName, sameRoomMode, systems],
+  )
+
+  const cadUnsavedDiffs = useMemo(() => {
+    void baselineTick
+    if (isFinalLocked) return []
+    return detectCadUnsavedDiffs(savedBaselineRef.current, currentComparableState)
+  }, [baselineTick, isFinalLocked, currentComparableState])
+
+  const cadDirty = useMemo(() => {
+    void baselineTick
+    if (isFinalLocked) return false
+    return buildCadFingerprint(savedBaselineRef.current) !== buildCadFingerprint(currentComparableState)
+  }, [baselineTick, isFinalLocked, currentComparableState])
+
+  useEffect(() => {
+    onDirtyChange?.(cadDirty, cadUnsavedDiffs)
+  }, [cadDirty, cadUnsavedDiffs, onDirtyChange])
+
+  useEffect(() => {
+    if (!cadDirty) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [cadDirty])
 
   useEffect(() => {
     const label = drawingName.trim() || dwgNo.trim() || clientName.trim() || null
     onActiveCadChange?.(label)
   }, [drawingName, dwgNo, clientName, onActiveCadChange])
 
-  // Continuously persist active CAD Studio draft so tab switches never wipe edited or saved fields
+  // Continuously persist active CAD Studio draft AND auto-register brand-new drawings in CAD Drawings
+  // so newly created/started drawings show up immediately across views even before explicit Save.
   useEffect(() => {
     saveActiveCadSession(resolvedOrgId, {
       clientName,
@@ -473,7 +612,44 @@ export function CadLayoutPage({
       darkCad,
       updatedAt: new Date().toISOString(),
     })
-  }, [resolvedOrgId, clientName, dwgNo, drawingName, activeSavedId, importQtnId, isFinalLocked, systems, activeSysIdx, sameRoomMode, darkCad])
+
+    if (!isFinalLocked && !activeSavedId && !importQtnId) {
+      const hasIdentity = Boolean(drawingName.trim() || clientName.trim() || dwgNo.trim())
+      const hasEditedLayout =
+        buildCadFingerprint(currentComparableState) !== buildCadFingerprint(initialDefaultStateRef.current)
+      if (hasIdentity || hasEditedLayout) {
+        const autoId = `cad_${Date.now()}`
+        const title =
+          drawingName.trim() ||
+          dwgNo.trim() ||
+          (clientName.trim() ? `${clientName.trim()} CAD` : `CAD Layout ${new Date().toLocaleDateString('en-IN')}`)
+        const nowIso = new Date().toISOString()
+        const autoSnap: SavedCadSnapshot = {
+          id: autoId,
+          orgId: resolvedOrgId,
+          title,
+          drawingName: drawingName.trim() || title,
+          revision: parseRevision(drawingName.trim() || title).currentRev,
+          clientName: clientName.trim(),
+          dwgNo: dwgNo.trim() || title,
+          systemCount: systems.length,
+          totalBodies: 0,
+          systems: JSON.parse(JSON.stringify(systems)),
+          sameRoomMode,
+          isFinal: false,
+          savedAt: nowIso,
+          savedBy: session.username,
+        }
+        setActiveSavedId(autoId)
+        upsertLocalSavedCad(resolvedOrgId, autoSnap)
+        setSavedLayouts(loadLocalSavedCad(resolvedOrgId))
+        onDrawingsChanged?.()
+        if (resolvedOrgId !== 'default') {
+          void api.cadDrawingUpsert(session.token, resolvedOrgId, autoSnap).catch(() => {})
+        }
+      }
+    }
+  }, [resolvedOrgId, clientName, dwgNo, drawingName, activeSavedId, importQtnId, isFinalLocked, systems, activeSysIdx, sameRoomMode, darkCad, currentComparableState, session.token, session.username, onDrawingsChanged])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -2067,6 +2243,7 @@ export function CadLayoutPage({
   }
 
   const handleStartNewBlankDrawing = (silent?: unknown) => {
+    const defSys = [createDefaultSystemState(0, 'System A')]
     setImportQtnId('')
     setImportedDxfStr(null)
     setImportedFileName(null)
@@ -2075,9 +2252,11 @@ export function CadLayoutPage({
     setDrawingName('')
     setActiveSavedId(null)
     setIsFinalLocked(false)
-    setSystems([createDefaultSystemState(0, 'System A')])
+    setSameRoomMode(false)
+    setSystems(defSys)
     setActiveSysIdx(0)
     clearActiveCadSession(resolvedOrgId)
+    markSavedBaseline('', '', '', false, defSys)
     if (silent !== true) toast('Started a fresh editable CAD drawing.')
   }
 
@@ -2089,17 +2268,38 @@ export function CadLayoutPage({
     const hasServer = Boolean(savedOnProj && Array.isArray(savedOnProj.systems) && savedOnProj.systems.length > 0)
     const hasLocal = Boolean(localMatch && Array.isArray(localMatch.systems) && localMatch.systems.length > 0)
 
+    const applySnapshotState = (
+      cName: string,
+      dNo: string,
+      dName: string,
+      savedId: string | null,
+      locked: boolean,
+      sysList: CadSystemState[],
+      sRoom: boolean,
+    ) => {
+      setClientName(cName)
+      setDwgNo(dNo)
+      setDrawingName(dName)
+      setActiveSavedId(savedId)
+      setIsFinalLocked(locked)
+      setSystems(sysList)
+      setSameRoomMode(sRoom)
+      setActiveSysIdx(0)
+      markSavedBaseline(cName, dNo, dName, sRoom, sysList)
+    }
+
     if (!ignoreSavedCad && (hasServer || hasLocal)) {
       const useLocal = hasLocal && (!hasServer || (localTime >= serverTime && !(savedOnProj?.isFinal && !localMatch?.isFinal)))
       if (useLocal && localMatch) {
-        setClientName(String(localMatch.clientName || resolveProjectClientName(proj) || ''))
-        setDwgNo(String(localMatch.dwgNo || proj.summary?.client_info?.qtn_no || proj.name || ''))
-        setDrawingName(String(localMatch.drawingName || localMatch.title || ''))
-        setActiveSavedId(localMatch.id)
-        setIsFinalLocked(Boolean(localMatch.isFinal))
-        setSystems(localMatch.systems)
-        setSameRoomMode(Boolean(localMatch.sameRoomMode))
-        setActiveSysIdx(0)
+        applySnapshotState(
+          String(localMatch.clientName || resolveProjectClientName(proj) || ''),
+          String(localMatch.dwgNo || proj.summary?.client_info?.qtn_no || proj.name || ''),
+          String(localMatch.drawingName || localMatch.title || ''),
+          localMatch.id,
+          Boolean(localMatch.isFinal),
+          localMatch.systems,
+          Boolean(localMatch.sameRoomMode),
+        )
         toast(
           localMatch.isFinal
             ? `Opened Final Saved CAD drawing (read-only) for ${proj.summary?.client_info?.qtn_no || proj.name}`
@@ -2108,14 +2308,15 @@ export function CadLayoutPage({
         return
       }
       if (hasServer && savedOnProj) {
-        setClientName(String(savedOnProj.clientName ?? resolveProjectClientName(proj) ?? ''))
-        setDwgNo(String(savedOnProj.dwgNo ?? proj.summary?.client_info?.qtn_no ?? proj.name ?? ''))
-        setDrawingName(String(savedOnProj.drawingName ?? ''))
-        setActiveSavedId(proj.id ? `qtn_${proj.id}` : null)
-        setIsFinalLocked(Boolean(savedOnProj.isFinal))
-        setSystems(savedOnProj.systems)
-        setSameRoomMode(Boolean((savedOnProj as any).sameRoomMode))
-        setActiveSysIdx(0)
+        applySnapshotState(
+          String(savedOnProj.clientName ?? resolveProjectClientName(proj) ?? ''),
+          String(savedOnProj.dwgNo ?? proj.summary?.client_info?.qtn_no ?? proj.name ?? ''),
+          String(savedOnProj.drawingName ?? ''),
+          proj.id ? `qtn_${proj.id}` : null,
+          Boolean(savedOnProj.isFinal),
+          savedOnProj.systems,
+          Boolean((savedOnProj as any).sameRoomMode),
+        )
         toast(
           savedOnProj.isFinal
             ? `Opened Final Saved CAD drawing (read-only) for ${proj.summary?.client_info?.qtn_no || proj.name}`
@@ -2189,13 +2390,16 @@ export function CadLayoutPage({
       })
     }
 
+    const nextDName = String(proj.name || resolvedDwg || '')
     setClientName(resolvedClient)
     setDwgNo(resolvedDwg)
-    setDrawingName(String(proj.name || resolvedDwg || ''))
+    setDrawingName(nextDName)
     setActiveSavedId(proj.id ? `qtn_${proj.id}` : null)
     setIsFinalLocked(false)
+    setSameRoomMode(false)
     setSystems(nextSystems)
     setActiveSysIdx(0)
+    markSavedBaseline(resolvedClient, resolvedDwg, nextDName, false, nextSystems)
 
     const first = nextSystems[0]
     toast(
@@ -2239,7 +2443,10 @@ export function CadLayoutPage({
     }
     if (launchTarget.cadId) {
       const latestSaved = loadLocalSavedCad(resolvedOrgId)
-      const foundSnap = latestSaved.find((s) => s.id === launchTarget.cadId) || savedLayouts.find((s) => s.id === launchTarget.cadId)
+      const foundSnap =
+        latestSaved.find((s) => s.id === launchTarget.cadId) ||
+        remoteDrawings.find((s) => s.id === launchTarget.cadId) ||
+        savedLayouts.find((s) => s.id === launchTarget.cadId)
       if (foundSnap) {
         // Also compare with linked server project in case another device saved a newer snapshot
         const linkedSrvProj = foundSnap.qtnId ? projects.find((p) => p.id === foundSnap.qtnId) : undefined
@@ -2247,24 +2454,36 @@ export function CadLayoutPage({
         const srvTime = srvCad?.savedAt ? new Date(srvCad.savedAt).getTime() : 0
         const locTime = foundSnap.savedAt ? new Date(foundSnap.savedAt).getTime() : 0
         if (srvCad && Array.isArray(srvCad.systems) && srvCad.systems.length > 0 && (srvTime > locTime || (srvCad.isFinal && !foundSnap.isFinal))) {
-          setClientName(String(srvCad.clientName ?? foundSnap.clientName ?? ''))
-          setDwgNo(String(srvCad.dwgNo ?? foundSnap.dwgNo ?? ''))
-          setDrawingName(String(srvCad.drawingName ?? foundSnap.drawingName ?? foundSnap.title ?? ''))
+          const cN = String(srvCad.clientName ?? foundSnap.clientName ?? '')
+          const dNo = String(srvCad.dwgNo ?? foundSnap.dwgNo ?? '')
+          const dNm = String(srvCad.drawingName ?? foundSnap.drawingName ?? foundSnap.title ?? '')
+          const sR = Boolean((srvCad as any).sameRoomMode ?? foundSnap.sameRoomMode)
+          setClientName(cN)
+          setDwgNo(dNo)
+          setDrawingName(dNm)
           setActiveSavedId(foundSnap.id)
           setIsFinalLocked(Boolean(srvCad.isFinal))
+          setSameRoomMode(sR)
           setSystems(srvCad.systems)
           setImportQtnId(foundSnap.qtnId || '')
           setActiveSysIdx(0)
+          markSavedBaseline(cN, dNo, dNm, sR, srvCad.systems)
           return
         }
-        setClientName(foundSnap.clientName || '')
-        setDwgNo(foundSnap.dwgNo || '')
-        setDrawingName(foundSnap.drawingName || foundSnap.title || '')
+        const cN = foundSnap.clientName || ''
+        const dNo = foundSnap.dwgNo || ''
+        const dNm = foundSnap.drawingName || foundSnap.title || ''
+        const sR = Boolean(foundSnap.sameRoomMode)
+        setClientName(cN)
+        setDwgNo(dNo)
+        setDrawingName(dNm)
         setActiveSavedId(foundSnap.id)
         setIsFinalLocked(Boolean(foundSnap.isFinal))
+        setSameRoomMode(sR)
         setSystems(foundSnap.systems)
         setImportQtnId(foundSnap.qtnId || '')
         setActiveSysIdx(0)
+        markSavedBaseline(cN, dNo, dNm, sR, foundSnap.systems)
         return
       }
     }
@@ -2274,18 +2493,18 @@ export function CadLayoutPage({
     }
   }, [launchTarget?.seq]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleSaveCadLayout = async (finalize = false) => {
+  const handleSaveCadLayout = async (finalize = false): Promise<boolean> => {
     if (isFinalLocked) {
       toast('This drawing is Final Saved and permanently locked against edits.', 'err')
-      return
+      return false
     }
     if (finalize) {
       const ok = await confirm({
         title: 'Final Save & Lock CAD Drawing?',
-        body: 'Once Final Saved, this CAD drawing cannot be edited. You can still view it, download .DXF / .PDF, and create Quotations from it.',
+        body: 'Once Final Saved, this CAD drawing cannot be edited. You can still view it, revise it to a new Rev, download .DXF / .PDF, and create Quotations from it.',
         confirmLabel: '🔒 Final Save (Lock)',
       })
-      if (!ok) return
+      if (!ok) return false
     }
     setSavingLayout(true)
     try {
@@ -2304,8 +2523,10 @@ export function CadLayoutPage({
       const snapId = activeSavedId || (importQtnId ? `qtn_${importQtnId}` : `cad_${Date.now()}`)
       const snap: SavedCadSnapshot = {
         id: snapId,
+        orgId: resolvedOrgId,
         title,
-        drawingName: cleanDrawingName,
+        drawingName: cleanDrawingName || title,
+        revision: parseRevision(cleanDrawingName || title).currentRev,
         qtnId: importQtnId || undefined,
         qtnNo: linkedProj?.summary?.client_info?.qtn_no || linkedProj?.name || undefined,
         clientName: clientName.trim(),
@@ -2320,12 +2541,16 @@ export function CadLayoutPage({
         savedBy: session.username,
       }
 
-      const nextSaved = [snap, ...loadLocalSavedCad(resolvedOrgId).filter((s) => s.id !== snap.id)]
+      const nextSaved = upsertLocalSavedCad(resolvedOrgId, snap)
       setSavedLayouts(nextSaved)
-      saveLocalSavedCad(resolvedOrgId, nextSaved)
       onDrawingsChanged?.()
       setActiveSavedId(snap.id)
       if (finalize) setIsFinalLocked(true)
+      markSavedBaseline(clientName, dwgNo, cleanDrawingName || (drawingName ? '' : ''), sameRoomMode, systems)
+
+      if (resolvedOrgId !== 'default') {
+        void api.cadDrawingUpsert(session.token, resolvedOrgId, snap).catch(() => {})
+      }
 
       const summaryLines = allSystemLayouts.map((b) => {
         const res = b.chosen
@@ -2414,22 +2639,227 @@ export function CadLayoutPage({
               : `Saved CAD draft "${title}" (${systems.length} Sys, ${totalBodies} Body) & logged.`,
       )
       if (showActivityModal) void loadCadActivity()
+      return true
     } catch (e) {
       toast(`Failed to save CAD layout: ${(e as Error).message}`, 'err')
+      return false
     } finally {
       setSavingLayout(false)
     }
   }
 
+  const discardUnsavedCadChanges = useCallback(() => {
+    const base = savedBaselineRef.current
+    setClientName(base.clientName)
+    setDwgNo(base.dwgNo)
+    setDrawingName(base.drawingName)
+    setSameRoomMode(base.sameRoomMode)
+    setSystems(JSON.parse(JSON.stringify(base.systems)))
+    setActiveSysIdx(0)
+    markSavedBaseline(base.clientName, base.dwgNo, base.drawingName, base.sameRoomMode, base.systems)
+  }, [markSavedBaseline])
+
+  useEffect(() => {
+    if (cadSaveRef) {
+      cadSaveRef.current = () => handleSaveCadLayout(false)
+    }
+    if (cadDiscardRef) {
+      cadDiscardRef.current = discardUnsavedCadChanges
+    }
+  })
+
+  const requestProtectedAction = (label: string, action: () => void) => {
+    if (!cadDirty) {
+      action()
+      return
+    }
+    setCadLeaveGuard({ label, action })
+  }
+
+  const openStudioNewDrawingModal = () => {
+    setNewCadName('')
+    setNewCadNo('')
+    setNewCadNoTouched(false)
+    setNewCadClientSearch('')
+    setNewCadClientId('')
+    setNewCadClientOpen(false)
+    setShowNewCadModal(true)
+  }
+
+  const handleConfirmCreateNewInStudio = async () => {
+    const dName = newCadName.trim()
+    const cName = newCadClientSearch.trim()
+    const dNo = newCadNo.trim() || buildOfficialQtnNo(dName)
+    if (!dName) {
+      toast('Please enter a Drawing Name.', 'err')
+      return
+    }
+    const freshSys = [createDefaultSystemState(0, 'System A')]
+    const snapId = `cad_${Date.now()}`
+    const snap: SavedCadSnapshot = {
+      id: snapId,
+      orgId: resolvedOrgId,
+      title: dName,
+      drawingName: dName,
+      revision: parseRevision(dName).currentRev,
+      clientId: newCadClientId || undefined,
+      clientName: cName,
+      dwgNo: dNo,
+      systemCount: 1,
+      totalBodies: 0,
+      systems: freshSys,
+      sameRoomMode: false,
+      isFinal: false,
+      savedAt: new Date().toISOString(),
+      savedBy: session.username,
+    }
+    setSavedLayouts(upsertLocalSavedCad(resolvedOrgId, snap))
+    onDrawingsChanged?.()
+    if (resolvedOrgId !== 'default') {
+      void api.cadDrawingUpsert(session.token, resolvedOrgId, snap).catch(() => {})
+    }
+    setImportQtnId('')
+    setImportedDxfStr(null)
+    setImportedFileName(null)
+    setClientName(cName)
+    setDwgNo(dNo)
+    setDrawingName(dName)
+    setActiveSavedId(snapId)
+    setIsFinalLocked(false)
+    setSameRoomMode(false)
+    setSystems(freshSys)
+    setActiveSysIdx(0)
+    markSavedBaseline(cName, dNo, dName, false, freshSys)
+    setShowNewCadModal(false)
+    toast(`Created new CAD Drawing "${dName}"`)
+  }
+
+  const openStudioReviseModal = () => {
+    const baseLabel = drawingName.trim() || dwgNo.trim() || clientName.trim() || 'CAD Drawing'
+    const info = parseRevision(baseLabel)
+    const nextDwg = dwgNo.trim() ? parseRevision(dwgNo.trim()).nextName : buildOfficialQtnNo(info.nextName)
+    setRevNameInput(info.nextName)
+    setRevDwgNoInput(nextDwg)
+    setShowReviseModal(true)
+  }
+
+  const handleConfirmStudioRevise = async () => {
+    const nm = revNameInput.trim()
+    if (!nm) {
+      toast('Revision Drawing Name cannot be empty.', 'err')
+      return
+    }
+    const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
+    const curSnap: SavedCadSnapshot = {
+      id: activeSavedId || `cad_${Date.now()}`,
+      orgId: resolvedOrgId,
+      title: drawingName.trim() || dwgNo.trim() || 'CAD Drawing',
+      drawingName: drawingName.trim() || dwgNo.trim() || 'CAD Drawing',
+      qtnId: importQtnId || undefined,
+      clientName: clientName.trim(),
+      dwgNo: dwgNo.trim(),
+      systemCount: systems.length,
+      totalBodies,
+      systems,
+      sameRoomMode,
+      isFinal: isFinalLocked,
+      savedAt: new Date().toISOString(),
+      savedBy: session.username,
+    }
+    const revised = buildRevisedCadSnapshot(curSnap, nm, session.username, revDwgNoInput)
+    revised.orgId = resolvedOrgId
+    setSavedLayouts(upsertLocalSavedCad(resolvedOrgId, revised))
+    onDrawingsChanged?.()
+    if (resolvedOrgId !== 'default') {
+      void api.cadDrawingUpsert(session.token, resolvedOrgId, revised).catch(() => {})
+    }
+    setImportQtnId('')
+    setClientName(revised.clientName)
+    setDwgNo(revised.dwgNo)
+    setDrawingName(revised.drawingName || revised.title)
+    setActiveSavedId(revised.id)
+    setIsFinalLocked(false)
+    setSameRoomMode(Boolean(revised.sameRoomMode))
+    setSystems(revised.systems)
+    setActiveSysIdx(0)
+    markSavedBaseline(revised.clientName, revised.dwgNo, revised.drawingName || revised.title, Boolean(revised.sameRoomMode), revised.systems)
+    setShowReviseModal(false)
+    toast(`Created unlocked Revision "${revised.drawingName}" (Rev ${revised.revision})`)
+  }
+
+  const openStudioCopyModal = () => {
+    const baseLabel = drawingName.trim() || dwgNo.trim() || clientName.trim() || 'CAD Drawing'
+    setCopyNameInput(`${baseLabel} (Copy)`)
+    setCopyDwgNoInput(dwgNo.trim() ? `${dwgNo.trim()}-COPY` : '')
+    setCopyClientSearchInput(clientName.trim())
+    setCopyClientIdInput('')
+    setCopyClientOpen(false)
+    setShowCopyModal(true)
+  }
+
+  const handleConfirmStudioCopy = async () => {
+    const nm = copyNameInput.trim()
+    if (!nm) {
+      toast('Copy Drawing Name cannot be empty.', 'err')
+      return
+    }
+    const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
+    const curSnap: SavedCadSnapshot = {
+      id: activeSavedId || `cad_${Date.now()}`,
+      orgId: resolvedOrgId,
+      title: drawingName.trim() || dwgNo.trim() || 'CAD Drawing',
+      drawingName: drawingName.trim() || dwgNo.trim() || 'CAD Drawing',
+      qtnId: importQtnId || undefined,
+      clientName: clientName.trim(),
+      dwgNo: dwgNo.trim(),
+      systemCount: systems.length,
+      totalBodies,
+      systems,
+      sameRoomMode,
+      isFinal: isFinalLocked,
+      savedAt: new Date().toISOString(),
+      savedBy: session.username,
+    }
+    const copied = buildCopiedCadSnapshot(curSnap, nm, session.username, {
+      clientId: copyClientIdInput || undefined,
+      clientName: copyClientSearchInput.trim(),
+      dwgNo: copyDwgNoInput.trim() || nm,
+    })
+    copied.orgId = resolvedOrgId
+    setSavedLayouts(upsertLocalSavedCad(resolvedOrgId, copied))
+    onDrawingsChanged?.()
+    if (resolvedOrgId !== 'default') {
+      void api.cadDrawingUpsert(session.token, resolvedOrgId, copied).catch(() => {})
+    }
+    setImportQtnId('')
+    setClientName(copied.clientName)
+    setDwgNo(copied.dwgNo)
+    setDrawingName(copied.drawingName || copied.title)
+    setActiveSavedId(copied.id)
+    setIsFinalLocked(false)
+    setSameRoomMode(Boolean(copied.sameRoomMode))
+    setSystems(copied.systems)
+    setActiveSysIdx(0)
+    markSavedBaseline(copied.clientName, copied.dwgNo, copied.drawingName || copied.title, Boolean(copied.sameRoomMode), copied.systems)
+    setShowCopyModal(false)
+    toast(`Created independent copy "${copied.drawingName}"`)
+  }
+
   const handleLoadSavedSnapshot = (snap: SavedCadSnapshot) => {
-    setClientName(snap.clientName || '')
-    setDwgNo(snap.dwgNo || '')
-    setDrawingName(snap.drawingName || snap.title || '')
+    const cN = snap.clientName || ''
+    const dNo = snap.dwgNo || ''
+    const dNm = snap.drawingName || snap.title || ''
+    const sR = Boolean(snap.sameRoomMode)
+    setClientName(cN)
+    setDwgNo(dNo)
+    setDrawingName(dNm)
     setActiveSavedId(snap.id)
     setIsFinalLocked(Boolean(snap.isFinal))
+    setSameRoomMode(sR)
     setSystems(snap.systems)
     setImportQtnId(snap.qtnId || '')
     setActiveSysIdx(0)
+    markSavedBaseline(cN, dNo, dNm, sR, snap.systems)
     toast(
       snap.isFinal
         ? `Opened Final Saved drawing "${snap.title}" (read-only).`
@@ -2530,6 +2960,13 @@ export function CadLayoutPage({
         setIsFinalLocked(true)
         setImportQtnId(createdProj.id)
         setActiveSavedId(linkedSnapId)
+        markSavedBaseline(
+          (qtnClientNameInput || clientName).trim(),
+          dwgNo.trim() || createdProj.name,
+          cleanDrawingName || createdProj.name,
+          sameRoomMode,
+          systems,
+        )
         setShowCreateQtnModal(false)
         void onProjectsChanged?.()
         onDrawingsChanged?.()
@@ -2988,6 +3425,15 @@ export function CadLayoutPage({
                 >
                   {isFinalLocked ? '🔒 Final' : 'Draft'}
                 </span>
+                {cadDirty && !isFinalLocked && (
+                  <span
+                    className="chip warn font-mono"
+                    style={{ fontSize: 10, padding: '1px 7px', fontWeight: 700 }}
+                    title="You have unsaved changes in this drawing"
+                  >
+                    ● Unsaved
+                  </span>
+                )}
               </div>
             </div>
 
@@ -3047,10 +3493,43 @@ export function CadLayoutPage({
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
           {onNavigateDrawings && (
-            <button type="button" className="btn ghost sm" style={{ height: 30 }} onClick={onNavigateDrawings} title="Back to CAD Drawings directory">
+            <button
+              type="button"
+              className="btn ghost sm"
+              style={{ height: 30 }}
+              onClick={() => requestProtectedAction('moving back to CAD Drawings', onNavigateDrawings)}
+              title="Back to CAD Drawings directory"
+            >
               ← Drawings
             </button>
           )}
+          <button
+            type="button"
+            className="btn ghost sm"
+            style={{ height: 30, fontWeight: 700 }}
+            onClick={() => requestProtectedAction('creating a new CAD drawing', openStudioNewDrawingModal)}
+            title="Create New CAD Drawing (with Client & Drawing Name)"
+          >
+            + New
+          </button>
+          <button
+            type="button"
+            className="btn ghost sm"
+            style={{ height: 30, fontWeight: 700 }}
+            onClick={() => requestProtectedAction('creating a drawing revision', openStudioReviseModal)}
+            title="Create next Revision (Rev A → B → C…) preserving original"
+          >
+            ↻ Revise
+          </button>
+          <button
+            type="button"
+            className="btn ghost sm"
+            style={{ height: 30 }}
+            onClick={() => requestProtectedAction('copying this CAD drawing', openStudioCopyModal)}
+            title="Copy / Duplicate this CAD drawing independently"
+          >
+            📋 Copy
+          </button>
           <button
             type="button"
             className="btn ghost sm"
@@ -3174,13 +3653,19 @@ export function CadLayoutPage({
           <span>
             <strong>🔒 Final Saved Drawing Locked:</strong> This drawing is read-only and cannot be modified. You can export `.PDF` / `.DXF` or view its linked Quotation.
           </span>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className="btn primary xs" onClick={openStudioReviseModal}>
+              ↻ Revise Drawing
+            </button>
+            <button type="button" className="btn ghost xs" onClick={openStudioCopyModal}>
+              📋 Copy Drawing
+            </button>
             {importQtnId && onOpenProject && (
-              <button type="button" className="btn primary xs" onClick={() => onOpenProject(importQtnId)}>
+              <button type="button" className="btn ghost xs" onClick={() => onOpenProject(importQtnId)}>
                 ↗ Open QTN
               </button>
             )}
-            <button type="button" className="btn ghost xs" onClick={handleStartNewBlankDrawing}>
+            <button type="button" className="btn ghost xs" onClick={() => openStudioNewDrawingModal()}>
               + Start New Drawing
             </button>
           </div>
@@ -7165,9 +7650,12 @@ export function CadLayoutPage({
                   type="button"
                   className="btn primary"
                   disabled={!importQtnId || loadingQtn}
-                  onClick={async () => {
-                    await handleImportFromQtn(importQtnId, false)
+                  onClick={() => {
+                    const targetQtn = importQtnId
                     setShowLoadQtnModal(false)
+                    requestProtectedAction('loading a quotation into CAD Studio', () => {
+                      void handleImportFromQtn(targetQtn, false)
+                    })
                   }}
                 >
                   {loadingQtn ? 'Loading…' : '⬇ Load Selected QTN'}
@@ -7177,9 +7665,12 @@ export function CadLayoutPage({
                     type="button"
                     className="btn ghost"
                     disabled={loadingQtn || isFinalLocked}
-                    onClick={async () => {
-                      await handleImportFromQtn(importQtnId, true)
+                    onClick={() => {
+                      const targetQtn = importQtnId
                       setShowLoadQtnModal(false)
+                      requestProtectedAction('re-extracting fresh QTN values', () => {
+                        void handleImportFromQtn(targetQtn, true)
+                      })
                     }}
                   >
                     ↻ Re-extract Fresh from QTN
@@ -7192,8 +7683,8 @@ export function CadLayoutPage({
                   type="button"
                   className="btn ghost sm"
                   onClick={() => {
-                    handleStartNewBlankDrawing()
                     setShowLoadQtnModal(false)
+                    requestProtectedAction('starting a blank CAD drawing', () => handleStartNewBlankDrawing())
                   }}
                 >
                   + Start New Blank Drawing
@@ -7519,6 +8010,290 @@ export function CadLayoutPage({
                   Apply to Drawing
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unsaved CAD Changes Guard Modal (on ← Drawings / New / Revise / Copy / Load) */}
+      {cadLeaveGuard && (
+        <div className="overlay" style={{ zIndex: 1150 }} onMouseDown={() => !savingLeaveGuard && setCadLeaveGuard(null)}>
+          <div className="dialog" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 480, width: '94vw' }}>
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15, color: '#0f172a' }}>Unsaved CAD Drawing Changes</h3>
+                <div className="tiny muted">Save your work before {cadLeaveGuard.label}?</div>
+              </div>
+              <button type="button" className="btn ghost xs" disabled={savingLeaveGuard} onClick={() => setCadLeaveGuard(null)}>✕</button>
+            </div>
+            <div className="dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5, color: '#334155' }}>
+              <div>You have unsaved changes in this CAD drawing.</div>
+              {cadUnsavedDiffs.length > 0 && (
+                <div style={{ maxHeight: 150, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 6, background: '#f8fafc', padding: '6px 10px', fontSize: 11.5 }}>
+                  {cadUnsavedDiffs.map((d) => (
+                    <div key={d.key} style={{ padding: '2px 0', borderBottom: '1px solid #eef2f7' }}>
+                      <strong>{d.label}:</strong> <span className="muted">{String(d.oldVal)}</span> → <strong>{String(d.newVal)}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '10px 16px', borderTop: '1px solid #e2e8f0' }}>
+              <button type="button" className="btn ghost sm" disabled={savingLeaveGuard} onClick={() => setCadLeaveGuard(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn ghost sm"
+                disabled={savingLeaveGuard}
+                style={{ borderColor: '#cbd5e1', color: '#334155' }}
+                onClick={() => {
+                  const nextAct = cadLeaveGuard.action
+                  discardUnsavedCadChanges()
+                  setCadLeaveGuard(null)
+                  nextAct()
+                }}
+              >
+                Leave Without Saving
+              </button>
+              <button
+                type="button"
+                className="btn primary sm"
+                disabled={savingLeaveGuard}
+                onClick={async () => {
+                  setSavingLeaveGuard(true)
+                  try {
+                    const ok = await handleSaveCadLayout(false)
+                    if (ok) {
+                      const nextAct = cadLeaveGuard.action
+                      setCadLeaveGuard(null)
+                      nextAct()
+                    }
+                  } finally {
+                    setSavingLeaveGuard(false)
+                  }
+                }}
+              >
+                {savingLeaveGuard ? 'Saving…' : '💾 Save & Continue'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create New CAD Drawing Modal (like Create Project) */}
+      {showNewCadModal && (
+        <div className="overlay" onMouseDown={() => setShowNewCadModal(false)}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 480, width: '94vw' }}>
+            <div className="dialog-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15 }}>Create New CAD Drawing</h3>
+                <span className="tiny muted">Saves immediately to CAD Drawings for your team</span>
+              </div>
+              <button type="button" className="btn ghost sm" onClick={() => setShowNewCadModal(false)}>✕</button>
+            </div>
+            <div className="dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label style={fieldLabelStyle}>
+                <span style={captionStyle}>Drawing Name *</span>
+                <input
+                  type="text"
+                  autoFocus
+                  className="cad-input"
+                  placeholder="e.g. QTN NO 4200 or Acme Basement"
+                  value={newCadName}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    setNewCadName(v)
+                    if (!newCadNoTouched && v.trim()) setNewCadNo(buildOfficialQtnNo(v))
+                    else if (!newCadNoTouched && !v.trim()) setNewCadNo('')
+                  }}
+                  onKeyDown={(e) => e.key === 'Enter' && void handleConfirmCreateNewInStudio()}
+                />
+              </label>
+              <div style={{ position: 'relative' }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Client Name (Directory or New)</span>
+                  <input
+                    type="text"
+                    className="cad-input"
+                    placeholder="Search client or type name..."
+                    value={newCadClientSearch}
+                    onFocus={() => setNewCadClientOpen(true)}
+                    onBlur={() => setTimeout(() => setNewCadClientOpen(false), 160)}
+                    onChange={(e) => {
+                      setNewCadClientSearch(e.target.value)
+                      setNewCadClientId('')
+                      setNewCadClientOpen(true)
+                    }}
+                  />
+                </label>
+                {newCadClientOpen && (
+                  <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 30, maxHeight: 160, overflowY: 'auto', background: '#fff', border: '1px solid #cbd5e1', borderRadius: 8, boxShadow: '0 8px 20px rgba(15,23,42,0.12)', marginTop: 2 }}>
+                    {savedClients
+                      .filter((c) => !newCadClientSearch.trim() || c.name.toLowerCase().includes(newCadClientSearch.trim().toLowerCase()))
+                      .slice(0, 20)
+                      .map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault()
+                            setNewCadClientId(c.id)
+                            setNewCadClientSearch(c.name)
+                            setNewCadClientOpen(false)
+                          }}
+                          style={{ width: '100%', textAlign: 'left', padding: '6px 10px', border: 'none', borderBottom: '1px solid #f1f5f9', background: '#fff', cursor: 'pointer', fontSize: 12 }}
+                        >
+                          <strong>{c.name}</strong>
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+              <label style={fieldLabelStyle}>
+                <span style={captionStyle}>Drawing No / Reference</span>
+                <input
+                  type="text"
+                  className="cad-input font-mono"
+                  placeholder="e.g. MSSLP/26-27/MT-SL/4200"
+                  value={newCadNo}
+                  onChange={(e) => {
+                    setNewCadNoTouched(true)
+                    setNewCadNo(e.target.value)
+                  }}
+                />
+              </label>
+            </div>
+            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '10px 16px', borderTop: '1px solid #e2e8f0' }}>
+              <button type="button" className="btn ghost sm" onClick={() => setShowNewCadModal(false)}>Cancel</button>
+              <button type="button" className="btn primary sm" disabled={!newCadName.trim()} onClick={() => void handleConfirmCreateNewInStudio()}>
+                Create CAD Drawing
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Revise CAD Drawing Modal */}
+      {showReviseModal && (
+        <div className="overlay" onMouseDown={() => setShowReviseModal(false)}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 460, width: '94vw' }}>
+            <div className="dialog-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15 }}>↻ Create Drawing Revision {parseRevision(drawingName.trim() || dwgNo.trim() || 'CAD Drawing').nextRev}</h3>
+                <div className="tiny muted">Keeps the current drawing preserved and opens an unlocked revision</div>
+              </div>
+              <button type="button" className="btn ghost sm" onClick={() => setShowReviseModal(false)}>✕</button>
+            </div>
+            <div className="dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label style={fieldLabelStyle}>
+                <span style={captionStyle}>Revision Drawing Name *</span>
+                <input
+                  type="text"
+                  autoFocus
+                  className="cad-input"
+                  value={revNameInput}
+                  onChange={(e) => setRevNameInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void handleConfirmStudioRevise()}
+                />
+              </label>
+              <label style={fieldLabelStyle}>
+                <span style={captionStyle}>Drawing No / Reference</span>
+                <input
+                  type="text"
+                  className="cad-input font-mono"
+                  value={revDwgNoInput}
+                  onChange={(e) => setRevDwgNoInput(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '10px 16px', borderTop: '1px solid #e2e8f0' }}>
+              <button type="button" className="btn ghost sm" onClick={() => setShowReviseModal(false)}>Cancel</button>
+              <button type="button" className="btn primary sm" disabled={!revNameInput.trim()} onClick={() => void handleConfirmStudioRevise()}>
+                ↻ Create Revision
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Copy CAD Drawing Modal */}
+      {showCopyModal && (
+        <div className="overlay" onMouseDown={() => setShowCopyModal(false)}>
+          <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 460, width: '94vw' }}>
+            <div className="dialog-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15 }}>📋 Copy CAD Drawing</h3>
+                <div className="tiny muted">Creates an independent editable copy of all systems &amp; rooms</div>
+              </div>
+              <button type="button" className="btn ghost sm" onClick={() => setShowCopyModal(false)}>✕</button>
+            </div>
+            <div className="dialog-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label style={fieldLabelStyle}>
+                <span style={captionStyle}>New Drawing Name *</span>
+                <input
+                  type="text"
+                  autoFocus
+                  className="cad-input"
+                  value={copyNameInput}
+                  onChange={(e) => setCopyNameInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void handleConfirmStudioCopy()}
+                />
+              </label>
+              <div style={{ position: 'relative' }}>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Client Name (Optional)</span>
+                  <input
+                    type="text"
+                    className="cad-input"
+                    value={copyClientSearchInput}
+                    onFocus={() => setCopyClientOpen(true)}
+                    onBlur={() => setTimeout(() => setCopyClientOpen(false), 160)}
+                    onChange={(e) => {
+                      setCopyClientSearchInput(e.target.value)
+                      setCopyClientIdInput('')
+                      setCopyClientOpen(true)
+                    }}
+                  />
+                </label>
+                {copyClientOpen && (
+                  <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 30, maxHeight: 150, overflowY: 'auto', background: '#fff', border: '1px solid #cbd5e1', borderRadius: 8, boxShadow: '0 8px 20px rgba(15,23,42,0.12)', marginTop: 2 }}>
+                    {savedClients
+                      .filter((c) => !copyClientSearchInput.trim() || c.name.toLowerCase().includes(copyClientSearchInput.trim().toLowerCase()))
+                      .slice(0, 20)
+                      .map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault()
+                            setCopyClientIdInput(c.id)
+                            setCopyClientSearchInput(c.name)
+                            setCopyClientOpen(false)
+                          }}
+                          style={{ width: '100%', textAlign: 'left', padding: '6px 10px', border: 'none', borderBottom: '1px solid #f1f5f9', background: '#fff', cursor: 'pointer', fontSize: 12 }}
+                        >
+                          <strong>{c.name}</strong>
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+              <label style={fieldLabelStyle}>
+                <span style={captionStyle}>Drawing No / Reference</span>
+                <input
+                  type="text"
+                  className="cad-input font-mono"
+                  value={copyDwgNoInput}
+                  onChange={(e) => setCopyDwgNoInput(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '10px 16px', borderTop: '1px solid #e2e8f0' }}>
+              <button type="button" className="btn ghost sm" onClick={() => setShowCopyModal(false)}>Cancel</button>
+              <button type="button" className="btn primary sm" disabled={!copyNameInput.trim()} onClick={() => void handleConfirmStudioCopy()}>
+                📋 Create Copy
+              </button>
             </div>
           </div>
         </div>

@@ -283,6 +283,9 @@ const orgMembersMemCache = new Map<string, { ts: number; promise: Promise<Member
 const templateListMemCache = new Map<string, { ts: number; promise: Promise<Template[]> }>()
 const dashboardStatsMemCache = new Map<string, { ts: number; promise: Promise<DashboardStats> }>()
 const orgLocksMemCache = new Map<string, { ts: number; promise: Promise<OrgActiveLockRow[]> }>()
+const cadDrawingsMemCache = new Map<string, { ts: number; promise: Promise<any[]> }>()
+let cadRpcSupported: boolean | null = null
+const CAD_CACHE_TTL_MS = 12000
 const PROJECT_LIST_CACHE_TTL_MS = 60_000
 const SHORT_MEM_CACHE_TTL_MS = 20_000
 const LOCKS_CACHE_TTL_MS = 1_200
@@ -415,6 +418,11 @@ registerOrgSyncBridge({
     const s = new Set(scopes)
     if (s.has('projects') || s.has('clients')) {
       invalidateProjectListCache(orgId)
+    }
+    if (s.has('cad_drawings')) {
+      for (const key of cadDrawingsMemCache.keys()) {
+        if (key.endsWith(`:${orgId}`)) cadDrawingsMemCache.delete(key)
+      }
     }
     if (s.has('locks')) {
       for (const key of orgLocksMemCache.keys()) {
@@ -1287,5 +1295,89 @@ export const api = {
     const res = await rpc<void>('order_vendor_delete', { p_token: token, p_org: org, p_id: id })
     emitOrgSync(org, ['vendors'])
     return res
+  },
+
+  // ---- CAD Drawings Org-Wide Sync (Owner/Admin Only, falls back cleanly if patch_cad_drawings.sql is not yet applied)
+  cadDrawingList: (token: string, org: string, forceRefresh = false): Promise<any[]> => {
+    if (!client || !token || !org || org === 'default' || cadRpcSupported === false) {
+      return Promise.resolve([])
+    }
+    const cacheKey = `${token}:${org}`
+    const cached = !forceRefresh ? cadDrawingsMemCache.get(cacheKey) : undefined
+    if (cached && Date.now() - cached.ts < CAD_CACHE_TTL_MS) {
+      return cached.promise
+    }
+    const promise = (async () => {
+      try {
+        const { data, error } = await client.rpc('cad_drawing_list', { p_token: token, p_org: org })
+        if (error) {
+          if (/Could not find the function|schema cache|42883/i.test(error.message)) {
+            cadRpcSupported = false
+          }
+          cadDrawingsMemCache.delete(cacheKey)
+          return []
+        }
+        cadRpcSupported = true
+        return Array.isArray(data) ? data : []
+      } catch {
+        cadDrawingsMemCache.delete(cacheKey)
+        return []
+      }
+    })()
+    cadDrawingsMemCache.set(cacheKey, { ts: Date.now(), promise })
+    return promise
+  },
+  cadDrawingUpsert: async (token: string, org: string, drawing: any): Promise<any | null> => {
+    if (!client || !token || !org || org === 'default' || cadRpcSupported === false) {
+      emitOrgSync(org, ['cad_drawings'])
+      return null
+    }
+    try {
+      const { data, error } = await client.rpc('cad_drawing_upsert', {
+        p_token: token,
+        p_org: org,
+        p_drawing: drawing,
+      })
+      if (error) {
+        if (/Could not find the function|schema cache|42883/i.test(error.message)) {
+          cadRpcSupported = false
+          emitOrgSync(org, ['cad_drawings'])
+          return null
+        }
+        throw new Error(error.message)
+      }
+      cadRpcSupported = true
+      for (const key of cadDrawingsMemCache.keys()) {
+        if (key.endsWith(`:${org}`)) cadDrawingsMemCache.delete(key)
+      }
+      emitOrgSync(org, ['cad_drawings', 'projects'])
+      return data ?? null
+    } catch (e) {
+      if ((e as Error)?.message && /Final Saved CAD drawing/i.test((e as Error).message)) {
+        throw e
+      }
+      emitOrgSync(org, ['cad_drawings'])
+      return null
+    }
+  },
+  cadDrawingDelete: async (token: string, org: string, id: string): Promise<void> => {
+    if (!client || !token || !org || org === 'default' || cadRpcSupported === false) {
+      emitOrgSync(org, ['cad_drawings'])
+      return
+    }
+    const { error } = await client.rpc('cad_drawing_delete', { p_token: token, p_org: org, p_id: id })
+    if (error) {
+      if (/Could not find the function|schema cache|42883/i.test(error.message)) {
+        cadRpcSupported = false
+        emitOrgSync(org, ['cad_drawings'])
+        return
+      }
+      throw new Error(error.message)
+    }
+    cadRpcSupported = true
+    for (const key of cadDrawingsMemCache.keys()) {
+      if (key.endsWith(`:${org}`)) cadDrawingsMemCache.delete(key)
+    }
+    emitOrgSync(org, ['cad_drawings'])
   },
 }

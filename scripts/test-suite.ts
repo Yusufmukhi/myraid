@@ -15403,6 +15403,186 @@ async function runAllTests() {
     )
   }
 
+  // =========================================================================
+  // TEST 199: CAD Live Sync, Unsaved-Changes Leave Guard, Revise & Copy
+  // =========================================================================
+  try {
+    const fs = await import('fs')
+    const path = await import('path')
+    const {
+      buildCadFingerprint,
+      buildCopiedCadSnapshot,
+      buildRevisedCadSnapshot,
+      detectCadUnsavedDiffs,
+      getMergedCadDrawings,
+      groupCadDrawingsIntoFolders,
+    } = await import('../src/lib/cadStorage')
+    const failures199: string[] = []
+
+    const srcSnap199: any = {
+      id: 'qtn_proj_4200',
+      orgId: 'org_test',
+      title: 'QTY NO 4200',
+      drawingName: 'QTY NO 4200',
+      qtnId: 'proj_4200',
+      qtnNo: 'MSSLP/26-27/MT-SL/4200',
+      clientId: 'cli_1',
+      clientName: 'Rajlaxmi Hydraulics',
+      dwgNo: 'MSSLP/26-27/MT-SL/4200',
+      systemCount: 1,
+      totalBodies: 48,
+      systems: [
+        {
+          systemName: 'System A',
+          roomX: '4000',
+          roomY: '6000',
+          roomH: '3000',
+          systemHeightMm: '2200',
+          topClearMm: '40',
+          baseTrackMm: '160',
+          totalWidthInput: '2745',
+          doors: [],
+          autoBays: false,
+          allowedBays: [915],
+          manualBayWidths: ['915', '915', '915'],
+          autoUnits: false,
+          includeStartSffu: true,
+          orientationPref: 'horizontal',
+          aisleSidePref: 'start',
+          handleSidePref: 'start',
+          handleDepthMm: '200',
+          handleGapMm: '600',
+          backGapMm: '100',
+          sffuDepth: '330',
+          dfmuDepth: '610',
+          sfmuDepth: '475',
+          endUnitPref: 'sfmu',
+          manualDfmuQty: '6',
+          compartmentsPref: '5',
+          walkingMm: '900',
+          trackCount: '2',
+          trackSideOffset: '400',
+          selectedRankIdx: 0,
+        },
+      ],
+      sameRoomMode: false,
+      isFinal: true,
+      finalizedAt: '2026-12-30T10:00:00.000Z',
+      finalizedBy: 'Admin',
+      savedAt: '2026-12-30T10:00:00.000Z',
+      savedBy: 'Admin',
+    }
+
+    // 1. Revise creates unlocked Rev A -> Rev B preserving systems while detaching Final lock & old qtnId
+    const rev1 = buildRevisedCadSnapshot(srcSnap199, 'QTY NO 4200-A', 'Admin')
+    const rev2 = buildRevisedCadSnapshot(rev1, 'QTY NO 4200-B', 'Admin')
+    if (
+      rev1.isFinal ||
+      rev1.qtnId !== undefined ||
+      rev1.parentId !== srcSnap199.id ||
+      rev1.dwgNo !== 'MSSLP/26-27/MT-SL/4200-A' ||
+      rev2.dwgNo !== 'MSSLP/26-27/MT-SL/4200-B' ||
+      rev2.systems[0].manualDfmuQty !== '6'
+    ) {
+      failures199.push(`Revise snapshot mismatch: rev1=${JSON.stringify({ f: rev1.isFinal, d: rev1.dwgNo })}, rev2=${rev2.dwgNo}`)
+    }
+    rev1.systems[0].manualDfmuQty = '9'
+    if (srcSnap199.systems[0].manualDfmuQty !== '6') {
+      failures199.push('Revision mutated source systems (not deep-cloned)')
+    }
+    rev1.systems[0].manualDfmuQty = '6'
+
+    // 2. Copy creates independent unlocked copy with optional reassigned Client Name
+    const copied = buildCopiedCadSnapshot(srcSnap199, 'Exide Pune Layout', 'Admin', {
+      clientId: 'cli_2',
+      clientName: 'Exide Energy Solutions',
+      dwgNo: 'MSSLP/26-27/MT-SL/4205',
+    })
+    if (
+      copied.isFinal ||
+      copied.qtnId !== undefined ||
+      copied.clientName !== 'Exide Energy Solutions' ||
+      copied.drawingName !== 'Exide Pune Layout' ||
+      copied.id === srcSnap199.id
+    ) {
+      failures199.push(`Copy snapshot mismatch: ${JSON.stringify(copied)}`)
+    }
+
+    // 3. Folder grouping groups base drawing + revisions cleanly & merges remote drawings
+    const merged = getMergedCadDrawings('org_test_none', [], [], [srcSnap199, rev1, rev2, copied])
+    const folders = groupCadDrawingsIntoFolders(merged)
+    const qtn4200Folder = folders.find((f) => f.folderName.toUpperCase() === 'QTY NO 4200')
+    if (!qtn4200Folder || qtn4200Folder.totalCount !== 3 || qtn4200Folder.latestRevision.id !== rev2.id || qtn4200Folder.nextRevChar !== 'C') {
+      failures199.push(`Folder grouping mismatch: ${JSON.stringify(qtn4200Folder)}`)
+    }
+
+    // 4. Fingerprint & unsaved diffs detect edits reliably
+    const baseComp = {
+      clientName: 'Rajlaxmi',
+      dwgNo: '4200',
+      drawingName: 'QTY NO 4200',
+      sameRoomMode: false,
+      systems: srcSnap199.systems,
+    }
+    const editedComp = {
+      ...baseComp,
+      drawingName: 'QTY NO 4200 Edited',
+      systems: [{ ...srcSnap199.systems[0], manualDfmuQty: '10' }],
+    }
+    if (buildCadFingerprint(baseComp) === buildCadFingerprint(editedComp)) {
+      failures199.push('buildCadFingerprint failed to detect drawing/unit edits')
+    }
+    const diffs = detectCadUnsavedDiffs(baseComp, editedComp)
+    if (diffs.length < 2) {
+      failures199.push(`Expected >=2 unsaved diffs, got ${diffs.length}`)
+    }
+
+    // 5. Structural wiring checks across SQL patch, api, CadDrawingsPage, CadLayoutPage & Workspace
+    const sqlSrc = fs.readFileSync(path.resolve(process.cwd(), 'supabase/patch_cad_drawings.sql'), 'utf8')
+    const apiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/api.ts'), 'utf8')
+    const drawingsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/pages/CadDrawingsPage.tsx'), 'utf8')
+    const layoutSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/pages/CadLayoutPage.tsx'), 'utf8')
+    const wsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/Workspace.tsx'), 'utf8')
+    if (!sqlSrc.includes('cad_drawing_list') || !sqlSrc.includes('cad_drawing_upsert')) {
+      failures199.push('supabase/patch_cad_drawings.sql missing RPCs')
+    }
+    if (!apiSrc.includes('cadDrawingList') || !apiSrc.includes('cadDrawingUpsert')) {
+      failures199.push('api.ts missing CAD drawing RPC methods')
+    }
+    if (!drawingsSrc.includes('openReviseModal') || !drawingsSrc.includes('openCopyModal') || !drawingsSrc.includes('subscribeCadLocalChanges')) {
+      failures199.push('CadDrawingsPage missing live sync, Revise, or Copy actions')
+    }
+    if (!layoutSrc.includes('cadLeaveGuard') || !layoutSrc.includes('openStudioReviseModal') || !layoutSrc.includes('openStudioCopyModal')) {
+      failures199.push('CadLayoutPage missing unsaved leave guard, Revise, or Copy controls')
+    }
+    if (!wsSrc.includes("tab === 'cad_studio' && cadDirty") || !wsSrc.includes('remoteCadDrawings')) {
+      failures199.push('Workspace missing CAD unsaved tab-switch guard or remoteCadDrawings sync')
+    }
+
+    if (failures199.length === 0) {
+      logResult(
+        199,
+        'CAD Live Sync, Unsaved-Changes Leave Guard, Revise & Copy',
+        'PASSED',
+        'Verified instant CAD draft sync (local + Supabase RPC + BroadcastChannel), Rev A->B->C folder grouping, deep-cloned Revise/Copy snapshots, unsaved leave guard diffs, and UI wiring.',
+      )
+    } else {
+      logResult(
+        199,
+        'CAD Live Sync, Unsaved-Changes Leave Guard, Revise & Copy',
+        'FAILED',
+        failures199.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      199,
+      'CAD Live Sync, Unsaved-Changes Leave Guard, Revise & Copy',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

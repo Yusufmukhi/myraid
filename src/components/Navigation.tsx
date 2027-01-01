@@ -9,6 +9,7 @@ interface Props {
   org: Org
   currentProjectName?: string | null
   currentCadName?: string | null
+  cadDirty?: boolean
   projectCount?: number
   cadCount?: number
   sharedCount?: number
@@ -25,6 +26,7 @@ export function Navigation({
   org,
   currentProjectName,
   currentCadName,
+  cadDirty,
   projectCount,
   cadCount,
   sharedCount,
@@ -273,6 +275,7 @@ export function Navigation({
                 {currentCadName || '+ New Drawing'}
               </span>
             </div>
+            {cadDirty && <span className="dot amber-dot" title="Unsaved CAD changes" />}
           </button>
         )}
       </div>

@@ -19,7 +19,7 @@ import { api, invalidateProjectListCache, Member, mergeProjectLocks, Org, OrgNot
 import { DEFAULT_NAMED_CONSTANTS, Overrides, SheetData, Workbook } from '../lib/engine'
 import { inr, timeAgo, formatOrgDisplayName } from '../lib/format'
 import { cleanOverrides, extractTemplateDefaults, extractTemplateFormulaOverrides, extractC2CTemplateDefaults, extractC2CTemplateFormulaOverrides, summarize, filterCutToCutOverrides, filterCutToCutTemplateDefaults } from '../lib/model'
-import { buildOfficialQtnNo, buildRevisionSummary, formatInitialProjectName, formatPdfDate, getFiscalYear, parseRevision } from '../lib/revision'
+import { buildOfficialQtnNo, buildRevisionSummary, formatInitialProjectName, formatPdfDate, getFiscalYear, parseRevision, type ValueChange } from '../lib/revision'
 import { detectMultiSystemChanges } from '../lib/auditDiff'
 import { cleanCopiedText, fuzzyTextMatch } from '../lib/cleanText'
 import {
@@ -30,7 +30,7 @@ import {
   resolveProjectClientName,
   SavedClient,
 } from '../lib/clientDirectory'
-import { getMergedCadDrawings } from '../lib/cadStorage'
+import { getMergedCadDrawings, SavedCadSnapshot, subscribeCadLocalChanges } from '../lib/cadStorage'
 import { canStaffSeeOrder, isSpecialDiscountProject } from '../lib/orderWorkflow'
 import {
   getRecentProjectsForUser,
@@ -101,6 +101,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
   const hydratedProjectIdRef = useRef<string | null>(null)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const calculatorSaveRef = useRef<(() => Promise<boolean>) | null>(null)
+  const [cadDirty, setCadDirty] = useState(false)
+  const [cadUnsavedDiffs, setCadUnsavedDiffs] = useState<ValueChange[]>([])
+  const cadSaveRef = useRef<(() => Promise<boolean>) | null>(null)
+  const cadDiscardRef = useRef<(() => void) | null>(null)
+  const [remoteCadDrawings, setRemoteCadDrawings] = useState<SavedCadSnapshot[]>([])
   const [showWorkspaceUnsavedModal, setShowWorkspaceUnsavedModal] = useState(false)
   const [pendingTab, setPendingTab] = useState<NavTab | null>(null)
   const [worksheetsLoaded, setWorksheetsLoaded] = useState(false)
@@ -179,6 +184,26 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     setSidebarCollapsedDesktop(tab === 'cad_studio')
   }, [isAdminOrOwner, isRestrictedPortalRole, tab])
 
+  const loadRemoteCadDrawings = useCallback(() => {
+    if (!isAdminOrOwner || !session?.token || !org?.id) return
+    api.cadDrawingList(session.token, org.id, true)
+      .then((rows) => {
+        if (Array.isArray(rows) && rows.length > 0) {
+          setRemoteCadDrawings(rows as SavedCadSnapshot[])
+          setCadRefreshSeq((v) => v + 1)
+        }
+      })
+      .catch(() => {})
+  }, [isAdminOrOwner, session?.token, org?.id])
+
+  useEffect(() => {
+    loadRemoteCadDrawings()
+  }, [loadRemoteCadDrawings])
+
+  useEffect(() => {
+    return subscribeCadLocalChanges(org.id, () => setCadRefreshSeq((v) => v + 1))
+  }, [org.id])
+
   const handleTabSwitch = useCallback((newTab: NavTab) => {
     if (isRestrictedPortalRole && newTab !== 'order_pipeline') {
       toast(isFloorOperator ? 'Production accounts can only access Manufacturing Production.' : 'Office accounts can only access Order Pipeline.', 'err')
@@ -200,6 +225,12 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
       setShowWorkspaceUnsavedModal(true)
       return
     }
+    if (tab === 'cad_studio' && cadDirty && newTab !== 'cad_studio') {
+      toast('Please save your CAD drawing changes first', 'err')
+      setPendingTab(newTab)
+      setShowWorkspaceUnsavedModal(true)
+      return
+    }
     if (newTab !== 'calculator' && newTab !== 'details') {
       setJustCreatedProjectId(null)
       try {
@@ -209,7 +240,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     saveScrollPosition(`workspace_tab:${tab}`, mainRef.current)
     setTab(newTab)
     setNavOpen(false)
-  }, [isAdminOrOwner, isRestrictedPortalRole, isFloorOperator, tab, calculatorDirty, hasUnsavedChanges, toast])
+  }, [isAdminOrOwner, isRestrictedPortalRole, isFloorOperator, tab, calculatorDirty, hasUnsavedChanges, cadDirty, toast])
 
   useEffect(() => {
     restoreScrollPosition(`workspace_tab:${tab}`, mainRef.current)
@@ -660,9 +691,13 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
 
   useOrgSync(
     org.id,
-    ['projects', 'locks', 'clients', 'templates', 'members', 'org', 'business', 'activity'],
+    ['projects', 'locks', 'clients', 'cad_drawings', 'templates', 'members', 'org', 'business', 'activity'],
     (changed, meta) => {
       const s = new Set(changed)
+      if (s.has('cad_drawings')) {
+        loadRemoteCadDrawings()
+        setCadRefreshSeq((v) => v + 1)
+      }
       if (s.has('projects') || s.has('clients')) {
         const justSavedLocally = !meta?.isRemote && Date.now() - lastLocalProjectSaveAtRef.current < 1500
         if (!justSavedLocally) {
@@ -2510,10 +2545,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               isAdminOrOwner
                 ? (() => {
                     void cadRefreshSeq
-                    return getMergedCadDrawings(org.id, projects, savedClients).length
+                    return getMergedCadDrawings(org.id, projects, savedClients, remoteCadDrawings).length
                   })()
                 : undefined
             }
+            cadDirty={cadDirty}
             sharedCount={mySharedProjects.length}
             clientCount={savedClients.length}
             activeOrdersCount={
@@ -2786,6 +2822,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               wb={baseWb}
               projects={projects}
               savedClients={savedClients}
+              remoteDrawings={remoteCadDrawings}
               refreshSeq={cadRefreshSeq}
               onOpenDrawing={(cadId, qtnId) => handleOpenInCadStudio(qtnId, cadId)}
               onOpenProject={handleOpenProject}
@@ -2794,6 +2831,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 handleTabSwitch('cad_studio')
               }}
               onDrawingsChanged={() => setCadRefreshSeq((v) => v + 1)}
+              onRefreshRemoteDrawings={loadRemoteCadDrawings}
             />
           )}
 
@@ -2806,11 +2844,18 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               currentProject={currentProject}
               savedClients={savedClients}
               templates={availableTemplates}
+              remoteDrawings={remoteCadDrawings}
               launchTarget={cadLaunchTarget}
               onOpenProject={handleOpenProject}
               onCreateQuotationFromCad={handleCreateQuotationFromCad}
               onNavigateDrawings={() => handleTabSwitch('cad_drawings')}
               onActiveCadChange={setCurrentCadName}
+              onDirtyChange={(dirty, diffs) => {
+                setCadDirty(dirty)
+                setCadUnsavedDiffs(diffs)
+              }}
+              cadSaveRef={cadSaveRef}
+              cadDiscardRef={cadDiscardRef}
               onDrawingsChanged={() => setCadRefreshSeq((v) => v + 1)}
               onProjectsChanged={() => loadProjects(undefined, { silent: true })}
               sidebarHidden={sidebarCollapsedDesktop}
@@ -3704,7 +3749,18 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
               <button type="button" className="btn ghost xs" onClick={() => { setShowWorkspaceUnsavedModal(false); setPendingTab(null) }}>✕</button>
             </div>
             <div className="dialog-body" style={{ padding: '14px 18px', color: '#475569', fontSize: 13, lineHeight: 1.5 }}>
-              You have unsaved edits in this calculation. Leaving without saving will discard those edits.
+              {tab === 'cad_studio'
+                ? 'You have unsaved changes in this CAD drawing. Leaving without saving will discard those unsaved edits.'
+                : 'You have unsaved edits in this calculation. Leaving without saving will discard those edits.'}
+              {tab === 'cad_studio' && cadUnsavedDiffs.length > 0 && (
+                <div style={{ marginTop: 10, maxHeight: 150, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 6, background: '#f8fafc', padding: '6px 10px', fontSize: 11.5 }}>
+                  {cadUnsavedDiffs.map((d) => (
+                    <div key={d.key} style={{ padding: '2px 0', borderBottom: '1px solid #eef2f7' }}>
+                      <strong>{d.label}:</strong> <span className="muted">{String(d.oldVal)}</span> → <strong>{String(d.newVal)}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="dialog-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 18px', background: '#ffffff', borderTop: '1px solid #e2e8f0' }}>
               <button
@@ -3722,7 +3778,11 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 className="btn ghost sm"
                 style={{ border: '1px solid #cbd5e1', color: '#334155' }}
                 onClick={() => {
-                  if (tab === 'details' && lastSavedProjectSnapshotRef.current) {
+                  if (tab === 'cad_studio') {
+                    cadDiscardRef.current?.()
+                    setCadDirty(false)
+                    setCadUnsavedDiffs([])
+                  } else if (tab === 'details' && lastSavedProjectSnapshotRef.current) {
                     const reverted = JSON.parse(JSON.stringify(lastSavedProjectSnapshotRef.current))
                     setCurrentProject(reverted)
                     baseWb.setOverrides(reverted.inputs || {})
@@ -3744,7 +3804,18 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
                 type="button"
                 className="btn primary sm"
                 onClick={async () => {
-                  if (tab === 'details' && currentProject) {
+                  if (tab === 'cad_studio' && cadSaveRef.current) {
+                    const ok = await cadSaveRef.current()
+                    if (ok) {
+                      setCadDirty(false)
+                      setShowWorkspaceUnsavedModal(false)
+                      if (pendingTab) {
+                        setTab(pendingTab)
+                        setPendingTab(null)
+                        setNavOpen(false)
+                      }
+                    }
+                  } else if (tab === 'details' && currentProject) {
                     const ok = await saveProjectToServer(currentProject, true)
                     if (ok) {
                       setShowWorkspaceUnsavedModal(false)
