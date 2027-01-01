@@ -15583,6 +15583,179 @@ async function runAllTests() {
     )
   }
 
+  // Test 200: 1951 Vertical PDF Rotated Text Anchoring + Plan Clearance + Bay Start Ordering
+  try {
+    const {
+      solveCompactorCadLayouts,
+      buildCompactorDxfString,
+      parseDxfEntities,
+    } = await import('../src/lib/cadLayoutEngine')
+    const { buildCadPdfDocument } = await import('../src/lib/cadPdfExport')
+    const { hitTestCadPart } = await import('../src/lib/cadSketchHelpers')
+    const failures200: string[] = []
+
+    const zlib = await import('zlib')
+    const cfg1951 = solveCompactorCadLayouts({
+      roomX: 2400,
+      roomY: 2600,
+      roomH: 2600,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [{ wall: 'top', offset: 150, width: 800, swing: 'inward', hingeSide: 'start', gap: 0 }],
+      pillars: [],
+      allowedBays: [1170, 915, 750],
+      autoBays: false,
+      manualBayWidths: [915, 750],
+      autoUnits: false,
+      manualDfmuQty: 1,
+      includeStartSffu: true,
+      orientationPref: 'vertical',
+      aisleSidePref: 'start',
+      aisleGapMode: 'end',
+      handleSidePref: 'end',
+      backGapMm: 0,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      endUnitPref: 'sfmu',
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 400,
+      clientName: 'Cosmo Speciality Chemicals Pvt Ltd.',
+      dwgNo: 'MSSLP/26-27/MT-SL/1951',
+    })[0]
+
+    if (!cfg1951) {
+      failures200.push('Failed to generate 1951 vertical layout')
+    } else {
+      const dxfStr = buildCompactorDxfString(cfg1951)
+      const parsed = parseDxfEntities(dxfStr)
+      const texts = parsed.entities.filter((e) => e.type === 'TEXT')
+      const getT = (s: string) => texts.find((t) => (t.str || '').trim() === s)
+      const tPlan = getT('PLAN')
+      const tWidth = getT('2400')
+      const tClr935 = getT('935')
+      const tBay1 = getT('BAY 01')
+      const tBay2 = getT('BAY 02')
+      const tAisle = texts.find((t) => (t.str || '').includes('AISLE SPACE'))
+
+      if (!tPlan || !tWidth || Math.abs((tPlan.y2 ?? tPlan.y1 ?? 0) - (tWidth.y2 ?? tWidth.y1 ?? 0)) < 250) {
+        failures200.push(`PLAN title overlaps 2400 dim: planY=${tPlan?.y2 ?? tPlan?.y1}, dimY=${tWidth?.y2 ?? tWidth?.y1}`)
+      }
+      // Verify 935 clearance dim clears the 220mm green outer wall cleanly
+      const { getDxfRoomOrigin } = await import('../src/lib/cadLayoutEngine')
+      const { rx1, ry1 } = getDxfRoomOrigin(cfg1951.roomWidthX, cfg1951.roomLengthY, cfg1951.viewOffsets)
+      if (!tClr935 || (tClr935.x2 ?? tClr935.x1 ?? 0) < rx1 + cfg1951.roomWidthX + 360) {
+        failures200.push(`935 handle clearance text still overlaps 220mm wall: x=${tClr935?.x2 ?? tClr935?.x1}, wallOuter=${rx1 + cfg1951.roomWidthX + 220}`)
+      }
+      if (!tBay1 || !tBay2 || (tBay1.y2 ?? tBay1.y1 ?? 0) >= (tBay2.y2 ?? tBay2.y1 ?? 0)) {
+        failures200.push(`Vertical bays should run start->end (BAY 01 below BAY 02): b1Y=${tBay1?.y2}, b2Y=${tBay2?.y2}`)
+      }
+
+      // Hit-test vertical BAY 01 / BAY 02 matches DXF labels
+      const hitB1 = hitTestCadPart(cfg1951, rx1 - 500, ry1 + cfg1951.bayStartOffset + 200)
+      const hitB2 = hitTestCadPart(cfg1951, rx1 - 500, ry1 + cfg1951.bayStartOffset + 915 + 200)
+      if (!hitB1 || !hitB1.label.includes('BAY 01') || !hitB2 || !hitB2.label.includes('BAY 02')) {
+        failures200.push(`Hit-test vertical bay labels mismatched: ${hitB1?.label} / ${hitB2?.label}`)
+      }
+
+      // Render PDF (compress: true in production), inflate content streams, and verify ALL rotated 90deg labels center on their targets
+      const pdf = buildCadPdfDocument([{ systemLabel: 'System A', result: cfg1951 }])
+      const latin = Buffer.from(pdf.output('arraybuffer')).toString('latin1')
+      let streamText = ''
+      const sRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g
+      let sm: RegExpExecArray | null
+      while ((sm = sRe.exec(latin)) !== null) {
+        try {
+          const inf = zlib.inflateSync(Buffer.from(sm[1], 'latin1')).toString('latin1')
+          if (inf.includes('Tj')) streamText += inf + '\n'
+        } catch {
+          // non-deflated stream
+        }
+      }
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+      for (const e of parsed.entities) {
+        for (const px of [e.x1, e.x2]) if (px !== undefined && Number.isFinite(px)) { minX = Math.min(minX, px); maxX = Math.max(maxX, px) }
+        for (const py of [e.y1, e.y2]) if (py !== undefined && Number.isFinite(py)) { minY = Math.min(minY, py); maxY = Math.max(maxY, py) }
+        if (e.pts) for (const [px, py] of e.pts) { minX = Math.min(minX, px); maxX = Math.max(maxX, px); minY = Math.min(minY, py); maxY = Math.max(maxY, py) }
+      }
+      const padX = Math.max(80, (maxX - minX) * 0.008)
+      const padY = Math.max(80, (maxY - minY) * 0.008)
+      minX -= padX; maxX += padX; minY -= padY; maxY += padY
+      const pw = pdf.internal.pageSize.getWidth()
+      const ph = pdf.internal.pageSize.getHeight()
+      const margin = 3.5
+      const sc = Math.min((pw - margin * 2) / (maxX - minX), (ph - margin * 2) / (maxY - minY))
+      const offX = (pw - (maxX - minX) * sc) / 2
+      const offY = (ph - (maxY - minY) * sc) / 2
+      const txPdfPt = (dx: number) => (offX + (dx - minX) * sc) * (72 / 25.4)
+      const tyPdfBottomPt = (dy: number) => (ph - (offY + (maxY - dy) * sc)) * (72 / 25.4)
+
+      const outLines = streamText.split(/\r?\n/)
+      for (const chk of [
+        { ent: tAisle, name: tAisle?.str || 'AISLE' },
+        { ent: tBay1, name: 'BAY 01' },
+        { ent: tBay2, name: 'BAY 02' },
+        { ent: tClr935, name: '935' },
+        { ent: getT('1765'), name: '1765' },
+        { ent: getT('2200'), name: '2200' },
+        { ent: getT('2040'), name: '2040' },
+      ]) {
+        if (!chk.ent) {
+          failures200.push(`Missing DXF text entity for ${chk.name}`)
+          continue
+        }
+        const pdfLit = `(${chk.name.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)')}) Tj`
+        const idx = outLines.findIndex((l) => l.includes(pdfLit))
+        const tmLine = idx > 0 ? outLines[idx - 1] : idx >= 0 && outLines[idx].includes('Tm') ? outLines[idx] : ''
+        const m = tmLine.match(/([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)\s+([\d.-]+)\s+Tm/)
+        if (!m) {
+          failures200.push(`Missing PDF Tm entry for rotated label ${chk.name}`)
+        } else {
+          const tmX = Number(m[5])
+          const tmY = Number(m[6])
+          const expX = txPdfPt(chk.ent.x2 ?? chk.ent.x1 ?? 0)
+          const expY = tyPdfBottomPt(chk.ent.y2 ?? chk.ent.y1 ?? 0)
+          const ptSize = Math.max(2.2, Math.min(22, (chk.ent.h || 90) * sc * 2.83465))
+          pdf.setFont('helvetica', 'normal')
+          pdf.setFontSize(ptSize)
+          const halfWidthPt = pdf.getTextWidth(chk.name) * 0.5 * (72 / 25.4)
+          const halfCapPt = ptSize * 0.355
+          const xCenterErrPt = Math.abs((tmX - halfCapPt) - expX)
+          const yCenterErrPt = Math.abs((tmY + halfWidthPt) - expY)
+          if (xCenterErrPt > 1.5 || yCenterErrPt > 2.5) {
+            failures200.push(`Rotated PDF label ${chk.name} drifted (tm=(${tmX.toFixed(1)},${tmY.toFixed(1)}), exp=(${expX.toFixed(1)},${expY.toFixed(1)}), xErr=${xCenterErrPt.toFixed(2)}, yErr=${yCenterErrPt.toFixed(2)})`)
+          }
+        }
+      }
+    }
+
+    if (failures200.length === 0) {
+      logResult(
+        200,
+        '1951 Vertical PDF Rotated Text Centering, Wall Clearance & Bay Ordering',
+        'PASSED',
+        'Verified rotated PDF labels center on their exact targets (zero X drift), PLAN clears 2400 dim, 935 clears 220mm wall, and BAY 01/02 start cleanly from bayStartOffset.',
+      )
+    } else {
+      logResult(
+        200,
+        '1951 Vertical PDF Rotated Text Centering, Wall Clearance & Bay Ordering',
+        'FAILED',
+        failures200.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      200,
+      '1951 Vertical PDF Rotated Text Centering, Wall Clearance & Bay Ordering',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

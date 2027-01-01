@@ -249,11 +249,25 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
         pdf.setFont(fontStyle.family === 'serif' ? 'times' : 'helvetica', fontStyle.bold ? 'bold' : 'normal')
         pdf.setFontSize(ptSize)
         const cleanStr = e.str.replace(/%%p/gi, '±').replace(/%%d/gi, '°').replace(/%%c/gi, 'Ø')
-        pdf.text(cleanStr, tx(rawX), ty(rawY), {
-          align: e.hAlign === 1 ? 'center' : e.hAlign === 2 ? 'right' : 'left',
-          baseline: 'middle',
-          angle: e.a1 || 0,
-        })
+        const angle = e.a1 || 0
+        const px = tx(rawX)
+        const py = ty(rawY)
+        if (Math.abs(angle) > 0.01) {
+          // jsPDF subtracts align width in unrotated X before applying rotation, drifting every rotated label;
+          // compute the exact rotated baseline-left anchor directly so PDF and Canvas match cleanly.
+          const wMm = pdf.getTextWidth(cleanStr)
+          const capHalfMm = (ptSize / 2.83464567) * 0.355
+          const dxBase = e.hAlign === 1 ? wMm * 0.5 : e.hAlign === 2 ? wMm : 0
+          const rad = (angle * Math.PI) / 180
+          const ax = px - dxBase * Math.cos(rad) + capHalfMm * Math.sin(rad)
+          const ay = py + dxBase * Math.sin(rad) + capHalfMm * Math.cos(rad)
+          pdf.text(cleanStr, ax, ay, { angle })
+        } else {
+          pdf.text(cleanStr, px, py, {
+            align: e.hAlign === 1 ? 'center' : e.hAlign === 2 ? 'right' : 'left',
+            baseline: 'middle',
+          })
+        }
       }
     }
   })

@@ -4276,7 +4276,7 @@ export function buildCompactorDxfString(
           const hClrVal = Math.round(hcX2 - hcX1)
           if (hClrVal >= 200) {
             const hcOrigY = baysOnTop ? ry1 : ry2
-            const hcDimY = baysOnTop ? ry1 - 360 : ry2 + 230
+            const hcDimY = baysOnTop ? ry1 - 360 : ry2 + 360
             dxf.dimH(hcX1, hcX2, hcOrigY, hcDimY, String(hClrVal), 'DIMENSIONS', 90, 1)
             const hTipClrX1 = sCfg.handleSide === 'start' ? rx1 : bx1 + Math.min(220, sCfg.handleDepthMm)
             const hTipClrX2 = sCfg.handleSide === 'start' ? bx0 - Math.min(220, sCfg.handleDepthMm) : rx2
@@ -4291,10 +4291,10 @@ export function buildCompactorDxfString(
         } else {
           dxf.dimV(unitDimOriginX, totalDepthDimX, ry1, ry2, String(sCfg.roomLengthY), 'DIMENSIONS', 120, 1)
         }
-        const bayLabelY = bayOrigY + bayDirY * (sCfg.hasRoom ? 325 : 125)
-        const bayDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 505 : 305)
-        const spanDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 715 : 515)
-        const trackDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 915 : 715)
+        const bayLabelY = bayOrigY + bayDirY * (sCfg.hasRoom ? 355 : 125)
+        const bayDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 535 : 305)
+        const spanDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 745 : 515)
+        const trackDimY = bayOrigY + bayDirY * (sCfg.hasRoom ? 945 : 715)
         for (let b = 0; b < sNumBays; b++) {
           const x1 = bx0 + sBayCum[b]
           const x2 = bx0 + sBayCum[b + 1]
@@ -4436,7 +4436,7 @@ export function buildCompactorDxfString(
           const hcY2 = sCfg.handleSide === 'start' ? by0 : ry2
           if (Math.round(hcY2 - hcY1) >= 200) {
             const hcOrigX = baysOnRight ? rx1 : rx2
-            const hcDimX = baysOnRight ? rx1 - 360 : rx2 + 230
+            const hcDimX = baysOnRight ? rx1 - 360 : rx2 + 360
             dxf.dimV(hcOrigX, hcDimX, hcY1, hcY2, String(Math.round(hcY2 - hcY1)), 'DIMENSIONS', 90, 1)
           }
           dxf.dimH(rx1, rx2, unitDimOriginY, totalWidthDimY, String(sCfg.roomWidthX), 'DIMENSIONS', 125, 1)
@@ -4444,10 +4444,10 @@ export function buildCompactorDxfString(
         } else {
           dxf.dimH(rx1, rx2, unitDimOriginY, totalWidthDimY, String(sCfg.roomWidthX), 'DIMENSIONS', 120, 1)
         }
-        const bayLabelX = bayOrigX + bayDirX * (sCfg.hasRoom ? 325 : 125)
-        const bayDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 505 : 305)
-        const spanDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 715 : 515)
-        const trackDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 915 : 715)
+        const bayLabelX = bayOrigX + bayDirX * (sCfg.hasRoom ? 355 : 125)
+        const bayDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 535 : 305)
+        const spanDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 745 : 515)
+        const trackDimX = bayOrigX + bayDirX * (sCfg.hasRoom ? 945 : 715)
         for (let b = 0; b < sNumBays; b++) {
           const y1 = by0 + sBayCum[b]
           const y2 = by0 + sBayCum[b + 1]
@@ -4457,7 +4457,9 @@ export function buildCompactorDxfString(
         dxf.dimV(bayOrigX, spanDimX, by0, by1, String(sSpan), 'DIMENSIONS', 110, 1)
         dxf.dimV(bayOrigX, trackDimX, trStart, trEnd, String(sTrackTotal), 'DIMENSIONS', 115, 1)
         planCenterX = rx1 + sCfg.roomWidthX / 2
-        planTitleY = sCfg.hasRoom ? Math.min(ry1 - wallT - 540, by0 - 720) : by0 - 720
+        planTitleY = sCfg.hasRoom
+          ? Math.min(depthOnTop ? ry1 - wallT - 540 : ry1 - 1220, by0 - 720)
+          : Math.min(unitDimOriginY - (depthOnTop ? 720 : 1220), by0 - 720)
       }
     }
   }

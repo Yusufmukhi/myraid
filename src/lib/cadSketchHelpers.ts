@@ -378,7 +378,7 @@ export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y
         const byA = cfg.bayStartOffset + bayCum[bi]
         const byB = cfg.bayStartOffset + bayCum[bi + 1]
         if (ry >= byA && ry <= byB) {
-          return { kind: 'bay', bayIndex: bi, label: `BAY 0${cfg.bayWidths.length - bi} (${cfg.bayWidths[bi]} mm)`, box: { x1: rx1, y1: ry1 + byA, x2: rx1 + cfg.roomWidthX, y2: ry1 + byB } }
+          return { kind: 'bay', bayIndex: bi, label: `BAY 0${bi + 1} (${cfg.bayWidths[bi]} mm)`, box: { x1: rx1, y1: ry1 + byA, x2: rx1 + cfg.roomWidthX, y2: ry1 + byB } }
         }
       }
     }
