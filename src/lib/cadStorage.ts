@@ -61,6 +61,8 @@ export interface CadSystemState {
   dfmuDepth: string
   sfmuDepth: string
   unitFaceDepths?: Record<string, { f1?: number; f2?: number }>
+  unitTextSizes?: Record<string, number>
+  planLabelSizeMm?: string
   endUnitPref: EndUnitPref
   manualDfmuQty: string
   compartmentsPref: string

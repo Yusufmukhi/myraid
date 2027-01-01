@@ -295,6 +295,8 @@ export interface CompactorCadParams {
   dfmuDepth: number
   sfmuDepth?: number
   unitFaceDepths?: Record<string, { f1?: number; f2?: number }>
+  unitTextSizes?: Record<string, number>
+  planLabelSizeMm?: number
   includeStartSffu?: boolean
   endUnitPref: EndUnitPref
   manualDfmuQty: number
@@ -438,6 +440,8 @@ export interface CompactorCadResult {
   trackLengthExtraMm?: number
   dashedElevation?: boolean
   trackOffsets: number[]
+  unitTextSizes?: Record<string, number>
+  planLabelSizeMm?: number
   sketchEntities?: CadSketchEntity[]
   extraNotes?: string[]
   viewOffsets?: CadViewOffsets
@@ -1847,6 +1851,8 @@ function solveCandidate(
       trackLengthExtraMm: params.trackLengthExtraMm ?? 0,
       dashedElevation: params.dashedElevation,
       trackOffsets: [],
+      unitTextSizes: params.unitTextSizes,
+      planLabelSizeMm: params.planLabelSizeMm,
       sketchEntities: params.sketchEntities,
       extraNotes: params.extraNotes,
       viewOffsets: params.viewOffsets,
@@ -2533,6 +2539,8 @@ function solveCandidate(
     trackLengthExtraMm: Math.round(Number(params.trackLengthExtraMm ?? 0)),
     dashedElevation: params.dashedElevation,
     trackOffsets,
+    unitTextSizes: params.unitTextSizes,
+    planLabelSizeMm: params.planLabelSizeMm,
     sketchEntities: params.sketchEntities,
     extraNotes: params.extraNotes,
     viewOffsets: params.viewOffsets,
@@ -4068,13 +4076,20 @@ export function buildCompactorDxfString(
             : Math.min(sBackCap, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))))
         : (sCfg.handleSide === 'end' ? (sHandleCap <= 0 ? sBackCap : sHandleCap) : sBackCap)
     const sTrackTotal = sSpan + sOverStart + sOverEnd
-    const fitPlanLabelHeight = (txt: string, availSpan: number, availDepth: number, baseH: number, hasSideDim = false) => {
-      const padSpan = hasSideDim ? Math.min(280, availSpan * 0.31) : Math.min(140, availSpan * 0.16)
+    const fitPlanLabelHeight = (txt: string, availSpan: number, availDepth: number, baseH: number, hasSideDim = false, explicitH?: number) => {
+      if (explicitH && explicitH >= 30) {
+        return Math.max(30, Math.min(260, Math.round(explicitH)))
+      }
+      if (sCfg.planLabelSizeMm && sCfg.planLabelSizeMm >= 30) {
+        return Math.max(30, Math.min(260, Math.round(sCfg.planLabelSizeMm)))
+      }
+      const padSpan = hasSideDim ? Math.min(150, availSpan * 0.18) : Math.min(80, availSpan * 0.10)
       const maxW = Math.max(200, availSpan - padSpan)
-      const bySpan = maxW / Math.max(4, txt.length * 0.68)
-      const byDepth = Math.max(42, (availDepth - 60) * 0.45)
-      return Math.max(42, Math.min(baseH, Math.floor(bySpan), Math.floor(byDepth)))
+      const bySpan = maxW / Math.max(4, txt.length * 0.58)
+      const byDepth = Math.max(48, (availDepth - 50) * 0.48)
+      return Math.max(48, Math.min(baseH, Math.floor(bySpan), Math.floor(byDepth)))
     }
+    const getExplicitTextSize = (key: string) => sCfg.unitTextSizes?.[key]
     const sysTag = sCfg.systemLabel?.trim()
       ? sCfg.systemLabel.trim().slice(0, 12).toUpperCase()
       : String.fromCharCode(65 + sIdx)
@@ -4222,7 +4237,7 @@ export function buildCompactorDxfString(
           drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0, sCfg.handleDepthMm)
         }
         const hasSideDimH = pu.unit.faces > 1 && (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU')
-        const lblH = fitPlanLabelHeight(pu.label, sSpan, uH, 110, hasSideDimH)
+        const lblH = fitPlanLabelHeight(pu.label, sSpan, uH, 110, hasSideDimH, getExplicitTextSize(pu.label))
         dxf.text(bx0 + sSpan * 0.5, uY1 + uH / 2, pu.label, lblH, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
       }
 
@@ -4231,7 +4246,7 @@ export function buildCompactorDxfString(
         const ay1 = ry1 + ab.y1
         const ay2 = ry1 + ab.y2
         const aisleStrH = `AISLE SPACE (${ab.width})`
-        dxf.text(bx0 + sSpan * 0.5, (ay1 + ay2) * 0.5, aisleStrH, fitPlanLabelHeight(aisleStrH, sSpan, ab.width, 115, false), 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
+        dxf.text(bx0 + sSpan * 0.5, (ay1 + ay2) * 0.5, aisleStrH, fitPlanLabelHeight(aisleStrH, sSpan, ab.width, 115, false, getExplicitTextSize('AISLE')), 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
       }
 
       const hTipX = sCfg.handleSide === 'start' ? bx0 - Math.min(220, sCfg.handleDepthMm) : bx1 + Math.min(220, sCfg.handleDepthMm)
@@ -4312,7 +4327,8 @@ export function buildCompactorDxfString(
         for (let b = 0; b < sNumBays; b++) {
           const x1 = bx0 + sBayCum[b]
           const x2 = bx0 + sBayCum[b + 1]
-          dxf.text((x1 + x2) / 2, bayLabelY, `BAY 0${b + 1}`, 92, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+          const bayTxtH = getExplicitTextSize('BAY') || 92
+          dxf.text((x1 + x2) / 2, bayLabelY, `BAY 0${b + 1}`, bayTxtH, 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
           dxf.dimH(x1, x2, bayOrigY, bayDimY, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
         }
         dxf.dimH(bx0, bx1, bayOrigY, spanDimY, String(sSpan), 'DIMENSIONS', 110, 1)
@@ -4382,7 +4398,7 @@ export function buildCompactorDxfString(
           drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY, sCfg.handleDepthMm)
         }
         const hasSideDimV = pu.unit.faces > 1 && (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU')
-        const lblV = fitPlanLabelHeight(pu.label, sSpan, uW, 110, hasSideDimV)
+        const lblV = fitPlanLabelHeight(pu.label, sSpan, uW, 110, hasSideDimV, getExplicitTextSize(pu.label))
         dxf.text(uX1 + uW / 2, by0 + sSpan * 0.5, pu.label, lblV, 'TEXT', { color: 1, rotation: 90, hAlign: 1, vAlign: 2 })
       }
 
@@ -4391,7 +4407,7 @@ export function buildCompactorDxfString(
         const ax1 = rx1 + ab.x1
         const ax2 = rx1 + ab.x2
         const aisleStrV = `AISLE SPACE (${ab.width})`
-        dxf.text((ax1 + ax2) * 0.5, by0 + sSpan * 0.5, aisleStrV, fitPlanLabelHeight(aisleStrV, sSpan, ab.width, 115, false), 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
+        dxf.text((ax1 + ax2) * 0.5, by0 + sSpan * 0.5, aisleStrV, fitPlanLabelHeight(aisleStrV, sSpan, ab.width, 115, false, getExplicitTextSize('AISLE')), 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
       }
 
       const hTipY = sCfg.handleSide === 'start' ? by0 - Math.min(220, sCfg.handleDepthMm) : by1 + Math.min(220, sCfg.handleDepthMm)
@@ -4468,7 +4484,8 @@ export function buildCompactorDxfString(
         for (let b = 0; b < sNumBays; b++) {
           const y1 = by0 + sBayCum[b]
           const y2 = by0 + sBayCum[b + 1]
-          dxf.text(bayLabelX, (y1 + y2) / 2, `BAY 0${b + 1}`, 92, 'TEXT', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+          const bayTxtV = getExplicitTextSize('BAY') || 92
+          dxf.text(bayLabelX, (y1 + y2) / 2, `BAY 0${b + 1}`, bayTxtV, 'TEXT', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
           dxf.dimV(bayOrigX, bayDimX, y1, y2, String(sBayWidths[b]), 'DIMENSIONS', 100, 1)
         }
         dxf.dimV(bayOrigX, spanDimX, by0, by1, String(sSpan), 'DIMENSIONS', 110, 1)

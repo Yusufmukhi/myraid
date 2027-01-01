@@ -244,6 +244,8 @@ function buildParamsForSystem(
     dfmuDepth: Math.max(200, parseNum(sys.dfmuDepth, 610)),
     sfmuDepth: Math.max(150, parseNum(sys.sfmuDepth, 475)),
     unitFaceDepths: sys.unitFaceDepths,
+    unitTextSizes: sys.unitTextSizes,
+    planLabelSizeMm: sys.planLabelSizeMm && Number(sys.planLabelSizeMm) >= 30 ? Math.min(260, Math.round(Number(sys.planLabelSizeMm))) : undefined,
     endUnitPref: sys.endUnitPref,
     manualDfmuQty: Math.max(0, Math.round(parseNum(sys.manualDfmuQty, 3))),
     compartmentsPref,
@@ -5503,6 +5505,55 @@ export function CadLayoutPage({
                   />
                 </label>
               </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, borderTop: '1px solid #e2e8f0', paddingTop: 8 }}>
+                <span style={{ ...captionStyle, color: '#0f172a' }}>Plan Text Size (mm)</span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ fontSize: 11, padding: '1px 7px' }}
+                    onClick={() => {
+                      const cur = Number(activeSys.planLabelSizeMm || 85) || 85
+                      updateActiveSys({ planLabelSizeMm: String(Math.max(35, cur - 10)) })
+                    }}
+                  >
+                    −
+                  </button>
+                  <input
+                    className="cad-input font-mono"
+                    type="number"
+                    min={30}
+                    max={260}
+                    step={5}
+                    placeholder="Auto"
+                    style={{ width: 66, height: 26, textAlign: 'center', fontSize: 11.5 }}
+                    value={activeSys.planLabelSizeMm ?? ''}
+                    onChange={(e) => updateActiveSys({ planLabelSizeMm: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className="btn ghost xs"
+                    style={{ fontSize: 11, padding: '1px 7px' }}
+                    onClick={() => {
+                      const cur = Number(activeSys.planLabelSizeMm || 85) || 85
+                      updateActiveSys({ planLabelSizeMm: String(Math.min(260, cur + 10)) })
+                    }}
+                  >
+                    +
+                  </button>
+                  {(activeSys.planLabelSizeMm || (activeSys.unitTextSizes && Object.keys(activeSys.unitTextSizes).length > 0)) && (
+                    <button
+                      type="button"
+                      className="btn ghost xs"
+                      style={{ fontSize: 10, padding: '1px 6px' }}
+                      onClick={() => updateActiveSys({ planLabelSizeMm: undefined, unitTextSizes: undefined })}
+                      title="Reset Plan unit & aisle label sizes back to Auto"
+                    >
+                      Auto
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
             </>
             )}
@@ -6243,6 +6294,50 @@ export function CadLayoutPage({
                           }}
                         />
                       </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Bay Text (mm):
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() => {
+                            const cur = activeSys.unitTextSizes?.BAY ?? 92
+                            updateActiveSys({ unitTextSizes: { ...(activeSys.unitTextSizes || {}), BAY: Math.max(30, cur - 10) } })
+                          }}
+                        >
+                          −
+                        </button>
+                        <input
+                          type="number"
+                          min={30}
+                          max={240}
+                          step={5}
+                          placeholder="92"
+                          className="cad-input font-mono"
+                          style={{ width: 52, height: 22, padding: '1px 4px', fontSize: 11, textAlign: 'center' }}
+                          value={activeSys.unitTextSizes?.BAY !== undefined ? String(activeSys.unitTextSizes.BAY) : ''}
+                          onChange={(e) => {
+                            const n = Math.round(Number(e.target.value))
+                            updateActiveSys((prev) => {
+                              const next = { ...(prev.unitTextSizes || {}) }
+                              if (!e.target.value.trim() || !Number.isFinite(n) || n < 30) delete next.BAY
+                              else next.BAY = Math.min(260, n)
+                              return { ...prev, unitTextSizes: Object.keys(next).length ? next : undefined }
+                            })
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() => {
+                            const cur = activeSys.unitTextSizes?.BAY ?? 92
+                            updateActiveSys({ unitTextSizes: { ...(activeSys.unitTextSizes || {}), BAY: Math.min(260, cur + 10) } })
+                          }}
+                        >
+                          +
+                        </button>
+                      </label>
                     </>
                   )}
                   {selectedCadPart.kind === 'unit' && chosen && (() => {
@@ -6251,6 +6346,8 @@ export function CadLayoutPage({
                     const isDouble = pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU'
                     const curF1 = pu.unit.faceDepths?.[0] ?? Math.round(isDouble ? pu.depth / 2 : pu.depth)
                     const curF2 = pu.unit.faceDepths?.[1] ?? Math.round(pu.depth - curF1)
+                    const renderedTxt = parsed.entities.find((e) => e.type === 'TEXT' && e.str === pu.label)
+                    const curTxtH = activeSys.unitTextSizes?.[pu.label] ?? Math.round(renderedTxt?.h || 80)
                     return (
                       <>
                         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -6293,6 +6390,83 @@ export function CadLayoutPage({
                             />
                           </label>
                         )}
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          Text Size:
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            style={{ fontSize: 10, padding: '1px 5px' }}
+                            onClick={() =>
+                              updateActiveSys({
+                                unitTextSizes: {
+                                  ...(activeSys.unitTextSizes || {}),
+                                  [pu.label]: Math.max(30, curTxtH - 10),
+                                },
+                              })
+                            }
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            min={30}
+                            max={260}
+                            step={5}
+                            className="cad-input font-mono"
+                            style={{ width: 52, height: 22, padding: '1px 4px', fontSize: 11, textAlign: 'center' }}
+                            placeholder={String(curTxtH)}
+                            value={activeSys.unitTextSizes?.[pu.label] !== undefined ? String(activeSys.unitTextSizes[pu.label]) : ''}
+                            onChange={(e) => {
+                              const n = Math.round(Number(e.target.value))
+                              updateActiveSys((prev) => {
+                                const next = { ...(prev.unitTextSizes || {}) }
+                                if (!e.target.value.trim() || !Number.isFinite(n) || n < 30) delete next[pu.label]
+                                else next[pu.label] = Math.min(260, n)
+                                return { ...prev, unitTextSizes: Object.keys(next).length ? next : undefined }
+                              })
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            style={{ fontSize: 10, padding: '1px 5px' }}
+                            onClick={() =>
+                              updateActiveSys({
+                                unitTextSizes: {
+                                  ...(activeSys.unitTextSizes || {}),
+                                  [pu.label]: Math.min(260, curTxtH + 10),
+                                },
+                              })
+                            }
+                          >
+                            +
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            style={{ fontSize: 10, padding: '1px 5px' }}
+                            title="Apply this text size to ALL units in this system"
+                            onClick={() => updateActiveSys({ planLabelSizeMm: String(curTxtH), unitTextSizes: undefined })}
+                          >
+                            All
+                          </button>
+                          {activeSys.unitTextSizes?.[pu.label] !== undefined && (
+                            <button
+                              type="button"
+                              className="btn ghost xs"
+                              style={{ fontSize: 10, padding: '1px 5px' }}
+                              onClick={() =>
+                                updateActiveSys((prev) => {
+                                  const next = { ...(prev.unitTextSizes || {}) }
+                                  delete next[pu.label]
+                                  return { ...prev, unitTextSizes: Object.keys(next).length ? next : undefined }
+                                })
+                              }
+                            >
+                              Auto
+                            </button>
+                          )}
+                        </label>
                         <button
                           type="button"
                           className="btn ghost xs"
@@ -6312,7 +6486,10 @@ export function CadLayoutPage({
                       </>
                     )
                   })()}
-                  {selectedCadPart.kind === 'aisle' && (
+                  {selectedCadPart.kind === 'aisle' && (() => {
+                    const renderedAisleTxt = parsed.entities.find((e) => e.type === 'TEXT' && (e.str || '').startsWith('AISLE SPACE'))
+                    const curAisleTxtH = activeSys.unitTextSizes?.AISLE ?? Math.round(renderedAisleTxt?.h || 95)
+                    return (
                     <>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                         Walking Aisle (mm):
@@ -6335,8 +6512,61 @@ export function CadLayoutPage({
                           {w}
                         </button>
                       ))}
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        Text Size:
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() =>
+                            updateActiveSys({
+                              unitTextSizes: {
+                                ...(activeSys.unitTextSizes || {}),
+                                AISLE: Math.max(30, curAisleTxtH - 10),
+                              },
+                            })
+                          }
+                        >
+                          −
+                        </button>
+                        <input
+                          type="number"
+                          min={30}
+                          max={260}
+                          step={5}
+                          placeholder={String(curAisleTxtH)}
+                          className="cad-input font-mono"
+                          style={{ width: 52, height: 22, padding: '1px 4px', fontSize: 11, textAlign: 'center' }}
+                          value={activeSys.unitTextSizes?.AISLE !== undefined ? String(activeSys.unitTextSizes.AISLE) : ''}
+                          onChange={(e) => {
+                            const n = Math.round(Number(e.target.value))
+                            updateActiveSys((prev) => {
+                              const next = { ...(prev.unitTextSizes || {}) }
+                              if (!e.target.value.trim() || !Number.isFinite(n) || n < 30) delete next.AISLE
+                              else next.AISLE = Math.min(260, n)
+                              return { ...prev, unitTextSizes: Object.keys(next).length ? next : undefined }
+                            })
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn ghost xs"
+                          style={{ fontSize: 10, padding: '1px 5px' }}
+                          onClick={() =>
+                            updateActiveSys({
+                              unitTextSizes: {
+                                ...(activeSys.unitTextSizes || {}),
+                                AISLE: Math.min(260, curAisleTxtH + 10),
+                              },
+                            })
+                          }
+                        >
+                          +
+                        </button>
+                      </label>
                     </>
-                  )}
+                    )
+                  })()}
                   {selectedCadPart.kind === 'elevation' && (
                     <>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>

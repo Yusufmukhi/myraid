@@ -15780,18 +15780,33 @@ async function runAllTests() {
       const doorLbl = sbDxf.entities.find((e) => e.type === 'TEXT' && e.str === 'DFMU WITH DOOR 01')
       const dim1115 = sbDxf.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '1115')
       const dim1015 = sbDxf.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '1015')
-      if (!doorLbl || (doorLbl.h || 999) > 62) {
-        failures200.push(`DFMU WITH DOOR 01 text too large for 915mm bay: h=${doorLbl?.h}`)
+      if (!doorLbl || (doorLbl.h || 0) < 70 || (doorLbl.h || 999) > 90) {
+        failures200.push(`DFMU WITH DOOR 01 auto text height out of range for 915mm bay: h=${doorLbl?.h}`)
       }
       if (!dim1115 || dim1015) {
         failures200.push(`1-bay 915 + 200 handle should show track dim 1115 (not 1015): 1115=${Boolean(dim1115)}, 1015=${Boolean(dim1015)}`)
+      }
+
+      // Verify user-adjustable planLabelSizeMm & per-unit unitTextSizes override
+      const customTextDxf = parseDxfEntities(
+        buildCompactorDxfString({
+          ...singleBayCfg,
+          planLabelSizeMm: 95,
+          unitTextSizes: { 'DFMU WITH DOOR 01': 115, AISLE: 130 },
+        }),
+      )
+      const cDoor = customTextDxf.entities.find((e) => e.type === 'TEXT' && e.str === 'DFMU WITH DOOR 01')
+      const cDfmu = customTextDxf.entities.find((e) => e.type === 'TEXT' && e.str === 'DFMU 01')
+      const cAisle = customTextDxf.entities.find((e) => e.type === 'TEXT' && (e.str || '').startsWith('AISLE SPACE'))
+      if (cDoor?.h !== 115 || cDfmu?.h !== 95 || cAisle?.h !== 130) {
+        failures200.push(`Custom text size overrides mismatch: door=${cDoor?.h}, dfmu=${cDfmu?.h}, aisle=${cAisle?.h}`)
       }
     }
 
     if (failures200.length === 0) {
       logResult(
         200,
-        '1951 Vertical PDF Rotated Text Centering, Wall Clearance, SFFU Bay Side & White View Default',
+        '1951 Vertical PDF Rotated Text Centering, Wall Clearance, SFFU Bay Side, White View & Adjustable Text Size',
         'PASSED',
         'Verified rotated PDF labels center on their exact targets (zero X drift), PLAN clears 2400 dim, 935 clears 220mm wall, and BAY 01/02 start cleanly from bayStartOffset.',
       )
