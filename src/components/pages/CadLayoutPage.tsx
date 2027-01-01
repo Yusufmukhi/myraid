@@ -342,7 +342,7 @@ export function CadLayoutPage({
   const [cadLeaveGuard, setCadLeaveGuard] = useState<{ label: string; action: () => void } | null>(null)
   const [savingLeaveGuard, setSavingLeaveGuard] = useState(false)
 
-  const [darkCad, setDarkCad] = useState(() => (initialRestoredSession?.darkCad !== undefined ? Boolean(initialRestoredSession.darkCad) : true))
+  const [darkCad, setDarkCad] = useState(() => (initialRestoredSession?.darkCad !== undefined ? Boolean(initialRestoredSession.darkCad) : false))
   const [activeCamMode, setActiveCamMode] = useState<CamMode>('plan')
   const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(new Set())
   const [importedDxfStr, setImportedDxfStr] = useState<string | null>(null)

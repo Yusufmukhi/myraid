@@ -15734,10 +15734,16 @@ async function runAllTests() {
       }
     }
 
+    // Verify CadLayoutPage defaults to White View (darkCad = false)
+    const cadPage200Src = fs.readFileSync(path.resolve(process.cwd(), 'src/components/pages/CadLayoutPage.tsx'), 'utf8')
+    if (!cadPage200Src.includes('Boolean(initialRestoredSession.darkCad) : false')) {
+      failures200.push('CadLayoutPage darkCad default should be false (White view)')
+    }
+
     if (failures200.length === 0) {
       logResult(
         200,
-        '1951 Vertical PDF Rotated Text Centering, Wall Clearance & Bay Ordering',
+        '1951 Vertical PDF Rotated Text Centering, Wall Clearance, SFFU Bay Side & White View Default',
         'PASSED',
         'Verified rotated PDF labels center on their exact targets (zero X drift), PLAN clears 2400 dim, 935 clears 220mm wall, and BAY 01/02 start cleanly from bayStartOffset.',
       )
