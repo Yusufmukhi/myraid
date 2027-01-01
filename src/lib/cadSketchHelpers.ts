@@ -361,9 +361,11 @@ export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y
     }
   }
 
-  // 4. Bay labels / Plan dimension bands
+  // 4. Bay labels / Plan dimension bands (always on System Start / SFFU 01 side)
   if (cfg.orientation === 'horizontal') {
-    if (ry >= -1250 && ry <= -30) {
+    const baysOnTop = cfg.aisleSide !== 'end'
+    const inBayBandH = baysOnTop ? (ry >= cfg.roomLengthY + 30 && ry <= cfg.roomLengthY + 1250) : (ry >= -1250 && ry <= -30)
+    if (inBayBandH) {
       for (let bi = 0; bi < cfg.bayWidths.length; bi++) {
         const bxA = cfg.bayStartOffset + bayCum[bi]
         const bxB = cfg.bayStartOffset + bayCum[bi + 1]
@@ -373,7 +375,9 @@ export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y
       }
     }
   } else {
-    if (rx >= -1250 && rx <= -30) {
+    const baysOnRight = cfg.aisleSide !== 'end'
+    const inBayBandV = baysOnRight ? (rx >= cfg.roomWidthX + 30 && rx <= cfg.roomWidthX + 1250) : (rx >= -1250 && rx <= -30)
+    if (inBayBandV) {
       for (let bi = 0; bi < cfg.bayWidths.length; bi++) {
         const byA = cfg.bayStartOffset + bayCum[bi]
         const byB = cfg.bayStartOffset + bayCum[bi + 1]

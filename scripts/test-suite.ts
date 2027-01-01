@@ -14345,8 +14345,8 @@ async function runAllTests() {
       const bay01H = pHEnd.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 01')
       const dim40 = pHEnd.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '40')
       const dim400 = pHEnd.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '400')
-      if (!bay01H || (bay01H.y1 ?? 0) <= topY) {
-        failures190.push(`Expected horizontal BAY 01 at TOP (y > ${topY}) when aisleSide=end, got y=${bay01H?.y1}`)
+      if (!bay01H || (bay01H.y1 ?? 0) >= cHEnd.ry1) {
+        failures190.push(`Expected horizontal BAY 01 at BOTTOM (y < ${cHEnd.ry1}) on SFFU 01 side when aisleSide=end, got y=${bay01H?.y1}`)
       }
       if (dim40) failures190.push('Did not expect "40" dimension text anywhere in DXF')
       if (!dim400) failures190.push('Expected "400" compartment pitch dim in DXF')
@@ -14358,9 +14358,10 @@ async function runAllTests() {
     } else {
       const pHStart = parseDxfEntities(buildCompactorDxfString(resHStart))
       const cHStart = getCadSheetLayoutCoords(resHStart)
+      const topYS = cHStart.ry1 + resHStart.roomLengthY
       const bay01HS = pHStart.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 01')
-      if (!bay01HS || (bay01HS.y1 ?? 0) >= cHStart.ry1) {
-        failures190.push(`Expected horizontal BAY 01 at BOTTOM (y < ${cHStart.ry1}) when aisleSide=start, got y=${bay01HS?.y1}`)
+      if (!bay01HS || (bay01HS.y1 ?? 0) <= topYS) {
+        failures190.push(`Expected horizontal BAY 01 at TOP (y > ${topYS}) on SFFU 01 side when aisleSide=start, got y=${bay01HS?.y1}`)
       }
     }
 
@@ -14380,17 +14381,17 @@ async function runAllTests() {
     } else {
       const pVEnd = parseDxfEntities(buildCompactorDxfString(resVEnd))
       const cVEnd = getCadSheetLayoutCoords(resVEnd)
-      const rightX = cVEnd.rx1 + resVEnd.roomWidthX
       const bay01VE = pVEnd.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 01')
-      if (!bay01VE || (bay01VE.x1 ?? 0) <= rightX) {
-        failures190.push(`Expected vertical BAY 01 on RIGHT (x > ${rightX}) when aisleSide=end, got x=${bay01VE?.x1}`)
+      if (!bay01VE || (bay01VE.x1 ?? 0) >= cVEnd.rx1) {
+        failures190.push(`Expected vertical BAY 01 on LEFT (x < ${cVEnd.rx1}) on SFFU 01 side when aisleSide=end, got x=${bay01VE?.x1}`)
       }
 
       const pVStart = parseDxfEntities(buildCompactorDxfString(resVStart))
       const cVStart = getCadSheetLayoutCoords(resVStart)
+      const rightXS = cVStart.rx1 + resVStart.roomWidthX
       const bay01VS = pVStart.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 01')
-      if (!bay01VS || (bay01VS.x1 ?? 0) >= cVStart.rx1) {
-        failures190.push(`Expected vertical BAY 01 on LEFT (x < ${cVStart.rx1}) when aisleSide=start, got x=${bay01VS?.x1}`)
+      if (!bay01VS || (bay01VS.x1 ?? 0) <= rightXS) {
+        failures190.push(`Expected vertical BAY 01 on RIGHT (x > ${rightXS}) on SFFU 01 side when aisleSide=start, got x=${bay01VS?.x1}`)
       }
     }
 
@@ -15221,13 +15222,14 @@ async function runAllTests() {
       }
     }
 
-    // 3. Tall sheet (14 DFMU x 1200mm depth -> 19,850+ mm tall like QTN 4227) tightens top space above PLAN and matches page aspect (zero top/bottom empty strip)
+    // 3. Tall sheet (14 DFMU x 1200mm depth -> 21,050+ mm tall like QTN 4227) tightens top space above PLAN and matches page aspect (zero top/bottom empty strip)
     const tallRes = solveCompactorCadLayouts({ ...baseCfg197, dfmuDepth: 1200 })[0]
     if (tallRes) {
       const cTall = getCadSheetLayoutCoords(tallRes)
       const ry2Tall = cTall.ry1 + tallRes.roomLengthY
-      if (cTall.sheetBox.y2 - ry2Tall > 700) {
-        failures197.push(`Top space above PLAN too big (${cTall.sheetBox.y2 - ry2Tall} mm); expected <= 700 mm`)
+      const maxTopPad = tallRes.aisleSide !== 'end' ? 1400 : 700
+      if (cTall.sheetBox.y2 - ry2Tall > maxTopPad) {
+        failures197.push(`Top space above PLAN too big (${cTall.sheetBox.y2 - ry2Tall} mm); expected <= ${maxTopPad} mm`)
       }
       const pdfTall = buildCadPdfDocument([{ systemLabel: 'Tall14', result: tallRes }], { darkMode: true })
       const tallW = pdfTall.internal.pageSize.getWidth()
@@ -15644,19 +15646,19 @@ async function runAllTests() {
       if (!tPlan || !tWidth || Math.abs((tPlan.y2 ?? tPlan.y1 ?? 0) - (tWidth.y2 ?? tWidth.y1 ?? 0)) < 250) {
         failures200.push(`PLAN title overlaps 2400 dim: planY=${tPlan?.y2 ?? tPlan?.y1}, dimY=${tWidth?.y2 ?? tWidth?.y1}`)
       }
-      // Verify 935 clearance dim clears the 220mm green outer wall cleanly
+      // Verify 935 handle clearance dim clears left 220mm wall (opposite SFFU 01) AND BAY 01/02/915/750/1665/1765/2600 sit on SFFU 01 RIGHT side
       const { getDxfRoomOrigin } = await import('../src/lib/cadLayoutEngine')
       const { rx1, ry1 } = getDxfRoomOrigin(cfg1951.roomWidthX, cfg1951.roomLengthY, cfg1951.viewOffsets)
-      if (!tClr935 || (tClr935.x2 ?? tClr935.x1 ?? 0) < rx1 + cfg1951.roomWidthX + 360) {
-        failures200.push(`935 handle clearance text still overlaps 220mm wall: x=${tClr935?.x2 ?? tClr935?.x1}, wallOuter=${rx1 + cfg1951.roomWidthX + 220}`)
+      if (!tClr935 || (tClr935.x2 ?? tClr935.x1 ?? 0) > rx1 - 360) {
+        failures200.push(`935 handle clearance text should clear left 220mm wall: x=${tClr935?.x2 ?? tClr935?.x1}, wallOuter=${rx1 - 220}`)
       }
-      if (!tBay1 || !tBay2 || (tBay1.y2 ?? tBay1.y1 ?? 0) >= (tBay2.y2 ?? tBay2.y1 ?? 0)) {
-        failures200.push(`Vertical bays should run start->end (BAY 01 below BAY 02): b1Y=${tBay1?.y2}, b2Y=${tBay2?.y2}`)
+      if (!tBay1 || !tBay2 || (tBay1.x2 ?? tBay1.x1 ?? 0) <= rx1 + cfg1951.roomWidthX + 250 || (tBay1.y2 ?? tBay1.y1 ?? 0) >= (tBay2.y2 ?? tBay2.y1 ?? 0)) {
+        failures200.push(`Vertical bays should sit on SFFU 01 right side and run start->end (BAY 01 below BAY 02): b1=(${tBay1?.x2},${tBay1?.y2}), b2Y=${tBay2?.y2}`)
       }
 
-      // Hit-test vertical BAY 01 / BAY 02 matches DXF labels
-      const hitB1 = hitTestCadPart(cfg1951, rx1 - 500, ry1 + cfg1951.bayStartOffset + 200)
-      const hitB2 = hitTestCadPart(cfg1951, rx1 - 500, ry1 + cfg1951.bayStartOffset + 915 + 200)
+      // Hit-test vertical BAY 01 / BAY 02 on SFFU 01 right side matches DXF labels
+      const hitB1 = hitTestCadPart(cfg1951, rx1 + cfg1951.roomWidthX + 500, ry1 + cfg1951.bayStartOffset + 200)
+      const hitB2 = hitTestCadPart(cfg1951, rx1 + cfg1951.roomWidthX + 500, ry1 + cfg1951.bayStartOffset + 915 + 200)
       if (!hitB1 || !hitB1.label.includes('BAY 01') || !hitB2 || !hitB2.label.includes('BAY 02')) {
         failures200.push(`Hit-test vertical bay labels mismatched: ${hitB1?.label} / ${hitB2?.label}`)
       }

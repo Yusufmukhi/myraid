@@ -3305,9 +3305,13 @@ export function computeCadSheetLayoutMetrics(
   const vo = sharedCtx?.viewOffsets ?? cfg.viewOffsets
   const hasUnits = sharedCtx?.hasPlanContent !== undefined ? sharedCtx.hasPlanContent : !cfg.zoneUnplaced && cfg.positionedUnits.length > 0
 
+  const planDimsOnTop = cfg.orientation === 'horizontal' && cfg.aisleSide !== 'end'
+  const planDimsOnBot = cfg.orientation === 'horizontal' && cfg.aisleSide === 'end'
+  const planDimsOnLeft = cfg.orientation === 'vertical' && cfg.aisleSide === 'end'
+  const planDimsOnRight = cfg.orientation === 'vertical' && cfg.aisleSide !== 'end'
   const basePx0 = 1850
   const basePy0 = widePlan ? Math.max(7600, 10800 - cfg.roomLengthY) : 2850
-  const baseEx0 = Math.max(widePlan ? 8600 : 8200, basePx0 + cfg.roomWidthX + 1950)
+  const baseEx0 = Math.max(widePlan ? 8600 : 8200, basePx0 + cfg.roomWidthX + (planDimsOnRight ? 2550 : 1950))
   const baseIsoX0 = widePlan ? 1950 : baseEx0
   const baseIsoY0 = widePlan ? 1500 : 1650
   const baseIsoTopY = baseIsoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm
@@ -3340,14 +3344,10 @@ export function computeCadSheetLayoutMetrics(
   const tblMaxY = (hasUnits ? 12350 : 3200) + tblDy
 
   // Exact outer content envelope across Plan, Elevation, Isometric, Box File, Right Table, and Sketches
-  const planDimsOnTop = cfg.orientation === 'horizontal' && cfg.aisleSide === 'end'
-  const planDimsOnBot = cfg.orientation === 'horizontal' && cfg.aisleSide !== 'end'
-  const planDimsOnLeft = cfg.orientation === 'vertical' && cfg.aisleSide !== 'end'
-  const planDimsOnRight = cfg.orientation === 'vertical' && cfg.aisleSide === 'end'
   let cMinX = Math.min(rx1 - (planDimsOnLeft ? 1350 : cfg.handleSide === 'start' ? 880 : 1050), rxT1)
   let cMaxX = Math.max(rx2 + (planDimsOnRight ? 1350 : cfg.handleSide === 'end' ? 880 : 1120), rxT2)
   let cMinY = Math.min(ry1 - (planDimsOnBot ? 1420 : 1320), tblMinY)
-  let cMaxY = Math.max(ry2 + (planDimsOnTop ? 1050 : cfg.hasRoom ? 320 : 160), tblMaxY)
+  let cMaxY = Math.max(ry2 + (planDimsOnTop ? (cfg.hasRoom ? 1280 : 880) : cfg.hasRoom ? 320 : 160), tblMaxY)
 
   if (hasUnits) {
     cMinX = Math.min(cMinX, ex0 - 700, isoX0 - 420, bfBaseX - 300)
@@ -4240,8 +4240,8 @@ export function buildCompactorDxfString(
           if (ab.width < 200) continue
           dxf.dimV(unitDimOriginX, unitDimX, ry1 + ab.y1, ry1 + ab.y2, String(ab.width), 'DIMENSIONS', 82, 6)
         }
-        const baysOnEndH = sCfg.aisleSide === 'end'
-        const useTopShared = baysOnEndH ? maxUy >= ry2 - 500 || minUy >= ry1 + 400 : minUy > ry1 + 500 && maxUy >= ry2 - 500
+        const baysOnStartSideH = sCfg.aisleSide !== 'end'
+        const useTopShared = baysOnStartSideH ? maxUy >= ry2 - 500 || minUy >= ry1 + 400 : minUy > ry1 + 500 && maxUy >= ry2 - 500
         const bayOrigY = useTopShared ? ry2 : ry1
         const bayDirY = useTopShared ? 1 : -1
         const bayDimY = bayOrigY + bayDirY * (420 + sIdx * 220)
@@ -4266,8 +4266,8 @@ export function buildCompactorDxfString(
           if (ab.width <= 0) continue
           dxf.dimV(unitDimOriginX, unitDimX, ry1 + ab.y1, ry1 + ab.y2, String(ab.width), 'DIMENSIONS', 92, 6)
         }
-        // Always place bay labels, bay widths, system span, track total & room width on the AISLE end
-        const baysOnTop = sCfg.aisleSide === 'end'
+        // Always place bay labels, bay widths, system span, track total & room width on the System Start (SFFU 01) side
+        const baysOnTop = sCfg.aisleSide !== 'end'
         const bayOrigY = baysOnTop ? ry2 : ry1
         const bayDirY = baysOnTop ? 1 : -1
         if (sCfg.hasRoom) {
@@ -4397,7 +4397,7 @@ export function buildCompactorDxfString(
           dxf.dimH(rx1 + ab.x1, rx1 + ab.x2, unitDimOriginY, unitDimY, String(ab.width), 'DIMENSIONS', 86, 6)
         }
         const sysMidX = (minUx + maxUx) * 0.5
-        const baysOnRight = sCfg.handleDepthMm <= 0 ? sCfg.aisleSide === 'start' && sysMidX > rx1 + sCfg.roomWidthX * 0.5 : sCfg.aisleSide === 'end' || sysMidX > rx1 + sCfg.roomWidthX * 0.55
+        const baysOnRight = sCfg.handleDepthMm <= 0 ? sCfg.aisleSide !== 'end' && sysMidX > rx1 + sCfg.roomWidthX * 0.5 : sCfg.aisleSide !== 'end' || sysMidX > rx1 + sCfg.roomWidthX * 0.55
         const bayOrigX = baysOnRight ? rx2 : rx1
         const bayDirX = baysOnRight ? 1 : -1
         const stackStep = sIdx * 220
@@ -4427,8 +4427,8 @@ export function buildCompactorDxfString(
           if (ab.width <= 0) continue
           dxf.dimH(rx1 + ab.x1, rx1 + ab.x2, unitDimOriginY, unitDimY, String(ab.width), 'DIMENSIONS', 92, 6)
         }
-        // Always place bay labels, bay widths, system span, track total & room length on the AISLE end
-        const baysOnRight = sCfg.aisleSide === 'end'
+        // Always place bay labels, bay widths, system span, track total & room length on the System Start (SFFU 01) side
+        const baysOnRight = sCfg.aisleSide !== 'end'
         const bayOrigX = baysOnRight ? rx2 : rx1
         const bayDirX = baysOnRight ? 1 : -1
         if (sCfg.hasRoom) {
