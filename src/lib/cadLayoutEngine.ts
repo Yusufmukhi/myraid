@@ -3482,12 +3482,13 @@ export function buildCompactorDxfString(
   for (const bw of bayWidths) bayCum.push(bayCum[bayCum.length - 1] + bw)
   const systemSpan = bayCum[bayCum.length - 1]
   const cfgBackCap = cfg.backGapMm !== undefined ? Math.min(100, Math.max(0, cfg.backGapMm)) : 100
+  const cfgHandleCap = Math.max(0, Math.round(cfg.handleDepthMm || 0))
   const cfgRoomBaySpan = cfg.orientation === 'horizontal' ? cfg.roomWidthX : cfg.roomLengthY
   const elevOverLeft = cfg.handleSide === 'start'
-    ? (cfg.handleDepthMm <= 0 ? cfgBackCap : 100)
+    ? (cfgHandleCap <= 0 ? (cfg.hasRoom ? Math.min(cfgBackCap, cfg.bayStartOffset) : cfgBackCap) : (cfg.hasRoom ? Math.min(cfgHandleCap, cfg.bayStartOffset) : cfgHandleCap))
     : (cfg.hasRoom ? Math.min(cfgBackCap, cfg.bayStartOffset) : cfgBackCap)
   const elevOverRight = cfg.handleSide === 'end'
-    ? (cfg.handleDepthMm <= 0 ? cfgBackCap : 100)
+    ? (cfgHandleCap <= 0 ? (cfg.hasRoom ? Math.min(cfgBackCap, Math.max(0, cfgRoomBaySpan - (cfg.bayStartOffset + systemSpan))) : cfgBackCap) : (cfg.hasRoom ? Math.min(cfgHandleCap, Math.max(0, cfgRoomBaySpan - (cfg.bayStartOffset + systemSpan))) : cfgHandleCap))
     : (cfg.hasRoom ? Math.min(cfgBackCap, Math.max(0, cfgRoomBaySpan - (cfg.bayStartOffset + systemSpan))) : cfgBackCap)
   const trackTotal = systemSpan + elevOverLeft + elevOverRight
   const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
@@ -4050,20 +4051,30 @@ export function buildCompactorDxfString(
     const sSpan = sBayCum[sBayCum.length - 1]
     const sBackCap = sCfg.backGapMm !== undefined ? Math.min(100, Math.max(0, sCfg.backGapMm)) : 100
     const sRoomBaySpan = sCfg.orientation === 'horizontal' ? sCfg.roomWidthX : sCfg.roomLengthY
+    const sHandleCap = Math.max(0, Math.round(sCfg.handleDepthMm || 0))
     const sHasTracks = sCfg.trackOffsets.length > 0
     const sOverStart = !sHasTracks
       ? 0
       : sCfg.hasRoom
-        ? (sCfg.handleSide === 'start' ? (sCfg.handleDepthMm <= 0 ? Math.min(100, sCfg.bayStartOffset) : 100) : Math.min(sBackCap, sCfg.bayStartOffset))
-        : (sCfg.handleSide === 'start' ? (sCfg.handleDepthMm <= 0 ? sBackCap : 100) : sBackCap)
+        ? (sCfg.handleSide === 'start'
+            ? Math.min(sHandleCap <= 0 ? sBackCap : sHandleCap, sCfg.bayStartOffset)
+            : Math.min(sBackCap, sCfg.bayStartOffset))
+        : (sCfg.handleSide === 'start' ? (sHandleCap <= 0 ? sBackCap : sHandleCap) : sBackCap)
     const sOverEnd = !sHasTracks
       ? 0
       : sCfg.hasRoom
         ? (sCfg.handleSide === 'end'
-            ? Math.min(100, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan)))
+            ? Math.min(sHandleCap <= 0 ? sBackCap : sHandleCap, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan)))
             : Math.min(sBackCap, Math.max(0, sRoomBaySpan - (sCfg.bayStartOffset + sSpan))))
-        : (sCfg.handleSide === 'end' ? (sCfg.handleDepthMm <= 0 ? sBackCap : 100) : sBackCap)
+        : (sCfg.handleSide === 'end' ? (sHandleCap <= 0 ? sBackCap : sHandleCap) : sBackCap)
     const sTrackTotal = sSpan + sOverStart + sOverEnd
+    const fitPlanLabelHeight = (txt: string, availSpan: number, availDepth: number, baseH: number, hasSideDim = false) => {
+      const padSpan = hasSideDim ? Math.min(280, availSpan * 0.31) : Math.min(140, availSpan * 0.16)
+      const maxW = Math.max(200, availSpan - padSpan)
+      const bySpan = maxW / Math.max(4, txt.length * 0.68)
+      const byDepth = Math.max(42, (availDepth - 60) * 0.45)
+      return Math.max(42, Math.min(baseH, Math.floor(bySpan), Math.floor(byDepth)))
+    }
     const sysTag = sCfg.systemLabel?.trim()
       ? sCfg.systemLabel.trim().slice(0, 12).toUpperCase()
       : String.fromCharCode(65 + sIdx)
@@ -4210,14 +4221,17 @@ export function buildCompactorDxfString(
         } else if (pu.type === 'SFMU' && sCfg.handleDepthMm > 0) {
           drawHandle3Arm(hEdgeX, uY1 + uH / 2, hNormX, 0, sCfg.handleDepthMm)
         }
-        dxf.text(bx0 + sSpan * 0.5, uY1 + uH / 2, pu.label, 110, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+        const hasSideDimH = pu.unit.faces > 1 && (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU')
+        const lblH = fitPlanLabelHeight(pu.label, sSpan, uH, 110, hasSideDimH)
+        dxf.text(bx0 + sSpan * 0.5, uY1 + uH / 2, pu.label, lblH, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
       }
 
       for (const ab of sCfg.aisleBoxes || [sCfg.aisleBox]) {
         if (ab.width < 350) continue
         const ay1 = ry1 + ab.y1
         const ay2 = ry1 + ab.y2
-        dxf.text(bx0 + sSpan * 0.5, (ay1 + ay2) * 0.5, `AISLE SPACE (${ab.width})`, 115, 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
+        const aisleStrH = `AISLE SPACE (${ab.width})`
+        dxf.text(bx0 + sSpan * 0.5, (ay1 + ay2) * 0.5, aisleStrH, fitPlanLabelHeight(aisleStrH, sSpan, ab.width, 115, false), 'AISLE', { color: 6, hAlign: 1, vAlign: 2 })
       }
 
       const hTipX = sCfg.handleSide === 'start' ? bx0 - Math.min(220, sCfg.handleDepthMm) : bx1 + Math.min(220, sCfg.handleDepthMm)
@@ -4367,14 +4381,17 @@ export function buildCompactorDxfString(
         } else if (pu.type === 'SFMU' && sCfg.handleDepthMm > 0) {
           drawHandle3Arm(uX1 + uW / 2, hEdgeY, 0, hNormY, sCfg.handleDepthMm)
         }
-        dxf.text(uX1 + uW / 2, by0 + sSpan * 0.5, pu.label, 110, 'TEXT', { color: 1, rotation: 90, hAlign: 1, vAlign: 2 })
+        const hasSideDimV = pu.unit.faces > 1 && (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU')
+        const lblV = fitPlanLabelHeight(pu.label, sSpan, uW, 110, hasSideDimV)
+        dxf.text(uX1 + uW / 2, by0 + sSpan * 0.5, pu.label, lblV, 'TEXT', { color: 1, rotation: 90, hAlign: 1, vAlign: 2 })
       }
 
       for (const ab of sCfg.aisleBoxes || [sCfg.aisleBox]) {
         if (ab.width < 350) continue
         const ax1 = rx1 + ab.x1
         const ax2 = rx1 + ab.x2
-        dxf.text((ax1 + ax2) * 0.5, by0 + sSpan * 0.5, `AISLE SPACE (${ab.width})`, 115, 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
+        const aisleStrV = `AISLE SPACE (${ab.width})`
+        dxf.text((ax1 + ax2) * 0.5, by0 + sSpan * 0.5, aisleStrV, fitPlanLabelHeight(aisleStrV, sSpan, ab.width, 115, false), 'AISLE', { color: 6, rotation: 90, hAlign: 1, vAlign: 2 })
       }
 
       const hTipY = sCfg.handleSide === 'start' ? by0 - Math.min(220, sCfg.handleDepthMm) : by1 + Math.min(220, sCfg.handleDepthMm)
@@ -4517,7 +4534,7 @@ export function buildCompactorDxfString(
   const elevPlateHalf = 9
 
   // Crisp continuous floor line & compact wheel-on-track profiles at trackOffsets
-  dxf.line(ex0 - 140, eyFloor, ex0 + systemSpan + 620, eyFloor, 'TRACKS', 7)
+  dxf.line(ex0 - Math.max(140, elevOverLeft + 40), eyFloor, ex0 + systemSpan + Math.max(620, elevOverRight + 480), eyFloor, 'TRACKS', 7)
   // Base trolley box in black/white (color 7) sitting cleanly at trackTop .. baseTop
   dxf.rect(ex0, eyTrackTop, systemSpan, cfg.baseHeightMm, 'TRACKS', 7)
 

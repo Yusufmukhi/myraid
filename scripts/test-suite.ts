@@ -13854,11 +13854,11 @@ async function runAllTests() {
         failures185.push('Missing full-height color 7 Mechanism Box on Front Elevation')
       }
 
-      // 3) Architectural tick dims with black/white (color 7) text for 60, 100, 2040, 2200, 2745, 2945
+      // 3) Architectural tick dims with black/white (color 7) text for 60, 100, 2040, 2200, 2745, 3045 (2745 + 200 handle + 100 back)
       const elevDimWhiteTexts = parsed185.entities
         .filter((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.color === 7)
         .map((e) => e.str)
-      for (const reqTxt of ['60', '100', '2040', '2200', '2745', '2945', '915', '400']) {
+      for (const reqTxt of ['60', '100', '2040', '2200', '2745', '3045', '915', '400']) {
         if (!elevDimWhiteTexts.includes(reqTxt)) {
           failures185.push(`Expected color-7 architectural Elevation dim label "${reqTxt}"`)
         }
@@ -13941,17 +13941,17 @@ async function runAllTests() {
       failures186.push(`Handle Left + backGap=0 expected rightGap=0, clashes=0; got rightGap=${rightGap}, ${JSON.stringify(rLeft?.clashes)}`)
     }
 
-    // 3) Open floor (roomX=0, roomY=0) + Back Space = 0 -> Track Total = span + 100 = 2845 (0 overhang on back side!)
+    // 3) Open floor (roomX=0, roomY=0) + Back Space = 0 + Handle = 200 -> Track Total = span + 200 = 2945 (0 overhang on back side!)
     const rOpen = solveCompactorCadLayouts({ ...base186, roomX: 0, roomY: 0 })[0]
     const parsedOpen = rOpen ? parseDxfEntities(buildCompactorDxfString(rOpen)) : null
-    const trackDim2845 = parsedOpen?.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '2845')
-    if (!rOpen || rOpen.bayStartOffset !== 0 || !trackDim2845) {
-      failures186.push(`Open floor + backGap=0 expected bayStart=0 and track dim "2845" (0 back overhang); got bayStart=${rOpen?.bayStartOffset}, dim=${Boolean(trackDim2845)}`)
+    const trackDim2945 = parsedOpen?.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '2945')
+    if (!rOpen || rOpen.bayStartOffset !== 0 || !trackDim2945) {
+      failures186.push(`Open floor + backGap=0 expected bayStart=0 and track dim "2945" (0 back overhang); got bayStart=${rOpen?.bayStartOffset}, dim=${Boolean(trackDim2945)}`)
     }
 
     if (failures186.length === 0) {
       logResult(186, 'Back Space = 0 Flush Behind Handle (Both Left/Right & Open Floor)', 'PASSED',
-        'Verified Back Space=0 puts 0mm on back wall when Handle=Right, 0mm on right wall when Handle=Left, and 0mm back track overhang on open floor (2845mm).')
+        'Verified Back Space=0 puts 0mm on back wall when Handle=Right, 0mm on right wall when Handle=Left, and 0mm back track overhang on open floor (2945mm).')
     } else {
       logResult(186, 'Back Space = 0 Flush Behind Handle (Both Left/Right & Open Floor)', 'FAILED', failures186.join(' | '))
     }
@@ -15738,6 +15738,54 @@ async function runAllTests() {
     const cadPage200Src = fs.readFileSync(path.resolve(process.cwd(), 'src/components/pages/CadLayoutPage.tsx'), 'utf8')
     if (!cadPage200Src.includes('Boolean(initialRestoredSession.darkCad) : false')) {
       failures200.push('CadLayoutPage darkCad default should be false (White view)')
+    }
+
+    // Verify 1-bay 915mm DFMU WITH DOOR 01 fits label inside bay AND adds full handle distance (915 + 200 = 1115)
+    const singleBayCfg = solveCompactorCadLayouts({
+      roomX: 0,
+      roomY: 0,
+      roomH: 2240,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915],
+      autoUnits: false,
+      manualDfmuQty: 2,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      handleDepthMm: 200,
+      handleAfterMm: 600,
+      handleGapMm: 800,
+      backGapMm: 0,
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      trackSideOffset: 200,
+      endUnitPref: 'dfmu_door',
+      clientName: 'Single Bay Check',
+      dwgNo: '200B',
+    })[0]
+    if (!singleBayCfg) {
+      failures200.push('Failed to solve 1-bay 915mm DFMU-D layout')
+    } else {
+      const sbDxf = parseDxfEntities(buildCompactorDxfString(singleBayCfg))
+      const doorLbl = sbDxf.entities.find((e) => e.type === 'TEXT' && e.str === 'DFMU WITH DOOR 01')
+      const dim1115 = sbDxf.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '1115')
+      const dim1015 = sbDxf.entities.find((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS' && e.str === '1015')
+      if (!doorLbl || (doorLbl.h || 999) > 62) {
+        failures200.push(`DFMU WITH DOOR 01 text too large for 915mm bay: h=${doorLbl?.h}`)
+      }
+      if (!dim1115 || dim1015) {
+        failures200.push(`1-bay 915 + 200 handle should show track dim 1115 (not 1015): 1115=${Boolean(dim1115)}, 1015=${Boolean(dim1015)}`)
+      }
     }
 
     if (failures200.length === 0) {
