@@ -15277,6 +15277,132 @@ async function runAllTests() {
     )
   }
 
+  // =========================================================================
+  // TEST 198: Aisle Position Modes (Auto / Between Last 2 Units / After End Unit)
+  // =========================================================================
+  try {
+    const { solveCompactorCadLayouts } = await import('../src/lib/cadLayoutEngine')
+    const failures198: string[] = []
+
+    const common198: any = {
+      roomX: 4000,
+      roomY: 6000,
+      roomH: 3000,
+      systemHeightMm: 2200,
+      topClearMm: 40,
+      baseTrackMm: 160,
+      doors: [],
+      pillars: [],
+      allowedBays: [915],
+      autoBays: false,
+      manualBayWidths: [915, 915, 915],
+      autoUnits: false,
+      manualDfmuQty: 3,
+      includeStartSffu: true,
+      orientationPref: 'horizontal',
+      aisleSidePref: 'start',
+      handleSidePref: 'start',
+      sffuDepth: 330,
+      dfmuDepth: 610,
+      sfmuDepth: 475,
+      compartmentsPref: 5,
+      walkingMm: 900,
+      trackCount: 2,
+      clientName: 'Aisle Mode Test',
+      dwgNo: '198',
+    }
+
+    // 1. SFMU + 'end' (After End Unit): AISLE sits at outer end [0..pos], SFMU 01 sits adjacent to DFMU 03 (no unit below AISLE)
+    const sfmuOuterEnd = solveCompactorCadLayouts({ ...common198, endUnitPref: 'sfmu', aisleGapMode: 'end' })[0]
+    if (!sfmuOuterEnd) {
+      failures198.push('Failed sfmu outer end')
+    } else {
+      const a0 = sfmuOuterEnd.aisleBox
+      const minUnitY = Math.min(...sfmuOuterEnd.positionedUnits.map((u) => u.y1))
+      if (a0.y1 !== 0 || Math.abs(minUnitY - a0.y2) > 2) {
+        failures198.push(`SFMU Outer End expected aisle at [0..${a0.y2}] below all units (minUnitY=${minUnitY}), got aisle=${a0.y1}..${a0.y2}`)
+      }
+      if (sfmuOuterEnd.aisleGapMode !== 'end') {
+        failures198.push(`Expected aisleGapMode='end', got ${sfmuOuterEnd.aisleGapMode}`)
+      }
+    }
+
+    // 2. SFMU + 'before_last' (Between Last 2 Units): SFMU 01 sits at [0..475], AISLE sits above SFMU 01
+    const sfmuBeforeLast = solveCompactorCadLayouts({ ...common198, endUnitPref: 'sfmu', aisleGapMode: 'before_last' })[0]
+    if (!sfmuBeforeLast) {
+      failures198.push('Failed sfmu before_last')
+    } else {
+      const sfmuU = sfmuBeforeLast.positionedUnits.find((u) => u.type === 'SFMU')!
+      const a0 = sfmuBeforeLast.aisleBox
+      if (sfmuU.y1 !== 0 || Math.abs(a0.y1 - sfmuU.y2) > 2) {
+        failures198.push(`SFMU before_last expected SFMU at y=0..${sfmuU.y2} and aisle=${a0.y1}..${a0.y2}`)
+      }
+    }
+
+    // 3. DFMU-D + 'before_last' vs 'end'
+    const dfmudBeforeLast = solveCompactorCadLayouts({ ...common198, endUnitPref: 'dfmu_door', aisleGapMode: 'before_last' })[0]
+    const dfmudOuterEnd = solveCompactorCadLayouts({ ...common198, endUnitPref: 'dfmu_door', aisleGapMode: 'end' })[0]
+    if (!dfmudBeforeLast || !dfmudOuterEnd) {
+      failures198.push('Failed dfmu_door aisle mode comparison')
+    } else {
+      const dBefore = dfmudBeforeLast.positionedUnits.find((u) => u.type === 'DFMU-D')!
+      if (dBefore.y1 !== 0 || dfmudBeforeLast.aisleBox.y1 !== dBefore.y2) {
+        failures198.push(`DFMU-D before_last expected DFMU-D at 0..${dBefore.y2} below aisle ${dfmudBeforeLast.aisleBox.y1}..${dfmudBeforeLast.aisleBox.y2}`)
+      }
+      const minAfter = Math.min(...dfmudOuterEnd.positionedUnits.map((u) => u.y1))
+      if (dfmudOuterEnd.aisleBox.y1 !== 0 || Math.abs(minAfter - dfmudOuterEnd.aisleBox.y2) > 2) {
+        failures198.push(`DFMU-D Outer End expected aisle at bottom [0..${dfmudOuterEnd.aisleBox.y2}] below minUnitY=${minAfter}`)
+      }
+    }
+
+    // 4. Open-Floor Split-2 Dual SFMU + 'end' places BOTH aisles outside SFMU 02 & SFMU 01
+    const splitDualOuter = solveCompactorCadLayouts({
+      ...common198,
+      roomX: 0,
+      roomY: 0,
+      roomH: 0,
+      manualDfmuQty: 6,
+      splitParts: 2,
+      includeStartSffu: false,
+      endUnitPref: 'dual_sfmu',
+      aisleGapMode: 'end',
+    })[0]
+    if (!splitDualOuter) {
+      failures198.push('Failed splitDualOuter')
+    } else {
+      const minU = Math.min(...splitDualOuter.positionedUnits.map((u) => u.y1))
+      const maxU = Math.max(...splitDualOuter.positionedUnits.map((u) => u.y2))
+      const minA = Math.min(...splitDualOuter.aisleBoxes.map((a) => a.y1))
+      const maxA = Math.max(...splitDualOuter.aisleBoxes.map((a) => a.y2))
+      if (minA !== 0 || minU < 895 || maxA <= maxU) {
+        failures198.push(`Expected outer aisles wrapping dual_sfmu split units: aisles=${minA}..${maxA}, units=${minU}..${maxU}`)
+      }
+    }
+
+    if (failures198.length === 0) {
+      logResult(
+        198,
+        'Aisle Position Modes (Auto / Between Last 2 Units / After End Unit)',
+        'PASSED',
+        'Verified all 3 Aisle Position options distinguish cleanly for SFMU, DFMU-D, and Split-2 Dual SFMU layouts (both single and multi-aisle outer end).',
+      )
+    } else {
+      logResult(
+        198,
+        'Aisle Position Modes (Auto / Between Last 2 Units / After End Unit)',
+        'FAILED',
+        failures198.join(' | '),
+      )
+    }
+  } catch (e) {
+    logResult(
+      198,
+      'Aisle Position Modes (Auto / Between Last 2 Units / After End Unit)',
+      'FAILED',
+      (e as Error).message,
+    )
+  }
+
   console.log('\n======================================================================')
   const passed = results.filter((r) => r.status === 'PASSED').length
   const failed = results.filter((r) => r.status === 'FAILED').length

@@ -966,6 +966,7 @@ export function CadLayoutPage({
         manualDfmuQty: String(opt.dfmuCount),
         orientationPref: opt.orientation,
         aisleSidePref: opt.aisleSide,
+        aisleGapMode: prev.aisleGapMode && prev.aisleGapMode !== 'auto' ? prev.aisleGapMode : opt.aisleGapMode,
         handleSidePref: opt.handleSide,
         endUnitPref: opt.endTypeMode,
         splitParts: String(opt.splitParts || 1),
@@ -4943,9 +4944,9 @@ export function CadLayoutPage({
                     value={activeSys.aisleGapMode || 'auto'}
                     onChange={(e) => updateActiveSys({ selectedRankIdx: 0, aisleGapMode: e.target.value as AisleGapMode })}
                   >
-                    <option value="auto">Auto (DFMU↔Door)</option>
+                    <option value="auto">Auto (Standard)</option>
                     <option value="before_last">Between Last 2 Units</option>
-                    <option value="end">Outer End</option>
+                    <option value="end">After End Unit (Outer End)</option>
                   </select>
                 </label>
                 <label style={fieldLabelStyle}>

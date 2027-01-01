@@ -1127,13 +1127,11 @@ function packDepthSegments(
       // Aisle sits BETWEEN second-last unit (e.g. DFMU 09) and last unit (e.g. DFMU WITH DOOR 01 / SFMU)
       aisleInterval = [endU.depth, Math.max(endU.depth, pos)]
       segs.push({ unit: endU, d1: 0, d2: endU.depth })
-    } else if (endMode === 'dfmu_door') {
+    } else {
+      // Outer End / After End: pack end unit adjacent to DFMUs and place AISLE SPACE after the end unit
       segs.push({ unit: endU, d1: pos - endU.depth, d2: pos })
       pos -= endU.depth
       aisleInterval = [0, Math.max(0, pos)]
-    } else {
-      segs.push({ unit: endU, d1: 0, d2: endU.depth })
-      aisleInterval = [endU.depth, Math.max(endU.depth, pos)]
     }
   } else {
     aisleInterval = [0, Math.max(0, pos)]
@@ -1195,11 +1193,13 @@ function packMultiPartSegments(
   offsetStart = 0,
   unitFaceDepths?: Record<string, { f1?: number; f2?: number }>,
   openFloor = false,
+  aisleGapMode: AisleGapMode = 'auto',
 ) {
   const k = Math.max(2, Math.min(8, Math.round(partCount)))
   const dffuCount = k - 1
   const aisleCount = 2 * dffuCount
   const isDualSfmu = endMode === 'dual_sfmu'
+  const outerEndAisle = aisleGapMode === 'end' && endMode !== 'none'
   const effectiveStartConsume = isDualSfmu ? sfmuDepth : (hasStartSffu ? sffuDepth : 0)
   const endConsume =
     endMode === 'sfmu' || isDualSfmu ? sfmuDepth : endMode === 'dfmu_door' ? dfmuDoorDepth : endMode === 'dual_sffu' ? sffuDepth : 0
@@ -1222,11 +1222,14 @@ function packMultiPartSegments(
   const preTokens: Array<{ kind: 'unit'; u: CompactorUnitSpec } | { kind: 'aisle' }> = []
 
   if (isDualSfmu) {
-    // Dual SFMU close doors on outer ends: SFMU 02 -> AISLE 1 -> DFMUs -> DFFU -> DFMUs -> AISLE 2 -> SFMU 01
+    // Dual SFMU close doors on outer ends:
+    // - standard / before_last: SFMU 02 -> AISLE 1 -> DFMUs -> DFFU -> DFMUs -> AISLE 2 -> SFMU 01
+    // - outer end ('end'):       AISLE 1 -> SFMU 02 -> DFMUs -> DFFU -> DFMUs -> SFMU 01 -> AISLE 2
+    if (outerEndAisle) preTokens.push({ kind: 'aisle' })
     const uStart = applyFaceOverrides({ label: 'SFMU 02', type: 'SFMU', depth: sfmuDepth, faces: 1 }, unitFaceDepths)
     units.push(uStart)
     preTokens.push({ kind: 'unit', u: uStart })
-    preTokens.push({ kind: 'aisle' })
+    if (!outerEndAisle) preTokens.push({ kind: 'aisle' })
   } else if (hasStartSffu) {
     const u = applyFaceOverrides({ label: 'SFFU 01', type: 'SFFU', depth: sffuDepth, faces: 1 }, unitFaceDepths)
     units.push(u)
@@ -1235,7 +1238,7 @@ function packMultiPartSegments(
 
   for (let pIdx = 0; pIdx < k; pIdx++) {
     const countP = partDfmus[pIdx]
-    if (!isDualSfmu && pIdx > 0) preTokens.push({ kind: 'aisle' })
+    if (!isDualSfmu && pIdx > 0 && !(outerEndAisle && pIdx === k - 1)) preTokens.push({ kind: 'aisle' })
     for (let m = 0; m < countP; m++) {
       const u = applyFaceOverrides({ label: `DFMU ${dfmuIdx < 10 ? `0${dfmuIdx}` : dfmuIdx}`, type: 'DFMU', depth: dfmuDepth, faces: 2 }, unitFaceDepths)
       dfmuIdx++
@@ -1252,22 +1255,26 @@ function packMultiPartSegments(
   }
 
   if (isDualSfmu) {
-    preTokens.push({ kind: 'aisle' })
+    if (!outerEndAisle) preTokens.push({ kind: 'aisle' })
     const u = applyFaceOverrides({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }, unitFaceDepths)
     units.push(u)
     preTokens.push({ kind: 'unit', u })
+    if (outerEndAisle) preTokens.push({ kind: 'aisle' })
   } else if (endMode === 'sfmu') {
     const u = applyFaceOverrides({ label: 'SFMU 01', type: 'SFMU', depth: sfmuDepth, faces: 1 }, unitFaceDepths)
     units.push(u)
     preTokens.push({ kind: 'unit', u })
+    if (outerEndAisle) preTokens.push({ kind: 'aisle' })
   } else if (endMode === 'dfmu_door') {
     const u = applyFaceOverrides({ label: 'DFMU WITH DOOR 01', type: 'DFMU-D', depth: dfmuDoorDepth, faces: 2 }, unitFaceDepths)
     units.push(u)
     preTokens.push({ kind: 'unit', u })
+    if (outerEndAisle) preTokens.push({ kind: 'aisle' })
   } else if (endMode === 'dual_sffu') {
     const u = applyFaceOverrides({ label: hasStartSffu ? 'SFFU 02 (FIX)' : 'SFFU 01 (FIX)', type: 'SFFU', depth: sffuDepth, faces: 1 }, unitFaceDepths)
     units.push(u)
     preTokens.push({ kind: 'unit', u })
+    if (outerEndAisle) preTokens.push({ kind: 'aisle' })
   }
 
   const actualAisleCount = Math.max(1, preTokens.filter((tk) => tk.kind === 'aisle').length)
@@ -1859,9 +1866,11 @@ function solveCandidate(
   const effAisleGapMode: 'end' | 'before_last' =
     params.aisleGapMode === 'end'
       ? 'end'
-      : params.aisleGapMode === 'before_last' || (endTypeMode === 'dfmu_door' && activePillars.length > 0)
+      : params.aisleGapMode === 'before_last'
         ? 'before_last'
-        : 'end'
+        : endTypeMode === 'dfmu_door'
+          ? (activePillars.length > 0 ? 'before_last' : 'end')
+          : 'before_last'
   const usePostPillar = Boolean(hasRoom && params.usePostPillarSpace && activePillars.length > 0 && !usePillarAsDffu)
   const fallbackBaySpan = (bayWidthsTemp || [915]).reduce((a, b) => a + b, 0)
 
@@ -1939,6 +1948,7 @@ function solveCandidate(
       z1Start,
       params.unitFaceDepths,
       !hasRoom,
+      params.aisleGapMode || 'auto',
     )
     units = mp.units
     dfmuCount = mp.dfmuCount
@@ -2036,7 +2046,7 @@ function solveCandidate(
   const depthRunMm = orientation === 'vertical' ? effRoomX : effRoomY
   const bayWallLen = orientation === 'vertical' ? effRoomY : effRoomX
 
-  const mainBlockUnits = endTypeMode === 'dfmu_door' || endTypeMode === 'none' || splitParts >= 2 || usePillarAsDffu ? packed.segs : packed.segs.slice(0, -1)
+  const mainBlockUnits = effAisleGapMode === 'end' || splitParts >= 2 || usePillarAsDffu ? packed.segs : packed.segs.slice(0, -1)
   const mainMinD = !hasRoom ? packed.unitMinD : (mainBlockUnits.length ? Math.min(...mainBlockUnits.map((s) => s.d1)) : packed.unitMinD)
   const mainMaxD = !hasRoom ? packed.unitMaxD : (mainBlockUnits.length ? Math.max(...mainBlockUnits.map((s) => s.d2)) : packed.unitMaxD)
 
