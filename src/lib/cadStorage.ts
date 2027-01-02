@@ -29,6 +29,10 @@ export interface RoomZoneRect {
 
 export interface CadSystemState {
   systemName: string
+  setCount?: string
+  quotationSystemId?: string
+  customSystemName?: boolean
+  customSetCount?: boolean
   roomX: string
   roomY: string
   roomH: string
@@ -643,8 +647,8 @@ export function detectCadUnsavedDiffs(saved: CadComparableState, current: CadCom
       continue
     }
     if (a && b && JSON.stringify(a) !== JSON.stringify(b)) {
-      const aDesc = `${a.roomX ? `${a.roomX}×${a.roomY}` : 'Open'} · ${(a.manualBayWidths || []).join('+')} · ${a.manualDfmuQty || 'auto'} DFMU`
-      const bDesc = `${b.roomX ? `${b.roomX}×${b.roomY}` : 'Open'} · ${(b.manualBayWidths || []).join('+')} · ${b.manualDfmuQty || 'auto'} DFMU`
+      const aDesc = `${a.systemName} x ${a.setCount || 1} · ${a.roomX ? `${a.roomX}×${a.roomY}` : 'Open'} · ${(a.manualBayWidths || []).join('+')} · ${a.manualDfmuQty || 'auto'} DFMU`
+      const bDesc = `${b.systemName} x ${b.setCount || 1} · ${b.roomX ? `${b.roomX}×${b.roomY}` : 'Open'} · ${(b.manualBayWidths || []).join('+')} · ${b.manualDfmuQty || 'auto'} DFMU`
       const oV = aDesc === bDesc ? 'Previous config' : aDesc
       const nV = aDesc === bDesc ? 'Modified (doors / depths / sketches / views)' : bDesc
       diffs.push({

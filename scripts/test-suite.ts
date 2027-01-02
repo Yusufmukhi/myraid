@@ -10726,6 +10726,30 @@ async function runAllTests() {
       failures156.push('DXF missing DRAWING: Basement Compactor Block A title block text')
     }
 
+    const { cadSetCount, cadDrawingTitle, cadSetSummary, cadScheduleRows, cadWatermarkRect, parseDxfEntities: parseSetDxf,
+      buildSharedRoomCompactorDxfString: sharedSetDxf } = await import('../src/lib/cadLayoutEngine')
+    const setA = { ...resA, drawingName: 'QTY NO - 3141', systemLabel: 'Records', setCount: 2, bodies: 7, totalShelves: 35, approxFiles: 420 }
+    const setB = { ...setA, systemLabel: 'Office', setCount: 3, bodies: 4, totalShelves: 20, approxFiles: 180 }
+    const one = dxf156(setA)
+    const mixed = sharedSetDxf([setA, setB])
+    for (const value of ['2 SETS', 'DRAWING: 3141', 'PROJECT: RECORDS', '7 BODIES x 2 SETS = 14 BODIES',
+      '35 SHELVES x 2 SETS = 70 SHELVES', '420 FILES x 2 SETS = 840 APPROX FILES']) {
+      if (!one.includes(value)) failures156.push('Missing single-system drawing label ' + value)
+    }
+    for (const value of ['PROJECT: RECORDS + OFFICE', '26 BODIES', '130 SHELVES', '1380 APPROX FILES', '4 x 3 = 12 BODIES']) {
+      if (!mixed.includes(value)) failures156.push('Missing mixed-system drawing label ' + value)
+    }
+    if (cadDrawingTitle('QTN No. 555-B') !== '555-B' || cadDrawingTitle('QTY North Wing') !== 'North Wing' ||
+      cadSetCount(undefined) !== 1 || cadSetCount(-2) !== 1 || cadSetSummary([setA]).units !== setA.units.length * 2 ||
+      cadScheduleRows([setA, setB]).reduce((n, r) => n + Number(r.qty), 0) !== setA.units.length * 5) {
+      failures156.push('Invalid quotation title or sets calculation')
+    }
+    const geometry = parseSetDxf(one).entities
+    if (!cadWatermarkRect(geometry) || !one.includes('ISO_HIDDEN') ||
+      geometry.filter(e => e.isometric && e.ltype === 'DASHED').length < setA.compartments * setA.bayWidths.length * 3) {
+      failures156.push('Missing emblem area or hidden shelf edges')
+    }
+
     const darkPdf = buildCadPdfDocument(
       [{ systemLabel: 'System A', result: resA, drawingName: 'Basement Compactor Block A' }],
       { darkMode: true, drawingName: 'Basement Compactor Block A' },

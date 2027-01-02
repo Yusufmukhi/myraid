@@ -1215,6 +1215,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
     templateId?: string | null
     systems: Array<{
       name: string
+      quantity: number
       bay: number
       heightMm: number
       overrides: Overrides
@@ -1252,7 +1253,7 @@ export function Workspace({ session, org, orgs, onSwitchOrg, onAddOrg, onOrgsCha
         return {
           id: String(idx + 1),
           name: sys.name || `SYSTEM ${String.fromCharCode(65 + idx)}`,
-          quantity: 1,
+          quantity: sys.quantity,
           unit: 'SET',
           bay: sys.bay,
           height_mm: sys.heightMm,

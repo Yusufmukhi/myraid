@@ -9,6 +9,66 @@ import { calculateSystemBodies, detectSystemBayCount } from './calculatorCore'
 import { parseAddr, type Overrides, type Workbook } from './engine'
 import { extractTemplateDefaults } from './model'
 
+export function cadSetCount(value: unknown): number {
+  const qty = Math.trunc(Number(value))
+  return Number.isSafeInteger(qty) && qty > 0 ? qty : 1
+}
+
+export function cadDrawingTitle(value = '') {
+  return value.trim().replace(/^Q(?:TY|TN)(?=\b|\d|_)[\s:._/-]*(?:(?:NUMBER|NUM|NO)(?=\b|\d|_)[\s:._/-]*)?/i, '').trim()
+}
+
+export function cadSetSummary(systems: CompactorCadResult[]) {
+  const rows = systems.map((s, i) => ({
+    name: s.systemLabel?.trim() || `System ${String.fromCharCode(65 + i)}`,
+    sets: cadSetCount(s.setCount), bodies: s.bodies, shelves: s.totalShelves, files: s.approxFiles, units: s.units.length,
+  }))
+  const total = (key: 'bodies' | 'shelves' | 'files' | 'units') =>
+    rows.reduce((sum, row) => sum + row[key] * row.sets, 0)
+  const multiple = rows.some(r => r.sets > 1)
+  const formula = (key: 'bodies' | 'shelves' | 'files', label: string) =>
+    rows.length === 1 && multiple
+      ? `${rows[0][key]} ${key.toUpperCase()} x ${rows[0].sets} SETS = ${total(key)} ${label}`
+      : `${total(key)} ${label}`
+  return {
+    rows, multiple, units: total('units'),
+    bodiesText: formula('bodies', 'BODIES'),
+    shelvesText: (multiple ? '' : 'TOTAL ') + formula('shelves', 'SHELVES'),
+    filesText: multiple ? formula('files', 'APPROX FILES (85MM)') : `${total('files')} APPROX BOX FILE 85MM STORE IN SYSTEM`,
+  }
+}
+
+export function cadScheduleRows(allPlanSystems: CompactorCadResult[]) {
+  const isSharedMulti = allPlanSystems.length > 1
+  const grouped = new Map<string, { sysTag: string; type: UnitType; depth: number; span: number; h: number; count: number }>()
+  allPlanSystems.forEach((sCfg, sIdx) => {
+    const sTag = isSharedMulti ? (sCfg.systemLabel?.trim() || `System ${String.fromCharCode(65 + sIdx)}`).replace(/^system ([a-z])$/i, 'SYS $1') + ': ' : ''
+    for (const u of sCfg.units) {
+      const k = `${sIdx}_${u.type}_${u.depth}`
+      grouped.set(k, {
+        sysTag: sTag,
+        type: u.type,
+        depth: u.depth,
+        span: sCfg.systemSpan,
+        h: sCfg.heightMm,
+        count: (grouped.get(k)?.count || 0) + cadSetCount(sCfg.setCount),
+      })
+    }
+  })
+  const descMap: Record<UnitType, string> = {
+    DFMU: 'DOUBLE FACE MOVABLE UNIT(DFMU)',
+    DFFU: 'DOUBLE FACE FIX UNIT(DFFU)',
+    'DFMU-D': 'DOUBLE FACE WITH DOOR(DFMU-D)',
+    SFMU: 'SINGLE FACE MOVABLE UNIT(SFMU)',
+    SFFU: 'SINGLE FACE FIX UNIT(SFFU)',
+  }
+  return Array.from(grouped.values(), g => ({
+    desc: `${g.sysTag}${descMap[g.type] || g.type}`,
+    size: `${g.h} X ${g.span} X ${g.depth}`,
+    qty: String(g.count),
+  }))
+}
+
 export type DoorWall = 'left' | 'right' | 'top' | 'bottom'
 export type DoorSwing = 'inward' | 'double_inward' | 'outward' | 'double_outward'
 export type UnitType = 'SFFU' | 'DFMU' | 'DFFU' | 'SFMU' | 'DFMU-D'
@@ -314,6 +374,7 @@ export interface CompactorCadParams {
   handleDepthMm?: number
   handleAfterMm?: number
   systemLabel?: string
+  setCount?: number
   clientName: string
   dwgNo: string
   drawingName?: string
@@ -381,6 +442,7 @@ export interface CadValidationItem {
 export interface CompactorCadResult {
   optionTitle: string
   systemLabel?: string
+  setCount?: number
   topClearMm: number
   baseTrackMm: number
   handleDepthMm: number
@@ -468,6 +530,24 @@ export interface DxfEntity {
   a2?: number
   str?: string
   hAlign?: number
+}
+
+// Keep the emblem on the drawing side of the sheet, anchored in drawing coordinates.
+export function cadWatermarkRect(entities: DxfEntity[]) {
+  const border = entities.find(e => e.layer === 'BORDER' && e.pts.length === 4)
+  if (!border) return null
+  const xs = border.pts.map(p => p[0])
+  const ys = border.pts.map(p => p[1])
+  const left = Math.min(...xs)
+  const top = Math.max(...ys)
+  const span = top - Math.min(...ys)
+  const table = entities.find(e => e.layer === 'TABLE' && e.pts.length === 4)
+  const right = table ? Math.min(...table.pts.map(p => p[0])) : Math.max(...xs)
+  const aspect = 256 / 273
+  const height = Math.min(span * 0.86, (right - left) * 0.88 / aspect)
+  if (height <= 0) return null
+  const width = height * aspect
+  return { left: (left + right - width) / 2, top: top - (span - height) / 2, width, height, opacity: 0.1 }
 }
 
 export interface ParsedDxf {
@@ -1790,6 +1870,7 @@ function solveCandidate(
     return {
       optionTitle: 'Empty Room (Ready for Area Select)',
       systemLabel: params.systemLabel || '',
+      setCount: cadSetCount(params.setCount),
       topClearMm,
       baseTrackMm,
       handleDepthMm,
@@ -2483,6 +2564,7 @@ function solveCandidate(
   return {
     optionTitle: labelPrefix,
     systemLabel: params.systemLabel || '',
+    setCount: cadSetCount(params.setCount),
     topClearMm,
     baseTrackMm,
     handleDepthMm: effHandleDepth,
@@ -2963,7 +3045,7 @@ class DxfBuilder {
     this.track(x2, y2)
     this.push(0, 'LINE')
     this.push(8, layer)
-    if (ltype) this.push(6, ltype)
+    if (ltype) this.push(6, layer === 'ISOMETRIC' && ltype === 'DASHED' ? 'ISO_HIDDEN' : ltype)
     if (color !== undefined) this.push(62, color)
     this.push(10, x1)
     this.push(20, y1)
@@ -3201,7 +3283,7 @@ class DxfBuilder {
     p(2, 'TABLES')
     p(0, 'TABLE')
     p(2, 'LTYPE')
-    p(70, 2)
+    p(70, 3)
     p(0, 'LTYPE')
     p(2, 'CONTINUOUS')
     p(70, 64)
@@ -3218,6 +3300,15 @@ class DxfBuilder {
     p(40, 180)
     p(49, 120)
     p(49, -60)
+    p(0, 'LTYPE')
+    p(2, 'ISO_HIDDEN')
+    p(70, 64)
+    p(3, 'Short hidden edges')
+    p(72, 65)
+    p(73, 2)
+    p(40, 32)
+    p(49, 14)
+    p(49, -18)
     p(0, 'ENDTAB')
     p(0, 'TABLE')
     p(2, 'LAYER')
@@ -3479,6 +3570,9 @@ export function buildCompactorDxfString(
     sharedCtx?.extraSystems && sharedCtx.extraSystems.length > 0 ? sharedCtx.extraSystems : [cfg]
   const allPlanSystems = rawSystems.filter((s) => !s.zoneUnplaced && s.positionedUnits.length > 0)
   const isSharedMulti = allPlanSystems.length > 1
+  const summary = cadSetSummary(allPlanSystems)
+  const drawingTitle = cadDrawingTitle(cfg.drawingName)
+  const systemTitle = (summary.rows.map(r => r.name).join(' + ') || cfg.systemLabel || cfg.projectName).toUpperCase()
   const dxf = new DxfBuilder()
   const layers = [
     { name: '0', color: 7 },
@@ -4041,9 +4135,6 @@ export function buildCompactorDxfString(
       return Math.max(48, Math.min(baseH, Math.floor(bySpan), Math.floor(byDepth)))
     }
     const getExplicitTextSize = (key: string) => sCfg.unitTextSizes?.[key]
-    const sysTag = sCfg.systemLabel?.trim()
-      ? sCfg.systemLabel.trim().slice(0, 12).toUpperCase()
-      : String.fromCharCode(65 + sIdx)
     const sysLetter = String.fromCharCode(65 + sIdx)
 
     const sTrackBarW = Math.max(10, Math.min(120, Math.round(Number(sCfg.trackBarWidthMm ?? 28))))
@@ -4231,7 +4322,6 @@ export function buildCompactorDxfString(
         const cy = (minUy + maxUy) * 0.5
         dxf.circle(cx, cy, 190, 'TEXT', 3)
         dxf.text(cx, cy, sysLetter, 180, 'TEXT', { color: 3, hAlign: 1, vAlign: 2 })
-        void sysTag
       } else {
         // Place unit-by-unit & total depth dimension chain cleanly on the side OPPOSITE the handles ("against the handle")
         const depthOnRight = sCfg.handleSide === 'start'
@@ -4479,10 +4569,17 @@ export function buildCompactorDxfString(
   dxf.text(planCenterX, planTitleY, 'PLAN', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(planCenterX - 340, planTitleY - 135, planCenterX + 340, planTitleY - 135, 'DIMENSIONS', 1)
 
+  if (summary.rows.length) {
+    const setsLabel = summary.rows.map(({ name, sets }) =>
+      `${isSharedMulti ? name + ' - ' : ''}${sets} ${sets === 1 ? 'SET' : 'SETS'}`).join('   /   ')
+    const size = Math.max(60, Math.min(160, Math.floor(Math.max(2000, cfg.roomWidthX) / (setsLabel.length * 0.65))))
+    dxf.text(planCenterX, planTitleY - 290, setsLabel, size, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
+  }
+
   if (allPlanSystems.length === 0) {
     dxf.rect(rxT1, 2280 + tblDy, rW, 920, 'TITLE_BLOCK', 7)
     dxf.text((rxT1 + rxT2) / 2, 2860 + tblDy, cfg.clientName ? `CLIENT: ${cfg.clientName}` : 'CLIENT:', 155, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.text((rxT1 + rxT2) / 2, 2500 + tblDy, cfg.drawingName ? `DRAWING: ${cfg.drawingName}` : `PROJECT: ${cfg.projectName}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+    dxf.text((rxT1 + rxT2) / 2, 2500 + tblDy, drawingTitle ? `DRAWING: ${drawingTitle}` : `PROJECT: ${systemTitle}`, 108, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
     dxf.rect(rxT1, 1140 + tblDy, rW, 1020, 'TITLE_BLOCK', 7)
     dxf.text((rxT1 + rxT2) / 2, 1650 + tblDy, 'MYRIAD STORAGE SYSTEM LLP', 148, 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
     dxf.rect(rxT1, 740 + tblDy, rW, 330, 'TITLE_BLOCK', 7)
@@ -4643,7 +4740,7 @@ export function buildCompactorDxfString(
   const zT = cfg.heightMm
   const postT = 32
   const shelfT = 28
-  const shelfVisDepth = Math.min(dFull / 2, cfg.compartmentPitchMm - shelfT)
+  const shelfVisDepth = Math.min(dFull / 2, cfg.compartmentPitchMm - shelfT - 32)
 
   // Floor Guide Track Rails protruding cleanly in front of the trolley matching cfg.trackOffsets, trackBarWidthMm & trackLengthExtraMm
   const isoTrackW = Math.max(22, Math.min(120, Math.round(Number(cfg.trackBarWidthMm ?? 28))))
@@ -4693,7 +4790,7 @@ export function buildCompactorDxfString(
     }
   }
 
-  // Shelf edges stop inside the posts. Only the receding edge is hidden.
+  // Short hidden lines trace the depth and rear edge inside each pair of posts.
   for (let bi = 0; bi < numBays; bi++) {
     const right = bayCum[bi] + postT
     const left = bayCum[bi + 1] - (bi === numBays - 1 ? postT : 0)
@@ -4704,7 +4801,15 @@ export function buildCompactorDxfString(
         dxf.line(...iso(right, 0, z), ...iso(left, 0, z), 'ISOMETRIC', 5)
         dxf.line(...iso(right, 0, z - shelfT), ...iso(left, 0, z - shelfT), 'ISOMETRIC', 5)
       }
-      if (recess > 0) dxf.line(...iso(left, 0, z), ...iso(left, recess, z), 'ISOMETRIC', 7, 'DASHED')
+      if (recess > 0) {
+        // Clip the hidden back edge at the inside face of the right post.
+        const back = iso(left, recess, z)
+        dxf.line(...iso(left, 0, z), ...back, 'ISOMETRIC', 7, 'DASHED')
+        if (right + recess < left) {
+          dxf.line(...back, ...iso(right + recess, recess, z), 'ISOMETRIC', 7, 'DASHED')
+        }
+        dxf.line(...back, ...iso(left, recess, z + Math.min(32, cfg.compartmentPitchMm - recess)), 'ISOMETRIC', 7, 'DASHED')
+      }
       if (bi === numBays - 1) {
         const pos = iso(right + (left - right) / 3, 0, z + (cfg.compartmentPitchMm - shelfT) / 2)
         const size = Math.min(280, cfg.compartmentPitchMm * 0.84, (left - right) * 0.48)
@@ -4928,38 +5033,9 @@ export function buildCompactorDxfString(
     return Math.max(36, Math.min(maxH, Math.floor(maxCellW / (cleanLen * widthFactor))))
   }
 
-  const grouped = new Map<string, { sysTag: string; type: UnitType; depth: number; span: number; h: number; count: number }>()
-  allPlanSystems.forEach((sCfg, sIdx) => {
-    const sTag = isSharedMulti ? `SYS ${String.fromCharCode(65 + sIdx)}: ` : ''
-    for (const u of sCfg.units) {
-      const k = `${sIdx}_${u.type}_${u.depth}`
-      grouped.set(k, {
-        sysTag: sTag,
-        type: u.type,
-        depth: u.depth,
-        span: sCfg.systemSpan,
-        h: sCfg.heightMm,
-        count: (grouped.get(k)?.count || 0) + 1,
-      })
-    }
-  })
-  const descMap: Record<UnitType, string> = {
-    DFMU: 'DOUBLE FACE MOVABLE UNIT(DFMU)',
-    DFFU: 'DOUBLE FACE FIX UNIT(DFFU)',
-    'DFMU-D': 'DOUBLE FACE WITH DOOR(DFMU-D)',
-    SFMU: 'SINGLE FACE MOVABLE UNIT(SFMU)',
-    SFFU: 'SINGLE FACE FIX UNIT(SFFU)',
-  }
-  const tableRows: Array<{ desc: string; size: string; qty: string }> = []
-  let gIdx = 0
-  grouped.forEach((g) => {
-    const ov = tov?.rowOverrides?.[gIdx + 1]
-    tableRows.push({
-      desc: ov?.description !== undefined ? ov.description : `${g.sysTag}${descMap[g.type] || g.type}`,
-      size: ov?.size !== undefined ? ov.size : `${g.h} X ${g.span} X ${g.depth}`,
-      qty: ov?.qty !== undefined ? ov.qty : String(g.count),
-    })
-    gIdx++
+  const tableRows = cadScheduleRows(allPlanSystems).map((row, i) => {
+    const ov = tov?.rowOverrides?.[i + 1]
+    return { desc: ov?.description ?? row.desc, size: ov?.size ?? row.size, qty: ov?.qty ?? row.qty }
   })
   if (tov?.extraRows && tov.extraRows.length > 0) {
     for (const er of tov.extraRows) {
@@ -4969,21 +5045,24 @@ export function buildCompactorDxfString(
     }
   }
 
+  // Mixed set counts must be multiplied per system before adding the room totals.
+  const breakdown = isSharedMulti && summary.multiple ? summary.rows : []
   // Uniform equal-height grid rows matching PLAN_LAYOUT_1940.pdf / 1726 proportions
   const tblTopY = 12350 + tblDy
   const hdrNoteH = 260
   const colHdrTopY = tblTopY - hdrNoteH
-  const totalGridRows = 1 + Math.max(1, tableRows.length) + 2
+  const totalGridRows = 1 + Math.max(1, tableRows.length) + breakdown.length + 2
   const uniformRowH = Math.min(242, Math.floor((colHdrTopY - (10540 + tblDy)) / totalGridRows))
   const tblBotY = colHdrTopY - totalGridRows * uniformRowH
   const yColHdrMid = colHdrTopY - uniformRowH * 0.5
   const yDataTop = colHdrTopY - uniformRowH
-  const yTotalTop = yDataTop - Math.max(1, tableRows.length) * uniformRowH
+  const yBreakdown = yDataTop - Math.max(1, tableRows.length) * uniformRowH
+  const yTotalTop = yBreakdown - breakdown.length * uniformRowH
   const yBodiesTop = yTotalTop - uniformRowH
   const col1X = rxT1 + 415
   const col2X = rxT1 + 3210
   const col3X = rxT1 + 4425
-  const colMidX = rxT1 + Math.round(rW * 0.314)
+  const colMidX = rxT1 + Math.round(rW * (summary.multiple ? 0.5 : 0.314))
   const tblCenterX = rxT1 + Math.round(rW * 0.5)
 
   dxf.rect(rxT1, tblBotY, rW, tblTopY - tblBotY, 'TABLE', 7)
@@ -4993,9 +5072,11 @@ export function buildCompactorDxfString(
 
   // Column dividers & horizontal equal-height row lines
   dxf.line(rxT1, yDataTop, rxT2, yDataTop, 'TABLE', 7)
-  dxf.line(col1X, yTotalTop, col1X, colHdrTopY, 'TABLE', 7)
-  dxf.line(col2X, yBodiesTop, col2X, colHdrTopY, 'TABLE', 7)
-  dxf.line(col3X, yBodiesTop, col3X, colHdrTopY, 'TABLE', 7)
+  dxf.line(col1X, yBreakdown, col1X, colHdrTopY, 'TABLE', 7)
+  for (const x of [col2X, col3X]) {
+    dxf.line(x, yBreakdown, x, colHdrTopY, 'TABLE', 7)
+    dxf.line(x, yBodiesTop, x, yTotalTop, 'TABLE', 7)
+  }
   dxf.line(colMidX, tblBotY, colMidX, yBodiesTop, 'TABLE', 7)
 
   dxf.text(rxT1 + 207, yColHdrMid, 'SR.NO', fitCellTextH('SR.NO', 360, 86, 0.55), 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
@@ -5015,20 +5096,25 @@ export function buildCompactorDxfString(
     dxf.text((col3X + rxT2) * 0.5, rMid, row.qty, fitCellTextH(row.qty, rxT2 - col3X - 45, rowBaseTextH, 0.55), 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
   })
 
-  const sumFiles = allPlanSystems.reduce((a, s) => a + s.approxFiles, 0)
-  const sumUnits = allPlanSystems.reduce((a, s) => a + s.units.length, 0)
-  const sumBodies = allPlanSystems.reduce((a, s) => a + s.bodies, 0)
-  const sumShelves = allPlanSystems.reduce((a, s) => a + s.totalShelves, 0)
+  breakdown.forEach((row, i) => {
+    const y = yBreakdown - (i + 0.5) * uniformRowH
+    const terms = (['bodies', 'shelves', 'files'] as const).map(k =>
+      `${row[k]} x ${row.sets} = ${row[k] * row.sets} ${k.toUpperCase()}`)
+    const text = `${row.name} (${row.sets} ${row.sets === 1 ? 'SET' : 'SETS'})   ${terms.join('   /   ')}`
+    dxf.text(tblCenterX, y, text, fitCellTextH(text, rW - 160, rowBaseTextH, 0.62), 'TEXT', { color: 7, hAlign: 1, vAlign: 2 })
+    dxf.line(rxT1, y - uniformRowH / 2, rxT2, y - uniformRowH / 2, 'TABLE', 7)
+  })
+  const sumUnits = summary.units
   const yTotalMid = yTotalTop - uniformRowH * 0.5
   const yBodiesMid = yBodiesTop - uniformRowH * 0.5
-  const footerLeftTxt = tov?.footerLeft?.trim() || `${sumFiles} APPROX BOX FILE 85MM STORE IN SYSTEM`
+  const footerLeftTxt = tov?.footerLeft?.trim() || summary.filesText
   dxf.line(rxT1, yBodiesTop, rxT2, yBodiesTop, 'TABLE', 7)
   dxf.text(rxT1 + 95, yTotalMid, footerLeftTxt, fitCellTextH(footerLeftTxt, col2X - rxT1 - 120, 90, 0.54), 'TEXT', { color: 1, vAlign: 2 })
   dxf.text((col2X + col3X) * 0.5, yTotalMid, 'TOTAL', 88, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.text((col3X + rxT2) * 0.5, yTotalMid, `${sumUnits} NOS`, fitCellTextH(`${sumUnits} NOS`, rxT2 - col3X - 40, 86, 0.54), 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
-  const bodiesTxt = tov?.bodiesText?.trim() || `${sumBodies} BODIES`
-  const shelvesTxt = tov?.shelvesText?.trim() || `TOTAL ${sumShelves} SHELVES`
+  const bodiesTxt = tov?.bodiesText?.trim() || summary.bodiesText
+  const shelvesTxt = tov?.shelvesText?.trim() || summary.shelvesText
   dxf.text((rxT1 + colMidX) * 0.5, yBodiesMid, bodiesTxt, fitCellTextH(bodiesTxt, colMidX - rxT1 - 100, 88, 0.55), 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.text((colMidX + rxT2) * 0.5, yBodiesMid, shelvesTxt, fitCellTextH(shelvesTxt, rxT2 - colMidX - 140, 88, 0.55), 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
@@ -5097,22 +5183,14 @@ export function buildCompactorDxfString(
 
   const clientTxt = cfg.clientName ? `CLIENT:${cfg.clientName}` : 'CLIENT:'
   const clientH = fitCellTextH(clientTxt, rW - 140, 208, 0.54)
-  const projectLine =
-    tov?.projectText?.trim() ||
-    (isSharedMulti
-      ? `PROJECT:${cfg.projectName} (${allPlanSystems.map((_, idx) => `SYS ${String.fromCharCode(65 + idx)}`).join(' + ')})`
-      : cfg.systemLabel
-        ? `PROJECT:${cfg.projectName} (${cfg.systemLabel.toUpperCase()})`
-        : `PROJECT:${cfg.projectName}`)
+  const projectLine = tov?.projectText?.trim() || `PROJECT: ${systemTitle}`
+  const drawingLine = `DRAWING: ${drawingTitle}`
   dxf.rect(rxT1, 2810 + tblDy, rW, 1000, 'TITLE_BLOCK', 7)
-  if (cfg.drawingName) {
-    dxf.text(tblCenterX, 3555 + tblDy, clientTxt, Math.min(188, clientH), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.text(tblCenterX, 3255 + tblDy, `DRAWING: ${cfg.drawingName}`, fitCellTextH(`DRAWING: ${cfg.drawingName}`, rW - 200, 108, 0.55), 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
-    dxf.text(tblCenterX, 2985 + tblDy, projectLine, fitCellTextH(projectLine, rW - 200, 108, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-  } else {
-    dxf.text(tblCenterX, 3480 + tblDy, clientTxt, clientH, 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
-    dxf.text(tblCenterX, 3020 + tblDy, projectLine, fitCellTextH(projectLine, rW - 180, 128, 0.55), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+  dxf.text(tblCenterX, (drawingTitle ? 3555 : 3480) + tblDy, clientTxt, Math.min(188, clientH), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
+  if (drawingTitle) {
+    dxf.text(tblCenterX, 3255 + tblDy, drawingLine, fitCellTextH(drawingLine, rW - 200, 136, 0.65), 'TITLE_BLOCK', { color: 1, hAlign: 1, vAlign: 2 })
   }
+  dxf.text(tblCenterX, (drawingTitle ? 2985 : 3020) + tblDy, projectLine, fitCellTextH(projectLine, rW - 200, 128, 0.65), 'TITLE_BLOCK', { color: 5, hAlign: 1, vAlign: 2 })
 
   // MYRIAD Company Brand Box + Real Emblem Bounds (MYRIAD_LOGO_VEC for DXF; Canvas/PDF replace with exact PNG MYRIAD_EMBLEM_DATA_URL)
   const companyTitle = tov?.companyName?.trim() || 'MYRIAD STORAGE SYSTEM LLP'
@@ -5260,7 +5338,7 @@ export function buildMultiSystemCompactorDxfString(results: CompactorCadResult[]
         }
       }
       if (e.type === 'LINE' && e.x1 !== undefined && e.y1 !== undefined && e.x2 !== undefined && e.y2 !== undefined) {
-        dxf.line(e.x1 + dx, e.y1, e.x2 + dx, e.y2, e.layer, e.color)
+        dxf.line(e.x1 + dx, e.y1, e.x2 + dx, e.y2, e.layer, e.color, e.ltype)
       } else if (e.type === 'POLYLINE' && e.pts.length >= 2) {
         dxf.polyline(
           e.pts.map(([px, py]) => [px + dx, py]),
@@ -5361,7 +5439,7 @@ export function parseDxfEntities(txt: string): ParsedDxf {
           const ev = raw[i + 1].trim()
           i += 2
           if (ec === 8) ent.layer = ev
-          else if (ec === 6) ent.ltype = ev
+          else if (ec === 6) ent.ltype = ev === 'ISO_HIDDEN' ? 'DASHED' : ev
           else if (ec === 62) ent.color = Number(ev)
           else if (ec === 10) ent.x1 = Number(ev)
           else if (ec === 20) ent.y1 = Number(ev)

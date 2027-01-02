@@ -3,6 +3,11 @@ import { ActivityItem, api, Project, Session, Template } from '../../lib/api'
 import { SavedClient } from '../../lib/clientDirectory'
 import { MYRIAD_EMBLEM_DATA_URL } from '../../assets/companyAssets'
 import {
+  cadDrawingTitle,
+  cadSetCount,
+  cadSetSummary,
+  cadScheduleRows,
+  cadWatermarkRect,
   ACI_DARK,
   ACI_LIGHT,
   AisleGapMode,
@@ -112,6 +117,7 @@ interface Props {
     templateId?: string | null
     systems: Array<{
       name: string
+      quantity: number
       bay: number
       heightMm: number
       overrides: Overrides
@@ -178,7 +184,6 @@ function buildParamsForSystem(
   sys: CadSystemState,
   clientName: string,
   dwgNo: string,
-  isMultiSystem: boolean,
   drawingName = '',
 ): CompactorCadParams {
   const doors: DoorSpec[] = (sys.doors || []).map((d) => ({
@@ -220,7 +225,8 @@ function buildParamsForSystem(
     systemHeightMm: directSysH > 0 ? directSysH : undefined,
     topClearMm: parseNonNeg(sys.topClearMm, 40),
     baseTrackMm: parseNonNeg(sys.baseTrackMm, 160),
-    systemLabel: isMultiSystem ? sys.systemName : '',
+    systemLabel: sys.systemName?.trim() || '',
+    setCount: cadSetCount(sys.setCount),
     doors,
     pillars,
     allowedBays: sys.allowedBays.length > 0 ? sys.allowedBays : [1170, 915, 750],
@@ -653,6 +659,7 @@ export function CadLayoutPage({
     }
   }, [resolvedOrgId, clientName, dwgNo, drawingName, activeSavedId, importQtnId, isFinalLocked, systems, activeSysIdx, sameRoomMode, darkCad, currentComparableState, session.token, session.username, onDrawingsChanged])
 
+  const watermarkRef = useRef<HTMLImageElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const camRef = useRef<{ scale: number; ox: number; oy: number }>({ scale: 0.08, ox: 40, oy: 590 })
@@ -719,7 +726,6 @@ export function CadLayoutPage({
         preparedSys,
         cName ?? clientName,
         dNo ?? dwgNo,
-        isMultiSystem,
         dName ?? drawingName,
       )
       const baseParams: CompactorCadParams = {
@@ -789,7 +795,7 @@ export function CadLayoutPage({
         selectedRankIdx: 0,
       }
       const otherPeerBoxes: PillarSpec[] = otherPeerBoxesRef.current
-      const rawParams = buildParamsForSystem(preparedSys, cName ?? clientName, dNo ?? dwgNo, isMultiSystem, dName ?? drawingName)
+      const rawParams = buildParamsForSystem(preparedSys, cName ?? clientName, dNo ?? dwgNo, dName ?? drawingName)
       const placed = placeCompactorInDraggedArea(rawZone, { ...rawParams, otherSystemBoxes: otherPeerBoxes }, { lockDepths: true })
       if (placed.ok && placed.best && placed.zoneRect) {
         const best = placed.best
@@ -1027,7 +1033,7 @@ export function CadLayoutPage({
     const sharedPolyFallback = sameRoomMode && systems[0]?.roomPolygon?.length ? systems[0].roomPolygon : undefined
     for (let sIdx = 0; sIdx < systems.length; sIdx++) {
       const sys = systems[sIdx]
-      const rawP = buildParamsForSystem(sys, clientName, dwgNo, isMultiSystem, drawingName)
+      const rawP = buildParamsForSystem(sys, clientName, dwgNo, drawingName)
       const baseP = sharedPolyFallback && !rawP.roomPolygon ? { ...rawP, roomPolygon: sharedPolyFallback } : rawP
       const p: CompactorCadParams = sameRoomMode && isMultiSystem && priorBoxes.length > 0
         ? { ...baseP, otherSystemBoxes: [...priorBoxes] }
@@ -1074,6 +1080,11 @@ export function CadLayoutPage({
   const activeBundle = allSystemLayouts[safeSysIdx] || allSystemLayouts[0]
   const rankedLayouts = activeBundle?.ranked || []
   const chosen = activeBundle?.chosen
+  const scheduleSystems = (sameRoomMode && isMultiSystem ? allSystemLayouts.map(b => b.chosen) : [chosen])
+    .filter((r): r is CompactorCadResult => Boolean(r && !r.zoneUnplaced && r.positionedUnits.length))
+  const schedule = cadSetSummary(scheduleSystems)
+  const drawingBodies = allSystemLayouts.reduce((n, item) =>
+    n + (item.chosen?.bodies || 0) * cadSetCount(item.sys.setCount), 0)
   otherPeerBoxesRef.current = sameRoomMode
     ? allSystemLayouts
         .filter((_, oIdx) => oIdx !== safeSysIdx && !allSystemLayouts[oIdx]?.sys.zoneUnplaced)
@@ -1099,7 +1110,7 @@ export function CadLayoutPage({
 
   const topProductivityOptions = useMemo(() => {
     if (!hasRoom || activeSys.zoneUnplaced) return [] as Array<{ tag: string; result: CompactorCadResult }>
-    const base = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
+    const base = buildParamsForSystem(activeSys, clientName, dwgNo, drawingName)
     const explored = autoOptimizeBestMaxFiles(
       {
         ...base,
@@ -1389,6 +1400,23 @@ export function CadLayoutPage({
     const tx = (x: number) => x * cam.scale + cam.ox
     const ty = (y: number) => cam.oy - y * cam.scale
 
+    if (!darkCad) {
+      const wm = cadWatermarkRect(parsed.entities)
+      if (wm && !watermarkRef.current) {
+        const img = new Image()
+        img.onload = () => drawCanvasRef.current?.()
+        watermarkRef.current = img
+        img.src = MYRIAD_EMBLEM_DATA_URL
+      }
+      const img = watermarkRef.current
+      if (wm && img?.complete && img.naturalWidth) {
+        ctx.save()
+        ctx.globalAlpha = wm.opacity
+        ctx.drawImage(img, tx(wm.left), ty(wm.top), wm.width * cam.scale, wm.height * cam.scale)
+        ctx.restore()
+      }
+    }
+
     // Locate MYRIAD_LOGO_VEC placeholder box for stamping exact Myriad emblem image on Canvas
     let logoMinX = Infinity, logoMaxX = -Infinity, logoMinY = Infinity, logoMaxY = -Infinity
     for (const e of parsed.entities) {
@@ -1411,7 +1439,7 @@ export function CadLayoutPage({
       ctx.strokeStyle = col
       ctx.fillStyle = col
       if (e.type === 'LINE' && e.x1 !== undefined && e.y1 !== undefined && e.x2 !== undefined && e.y2 !== undefined) {
-        if (e.ltype === 'DASHED') ctx.setLineDash([4, 3])
+        if (e.ltype === 'DASHED') ctx.setLineDash(e.isometric ? [Math.max(1, cam.scale * 14), Math.max(1.5, cam.scale * 18)] : [4, 3])
         ctx.beginPath()
         ctx.moveTo(tx(e.x1), ty(e.y1))
         ctx.lineTo(tx(e.x2), ty(e.y2))
@@ -2262,6 +2290,26 @@ export function CadLayoutPage({
     if (silent !== true) toast('Started a fresh editable CAD drawing.')
   }
 
+  // Linked drafts follow quotation metadata without resetting their hand-edited geometry.
+  const linkedSystems = (saved: CadSystemState[], project?: Project, locked = false) => {
+    const source = project?.summary?.systems
+    if (locked || !Array.isArray(source)) return saved
+    return saved.map((sys, index) => {
+      const row = sys.quotationSystemId != null
+        ? source.find(item => String(item.id) === sys.quotationSystemId)
+        : source[index]
+      if (!row) return sys
+      const useName = !sys.customSystemName && (sys.quotationSystemId != null || /^system [a-z]$/i.test(sys.systemName))
+      return {
+        ...sys,
+        quotationSystemId: row.id != null ? String(row.id) : undefined,
+        systemName: useName && row.name ? row.name : sys.systemName,
+        customSystemName: !useName,
+        setCount: sys.customSetCount ? sys.setCount : String(cadSetCount(row.quantity ?? sys.setCount)),
+      }
+    })
+  }
+
   const applyAllSystemsFromQtn = (proj: Project, ignoreSavedCad = false) => {
     const savedOnProj = proj.summary?.cad_layout
     const localMatch = findLocalCadForProject(resolvedOrgId, proj.id)
@@ -2281,6 +2329,8 @@ export function CadLayoutPage({
     ) => {
       setClientName(cName)
       setDwgNo(dNo)
+      sysList = linkedSystems(sysList, proj, locked)
+      if (!locked) dName = cadDrawingTitle(dName || proj.name)
       setDrawingName(dName)
       setActiveSavedId(savedId)
       setIsFinalLocked(locked)
@@ -2332,7 +2382,8 @@ export function CadLayoutPage({
       return
     }
 
-    const rawSysList: any[] = Array.isArray(proj.summary?.systems) ? proj.summary.systems : []
+    const rawSysList: any[] = proj.summary?.systems?.length ? proj.summary.systems :
+      (proj.summary?.quotation_sets || []).map((q: any) => ({ name: q.system_title, quantity: q.quantity }))
     const count = Math.max(1, rawSysList.length)
     const fallbackClient = resolveProjectClientName(proj)
 
@@ -2358,6 +2409,8 @@ export function CadLayoutPage({
 
       nextSystems.push({
         systemName: String(rawSysList[i]?.name || `System ${String.fromCharCode(65 + i)}`),
+        setCount: String(cadSetCount(rawSysList[i]?.quantity)),
+        quotationSystemId: rawSysList[i]?.id != null ? String(rawSysList[i].id) : undefined,
         // Room X/Y/H & clearances stay blank when QTN has no room values; System Height takes QTN C3
         roomX: '',
         roomY: '',
@@ -2392,7 +2445,7 @@ export function CadLayoutPage({
       })
     }
 
-    const nextDName = String(proj.name || resolvedDwg || '')
+    const nextDName = cadDrawingTitle(proj.name || resolvedDwg || '')
     setClientName(resolvedClient)
     setDwgNo(resolvedDwg)
     setDrawingName(nextDName)
@@ -2458,7 +2511,7 @@ export function CadLayoutPage({
         if (srvCad && Array.isArray(srvCad.systems) && srvCad.systems.length > 0 && (srvTime > locTime || (srvCad.isFinal && !foundSnap.isFinal))) {
           const cN = String(srvCad.clientName ?? foundSnap.clientName ?? '')
           const dNo = String(srvCad.dwgNo ?? foundSnap.dwgNo ?? '')
-          const dNm = String(srvCad.drawingName ?? foundSnap.drawingName ?? foundSnap.title ?? '')
+          const dNm = cadDrawingTitle(String(srvCad.drawingName || foundSnap.drawingName || linkedSrvProj?.name || foundSnap.title || ''))
           const sR = Boolean((srvCad as any).sameRoomMode ?? foundSnap.sameRoomMode)
           setClientName(cN)
           setDwgNo(dNo)
@@ -2466,15 +2519,16 @@ export function CadLayoutPage({
           setActiveSavedId(foundSnap.id)
           setIsFinalLocked(Boolean(srvCad.isFinal))
           setSameRoomMode(sR)
-          setSystems(srvCad.systems)
+          const restored = linkedSystems(srvCad.systems, linkedSrvProj, Boolean(srvCad.isFinal))
+          setSystems(restored)
           setImportQtnId(foundSnap.qtnId || '')
           setActiveSysIdx(0)
-          markSavedBaseline(cN, dNo, dNm, sR, srvCad.systems)
+          markSavedBaseline(cN, dNo, dNm, sR, restored)
           return
         }
         const cN = foundSnap.clientName || ''
         const dNo = foundSnap.dwgNo || ''
-        const dNm = foundSnap.drawingName || foundSnap.title || ''
+        const dNm = foundSnap.qtnId ? cadDrawingTitle(foundSnap.drawingName || linkedSrvProj?.name || foundSnap.title) : foundSnap.drawingName || foundSnap.title || ''
         const sR = Boolean(foundSnap.sameRoomMode)
         setClientName(cN)
         setDwgNo(dNo)
@@ -2482,10 +2536,11 @@ export function CadLayoutPage({
         setActiveSavedId(foundSnap.id)
         setIsFinalLocked(Boolean(foundSnap.isFinal))
         setSameRoomMode(sR)
-        setSystems(foundSnap.systems)
+        const restored = linkedSystems(foundSnap.systems, linkedSrvProj, Boolean(foundSnap.isFinal))
+        setSystems(restored)
         setImportQtnId(foundSnap.qtnId || '')
         setActiveSysIdx(0)
-        markSavedBaseline(cN, dNo, dNm, sR, foundSnap.systems)
+        markSavedBaseline(cN, dNo, dNm, sR, restored)
         return
       }
     }
@@ -2510,7 +2565,7 @@ export function CadLayoutPage({
     }
     setSavingLayout(true)
     try {
-      const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
+      const totalBodies = drawingBodies
       const nowIso = new Date().toISOString()
       const linkedProj = importQtnId ? projects.find((p) => p.id === importQtnId) : undefined
       const cleanDrawingName = drawingName.trim()
@@ -2556,7 +2611,7 @@ export function CadLayoutPage({
 
       const summaryLines = allSystemLayouts.map((b) => {
         const res = b.chosen
-        return `${b.sys.systemName}: ${res?.bayWidths.join('+') || '—'} mm (${res?.bodies || 0} Body, H=${res?.heightMm || '—'}mm, ${res?.trackCount || 2} Tracks)`
+        return `${b.sys.systemName}: ${res?.bayWidths.join('+') || '—'} mm (${cadSetCount(b.sys.setCount)} sets, ${(res?.bodies || 0) * cadSetCount(b.sys.setCount)} bodies, H=${res?.heightMm || '—'}mm, ${res?.trackCount || 2} Tracks)`
       })
 
       let persistedToQtn = false
@@ -2751,7 +2806,7 @@ export function CadLayoutPage({
       toast('Revision Drawing Name cannot be empty.', 'err')
       return
     }
-    const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
+    const totalBodies = drawingBodies
     const curSnap: SavedCadSnapshot = {
       id: activeSavedId || `cad_${Date.now()}`,
       orgId: resolvedOrgId,
@@ -2805,7 +2860,7 @@ export function CadLayoutPage({
       toast('Copy Drawing Name cannot be empty.', 'err')
       return
     }
-    const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
+    const totalBodies = drawingBodies
     const curSnap: SavedCadSnapshot = {
       id: activeSavedId || `cad_${Date.now()}`,
       orgId: resolvedOrgId,
@@ -2850,7 +2905,7 @@ export function CadLayoutPage({
   const handleLoadSavedSnapshot = (snap: SavedCadSnapshot) => {
     const cN = snap.clientName || ''
     const dNo = snap.dwgNo || ''
-    const dNm = snap.drawingName || snap.title || ''
+    const dNm = snap.qtnId ? cadDrawingTitle(snap.drawingName || snap.title) : snap.drawingName || snap.title || ''
     const sR = Boolean(snap.sameRoomMode)
     setClientName(cN)
     setDwgNo(dNo)
@@ -2858,10 +2913,11 @@ export function CadLayoutPage({
     setActiveSavedId(snap.id)
     setIsFinalLocked(Boolean(snap.isFinal))
     setSameRoomMode(sR)
-    setSystems(snap.systems)
+    const restored = linkedSystems(snap.systems, projects.find(p => p.id === snap.qtnId), Boolean(snap.isFinal))
+    setSystems(restored)
     setImportQtnId(snap.qtnId || '')
     setActiveSysIdx(0)
-    markSavedBaseline(cN, dNo, dNm, sR, snap.systems)
+    markSavedBaseline(cN, dNo, dNm, sR, restored)
     toast(
       snap.isFinal
         ? `Opened Final Saved drawing "${snap.title}" (read-only).`
@@ -2904,6 +2960,7 @@ export function CadLayoutPage({
         const overrides = buildQtnSystemOverridesFromCad(res, { sffuDepth: sffuD, dfmuDepth: dfmuD, sfmuDepth: sfmuD })
         return {
           name: bundle.sys.systemName || `SYSTEM ${String.fromCharCode(65 + idx)}`,
+          quantity: cadSetCount(bundle.sys.setCount),
           bay: Math.max(1, res.bayWidths.length),
           heightMm: Math.max(600, Math.round(res.heightMm || 2200)),
           overrides,
@@ -2933,7 +2990,7 @@ export function CadLayoutPage({
       })
 
       if (createdProj) {
-        const totalBodies = allSystemLayouts.reduce((acc, item) => acc + (item.chosen?.bodies || 0), 0)
+        const totalBodies = drawingBodies
         const prevLocalId = activeSavedId
         const linkedSnapId = `qtn_${createdProj.id}`
         const linkedSnap: SavedCadSnapshot = {
@@ -2993,6 +3050,7 @@ export function CadLayoutPage({
       {
         ...master,
         systemName: 'System A',
+        setCount: '1', quotationSystemId: undefined, customSystemName: true, customSetCount: true,
         zoneRect: undefined,
         zoneUnplaced: true,
         selectedRankIdx: 0,
@@ -3039,7 +3097,7 @@ export function CadLayoutPage({
       })
       .filter((z): z is RoomZoneRect => Boolean(z))
 
-    const baseMasterParams = buildParamsForSystem(master, clientName, dwgNo, true, drawingName)
+    const baseMasterParams = buildParamsForSystem(master, clientName, dwgNo, drawingName)
     const remZone = rx > 0 && ry > 0
       ? findLargestRemainingRoomRect(rx, ry, occupiedZones, baseMasterParams.pillars || [], baseMasterParams.doors || [], baseMasterParams.roomPolygon)
       : null
@@ -3085,7 +3143,7 @@ export function CadLayoutPage({
   type DownloadMode = 'single_combined' | 'multiple' | 'current'
 
   const executeDxfDownload = (mode: DownloadMode) => {
-    const rawName = drawingName.trim() || dwgNo.trim() || clientName.trim() || 'Layout'
+    const rawName = cadDrawingTitle(drawingName) || dwgNo.trim() || clientName.trim() || 'Layout'
     const base = formatPlanLayoutFileBase(rawName)
     let exportedName = `${base}.dxf`
     if (importedDxfStr) {
@@ -3146,7 +3204,7 @@ export function CadLayoutPage({
   }
 
   const executePdfDownload = (mode: DownloadMode) => {
-    const rawName = drawingName.trim() || dwgNo.trim() || clientName.trim() || 'Layout'
+    const rawName = cadDrawingTitle(drawingName) || dwgNo.trim() || clientName.trim() || 'Layout'
     const base = formatPlanLayoutFileBase(rawName)
     const pdfOpts = { darkMode: darkCad, drawingName: drawingName.trim() }
     let pdfFile = `${base}.pdf`
@@ -3697,7 +3755,7 @@ export function CadLayoutPage({
             const isActive = idx === safeSysIdx
             const bCount = bundle.chosen?.bayWidths.length || bundle.sys.manualBayWidths.length
             const span = bundle.chosen?.systemSpan || 0
-            const bodies = bundle.chosen?.bodies || 0
+            const bodies = (bundle.chosen?.bodies || 0) * cadSetCount(bundle.sys.setCount)
             return (
               <div
                 key={idx}
@@ -3738,7 +3796,7 @@ export function CadLayoutPage({
                       color: isActive ? '#1e40af' : '#475569',
                     }}
                   >
-                    {bCount}B{span > 0 ? ` · ${span}` : ''} · {bodies} Body
+                    {bCount}B{span > 0 ? ` · ${span}` : ''} · {cadSetCount(bundle.sys.setCount)} {cadSetCount(bundle.sys.setCount) === 1 ? 'set' : 'sets'} · {bodies} bodies
                   </span>
                 </button>
                 {!isFinalLocked && (
@@ -4367,7 +4425,7 @@ export function CadLayoutPage({
                             className="btn ghost xs"
                             style={{ fontSize: 10, padding: '1px 6px' }}
                             onClick={() => {
-                              const p = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
+                              const p = buildParamsForSystem(activeSys, clientName, dwgNo, drawingName)
                               const rem = findLargestRemainingRoomRect(roomW, roomL, otherZones, p.pillars || [], p.doors || [], p.roomPolygon)
                               if (rem) applyPresetZone(rem)
                               else toast('No larger free rectangle found outside existing zones.', 'err')
@@ -4483,12 +4541,29 @@ export function CadLayoutPage({
                 </label>
               </div>
 
-              {isMultiSystem && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 88px', gap: 8 }}>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Active System Name</span>
-                  <input className="cad-input" type="text" value={activeSys.systemName} onChange={(e) => updateActiveSys({ systemName: e.target.value })} />
+                  <span style={captionStyle}>System name</span>
+                  <input className="cad-input" value={activeSys.systemName} disabled={isFinalLocked}
+                    onChange={(e) => updateActiveSys({ systemName: e.target.value, customSystemName: true })} />
                 </label>
+                <label style={fieldLabelStyle}>
+                  <span style={captionStyle}>Sets Qty</span>
+                  <input className="cad-input font-mono" type="number" min="1" step="1" disabled={isFinalLocked}
+                    value={activeSys.setCount ?? '1'}
+                    onChange={(e) => updateActiveSys({ setCount: e.target.value, customSetCount: true })}
+                    onBlur={(e) => { if (e.target.value !== String(cadSetCount(e.target.value))) updateActiveSys({ setCount: String(cadSetCount(e.target.value)) }) }} />
+                </label>
+              </div>
+              {activeSys.tableOverrides?.projectText?.trim() && (
+                <div className="tiny muted">The project line uses custom text. Clear Project Title Line in Table &amp; Specs to show the system name.</div>
               )}
+              {chosen && <div style={{ fontSize: 11, color: '#475569', lineHeight: 1.6 }}>
+                Per set · {chosen.bodies} bodies · {chosen.totalShelves} shelves · ≈ {chosen.approxFiles} files
+                {cadSetCount(activeSys.setCount) > 1 && <div style={{ color: '#1d4ed8', fontWeight: 600 }}>
+                  Total · {chosen.bodies * cadSetCount(activeSys.setCount)} bodies · {chosen.totalShelves * cadSetCount(activeSys.setCount)} shelves · ≈ {chosen.approxFiles * cadSetCount(activeSys.setCount)} files
+                </div>}
+              </div>}
             </div>
 
             {/* 2. Doors & Gap (Available in both Room and 0x0 Open-Floor modes; empty by default) */}
@@ -7339,7 +7414,7 @@ export function CadLayoutPage({
                           .filter((z): z is PillarSpec => Boolean(z))
                       : []
 
-                    const rawParams = buildParamsForSystem(activeSys, clientName, dwgNo, isMultiSystem, drawingName)
+                    const rawParams = buildParamsForSystem(activeSys, clientName, dwgNo, drawingName)
                     const placed = placeCompactorInDraggedArea(
                       rawZr,
                       { ...rawParams, otherSystemBoxes: otherPeerBoxes },
@@ -7713,7 +7788,7 @@ export function CadLayoutPage({
                     }
                     return (
                       <div key={i} className="font-mono" style={{ fontSize: 11, color: '#334155', padding: '5px 7px', borderRadius: 6, background: '#ffffff', border: '1px solid #e2e8f0' }}>
-                        <strong>{bundle.sys.systemName}</strong>: {res.bayWidths.length} Bay ({res.systemSpan}W) · HT {res.heightMm} · {res.compartments} Comp · DFMU-D {parseNum(bundle.sys.dfmuDepth, 610)} · {res.trackCount} Trk · Qty [{counts.dfmu} DFMU, {counts.sfmu} SFMU, {counts.sffu} SFFU{counts.dfmud > 0 ? `, ${counts.dfmud} DFMU-D` : ''}]
+                        <strong>{bundle.sys.systemName}</strong>: {res.bayWidths.length} Bay ({res.systemSpan}W) · {cadSetCount(bundle.sys.setCount)} sets · HT {res.heightMm} · {res.compartments} Comp · DFMU-D {parseNum(bundle.sys.dfmuDepth, 610)} · {res.trackCount} Trk · Qty [{counts.dfmu} DFMU, {counts.sfmu} SFMU, {counts.sffu} SFFU{counts.dfmud > 0 ? `, ${counts.dfmud} DFMU-D` : ''}]
                       </div>
                     )
                   })}
@@ -7965,10 +8040,10 @@ export function CadLayoutPage({
                   />
                 </label>
                 <label style={fieldLabelStyle}>
-                  <span style={captionStyle}>Bodies Summary</span>
+                  <span style={captionStyle}>Bodies Summary (blank for auto)</span>
                   <input
                     className="cad-input font-mono"
-                    placeholder={chosen ? `${chosen.bodies} BODIES` : 'BODIES'}
+                    placeholder={schedule.bodiesText}
                     value={tableSpecsDraft.bodiesText ?? ''}
                     onChange={(e) => setTableSpecsDraft((d) => ({ ...d, bodiesText: e.target.value }))}
                   />
@@ -7977,7 +8052,7 @@ export function CadLayoutPage({
                   <span style={captionStyle}>Shelves Summary</span>
                   <input
                     className="cad-input font-mono"
-                    placeholder={chosen ? `TOTAL ${chosen.totalShelves} SHELVES` : 'TOTAL SHELVES'}
+                    placeholder={schedule.shelvesText}
                     value={tableSpecsDraft.shelvesText ?? ''}
                     onChange={(e) => setTableSpecsDraft((d) => ({ ...d, shelvesText: e.target.value }))}
                   />
@@ -7988,35 +8063,16 @@ export function CadLayoutPage({
                 <span style={captionStyle}>Schedule Footer Note (Box Files Line)</span>
                 <input
                   className="cad-input font-mono"
-                  placeholder={chosen ? `${chosen.approxFiles} APPROX BOX FILE 85MM STORE IN SYSTEM` : ''}
+                  placeholder={schedule.filesText}
                   value={tableSpecsDraft.footerLeft ?? ''}
                   onChange={(e) => setTableSpecsDraft((d) => ({ ...d, footerLeft: e.target.value }))}
                 />
               </label>
 
               {chosen && (() => {
-                const autoRows: Array<{ sr: number; description: string; size: string; qty: string }> = []
-                const map = new Map<string, { type: string; depth: number; count: number }>()
-                for (const u of chosen.units) {
-                  const k = `${u.type}_${u.depth}`
-                  map.set(k, { type: u.type, depth: u.depth, count: (map.get(k)?.count || 0) + 1 })
-                }
-                const dm: Record<string, string> = {
-                  DFMU: 'DOUBLE FACE MOVABLE UNIT(DFMU)',
-                  DFFU: 'DOUBLE FACE FIX UNIT(DFFU)',
-                  'DFMU-D': 'DOUBLE FACE WITH DOOR(DFMU-D)',
-                  SFMU: 'SINGLE FACE MOVABLE UNIT(SFMU)',
-                  SFFU: 'SINGLE FACE FIX UNIT(SFFU)',
-                }
-                let idx = 1
-                map.forEach((g) => {
-                  autoRows.push({
-                    sr: idx++,
-                    description: dm[g.type] || g.type,
-                    size: `${chosen.heightMm} X ${chosen.systemSpan} X ${g.depth}`,
-                    qty: String(g.count),
-                  })
-                })
+                const autoRows = cadScheduleRows(scheduleSystems).map((r, idx) => ({
+                  sr: idx + 1, description: r.desc, size: r.size, qty: r.qty,
+                }))
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -8189,7 +8245,7 @@ export function CadLayoutPage({
                     <span style={captionStyle}>Project Title Line</span>
                     <input
                       className="cad-input"
-                      placeholder="PROJECT: COMPACTOR STORAGE SYSTEM"
+                      placeholder={`PROJECT: ${schedule.rows.map(r => r.name.toUpperCase()).join(' + ')}`}
                       value={tableSpecsDraft.projectText ?? ''}
                       onChange={(e) => setTableSpecsDraft((d) => ({ ...d, projectText: e.target.value }))}
                     />

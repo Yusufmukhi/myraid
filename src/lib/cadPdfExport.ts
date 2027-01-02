@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf'
-import { MYRIAD_EMBLEM_DATA_URL, MYRIAD_WATERMARK_DATA_URL } from '../assets/companyAssets'
-import { ACI_DARK, ACI_LIGHT, buildCompactorDxfString, CompactorCadResult, parseDxfEntities, resolveDxfTextFontStyle } from './cadLayoutEngine'
+import { MYRIAD_EMBLEM_DATA_URL } from '../assets/companyAssets'
+import { cadWatermarkRect, ACI_DARK, ACI_LIGHT, buildCompactorDxfString, CompactorCadResult, parseDxfEntities, resolveDxfTextFontStyle } from './cadLayoutEngine'
 
 export interface CadPdfSheetInput {
   systemLabel: string
@@ -131,7 +131,6 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
 
     // Compute exact logo placeholder bounds & panel left edge
     let logoMinX = Infinity, logoMaxX = -Infinity, logoMinY = Infinity, logoMaxY = -Infinity
-    let panelLeftX = minX + spanX * 0.72
     for (const e of parsed.entities) {
       if (e.layer === 'MYRIAD_LOGO_VEC') {
         for (const [lx, ly] of [[e.x1, e.y1], [e.x2, e.y2], [e.x3, e.y3]]) {
@@ -142,25 +141,17 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
             logoMaxY = Math.max(logoMaxY, ly)
           }
         }
-      } else if (e.layer === 'TABLE' && e.type === 'POLYLINE' && e.pts.length >= 4) {
-        const xs = e.pts.map((p) => p[0])
-        if (Math.max(...xs) - Math.min(...xs) > 3500) panelLeftX = Math.min(panelLeftX, Math.min(...xs))
       }
     }
 
-    // Subtle paper watermark behind left drawing views on white PDF sheets (matching PLAN_LAYOUT_1940)
-    if (!isDark && typeof (pdf as any).GState === 'function') {
+    const wm = cadWatermarkRect(parsed.entities)
+    if (!isDark && wm && typeof (pdf as any).GState === 'function') {
+      pdf.saveGraphicsState()
       try {
-        const wmH = Math.min(205, spanY * scale * 0.72)
-        const wmW = wmH * (676 / 701)
-        const wmCx = ox + ((minX + panelLeftX) * 0.5) * scale
-        const wmCy = pageH * 0.5
-        pdf.saveGraphicsState()
-        pdf.setGState(new (pdf as any).GState({ opacity: 0.09 }))
-        pdf.addImage(MYRIAD_WATERMARK_DATA_URL, 'PNG', wmCx - wmW * 0.5, wmCy - wmH * 0.5, wmW, wmH)
+        pdf.setGState(new (pdf as any).GState({ opacity: wm.opacity }))
+        pdf.addImage(MYRIAD_EMBLEM_DATA_URL, 'PNG', tx(wm.left), ty(wm.top), wm.width * scale, wm.height * scale)
+      } finally {
         pdf.restoreGraphicsState()
-      } catch {
-        // Ignore GState fallback
       }
     }
 
@@ -202,7 +193,7 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
       pdf.setTextColor(r, g, b)
 
       if (e.type === 'LINE' && e.x1 !== undefined && e.y1 !== undefined && e.x2 !== undefined && e.y2 !== undefined) {
-        if (e.ltype === 'DASHED') pdf.setLineDashPattern(e.layer === 'ISOMETRIC' ? [0.5, 0.45] : [1.2, 0.9], 0)
+        if (e.ltype === 'DASHED') pdf.setLineDashPattern(e.layer === 'ISOMETRIC' ? [Math.max(0.22, scale * 14), Math.max(0.28, scale * 18)] : [1.2, 0.9], 0)
         pdf.line(tx(e.x1), ty(e.y1), tx(e.x2), ty(e.y2))
         if (e.ltype === 'DASHED') pdf.setLineDashPattern([], 0)
       } else if (e.type === 'POLYLINE' && e.pts.length >= 2) {
