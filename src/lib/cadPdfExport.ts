@@ -185,14 +185,9 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
 
     pdf.setFont('helvetica', 'normal')
 
-    // The isometric block opens with the trolley and ends with its caption.
-    // Keep the original DXF layers so tracks and dimensions remain independently toggleable.
-    let inIsometric = false
     for (const e of parsed.entities) {
-      if (e.layer === 'ISOMETRIC') inIsometric = true
-      if (e.str === 'FRONT ISOMETRIC VIEW') inIsometric = false
       if (sheet.hiddenLayers?.has(e.layer) || e.layer === 'MYRIAD_LOGO_VEC') continue
-      const lw = inIsometric ? 0.065 :
+      const lw = e.isometric ? 0.065 :
         e.layer === 'WALLS' && e.type === 'LINE' && Math.abs((e.x2 ?? 0) - (e.x1 ?? 0)) < 250 && Math.abs((e.y2 ?? 0) - (e.y1 ?? 0)) < 250
           ? 0.13
           : e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK' || e.layer === 'BORDER'

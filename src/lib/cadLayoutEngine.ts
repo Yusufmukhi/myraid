@@ -450,6 +450,7 @@ export interface CompactorCadResult {
 }
 
 export interface DxfEntity {
+  isometric?: boolean
   type: 'LINE' | 'CIRCLE' | 'ARC' | 'SOLID' | 'TEXT' | 'POLYLINE'
   layer: string
   color: number
@@ -4653,17 +4654,17 @@ export function buildCompactorDxfString(
 
   // The cover projects towards the viewer. At b=0 the far silhouette
   // falls at covD2 + covOut, so the trolley and panel edges resume there.
-  const covOut = Math.min(48, dFull * 0.08)
-  const halfCover = Math.min(100, dFull * 0.15)
+  const covOut = Math.min(50, dFull / 18)
+  const halfCover = Math.min(100, dFull / 9)
   const covD1 = dFull / 2 - halfCover
   const covD2 = dFull / 2 + halfCover
   const coverEnd = covD2 + covOut
   const covZ1 = zTr
-  const covZ2 = zT - 42
+  const covZ2 = zT
   dxf.polyline([iso(0, 0, zTr), iso(systemSpan, 0, zTr), iso(systemSpan, 0, zB), iso(0, 0, zB)], 'ISOMETRIC', true, 7)
   for (const [start, end] of [[0, covD1], [coverEnd, dFull]]) {
     dxf.line(...iso(0, start, zTr), ...iso(0, end, zTr), 'ISOMETRIC', 7)
-    dxf.line(...iso(0, start, zB), ...iso(0, end, zB), 'ISOMETRIC', 5)
+    dxf.line(...iso(0, start, zB), ...iso(0, end, zB), 'ISOMETRIC', 7)
   }
   dxf.line(...iso(0, dFull, zTr), ...iso(0, dFull, zB), 'ISOMETRIC', 7)
   dxf.line(...iso(0, dFull, zB), ...iso(0, dFull, zT), 'ISOMETRIC', 5)
@@ -4674,7 +4675,7 @@ export function buildCompactorDxfString(
     // Close the exposed end across the full flange, including the two outer lines.
     const outer = bRail - 10
     const width = isoTrackW + 20
-    for (const b of [outer, bRail, bRail + isoTrackW / 2, bRail + isoTrackW, outer + width]) {
+    for (const b of [outer, outer + width / 2, outer + width]) {
       dxf.line(...iso(b, -isoTrackProj, zTr), ...iso(b, 0, zTr), 'TRACKS', 7)
     }
     dxf.line(...iso(outer, -isoTrackProj, zTr), ...iso(outer + width, -isoTrackProj, zTr), 'TRACKS', 7)
@@ -4685,7 +4686,8 @@ export function buildCompactorDxfString(
     const bPos = bayCum[bi]
     const bL = bi === numBays ? bPos - postT : bPos
     const bR = bi === 0 ? bPos + postT : bi === numBays ? bPos : bPos + postT
-    dxf.polyline([iso(bL, 0, zB), iso(bR, 0, zB), iso(bR, 0, zT), iso(bL, 0, zT)], 'ISOMETRIC', true, 5)
+    // The roof and trolley already provide the horizontal edges.
+    for (const b of [bL, bR]) dxf.line(...iso(b, 0, zB), ...iso(b, 0, zT), 'ISOMETRIC', 5)
     if (bi > 0 && bi < numBays) {
       dxf.line(...iso(bPos, 0, zT), ...iso(bPos, dFull, zT), 'ISOMETRIC', 7, 'DASHED')
     }
@@ -4717,29 +4719,24 @@ export function buildCompactorDxfString(
     iso(-covOut, covD2, covZ2), iso(-covOut, covD1, covZ2)], 'TRACKS', true, 7)
   dxf.polyline([iso(-covOut, covD1, covZ1), iso(0, covD1, covZ1),
     iso(0, covD1, covZ2), iso(-covOut, covD1, covZ2)], 'TRACKS', false, 7)
-  dxf.polyline([iso(0, covD1, covZ2), iso(0, covD2, covZ2),
-    iso(-covOut, covD2, covZ2)], 'TRACKS', false, 7)
+  // The rear edge of the cap is already part of the roof perimeter.
+  dxf.line(...iso(0, covD2, covZ2), ...iso(-covOut, covD2, covZ2), 'TRACKS', 7)
 
   // True 3D Isometric 3-Spoke Rotating Handle on Drive Mechanism Cover (aligned in d-z plane)
-  const hCenterZ = zB + Math.round(cfg.bodyHeightMm * 0.42)
-  const hCenterD = Math.round((covD1 + covD2) * 0.5)
-  const hShaftTipB = -covOut - 82
-  const isoHub = iso(hShaftTipB, hCenterD, hCenterZ)
-  const hNeckStart = iso(-covOut, hCenterD, hCenterZ)
-  dxf.line(hNeckStart[0], hNeckStart[1], isoHub[0], isoHub[1], 'TRACKS', 7)
-  dxf.line(...iso(-covOut, hCenterD, hCenterZ + 12), ...iso(hShaftTipB + 12, hCenterD, hCenterZ + 12), 'TRACKS', 7)
-  dxf.circle(isoHub[0], isoHub[1], 24, 'TRACKS', 7)
-  dxf.circle(isoHub[0], isoHub[1], 14, 'TRACKS', 7)
-  const spokeAngles = [
-    { dd: 0, dz: -145, pdd: 8, pdz: 0 },
-    { dd: -140, dz: 140, pdd: -5, pdz: 7 },
-    { dd: 140, dz: 0, pdd: 5, pdz: 7 },
-  ]
-  for (const sp of spokeAngles) {
-    const tip = iso(hShaftTipB, hCenterD + sp.dd, hCenterZ + sp.dz)
-    dxf.line(...iso(hShaftTipB, hCenterD + sp.pdd, hCenterZ + sp.pdz), ...iso(hShaftTipB, hCenterD + sp.dd + sp.pdd * 0.65, hCenterZ + sp.dz + sp.pdz * 0.65), 'TRACKS', 7)
-    dxf.line(...iso(hShaftTipB, hCenterD - sp.pdd, hCenterZ - sp.pdz), ...iso(hShaftTipB, hCenterD + sp.dd - sp.pdd * 0.65, hCenterZ + sp.dz - sp.pdz * 0.65), 'TRACKS', 7)
-    dxf.circle(tip[0], tip[1], 13, 'TRACKS', 7)
+  const hCenterZ = zB + Math.round(cfg.bodyHeightMm * 0.38)
+  const hCenterD = dFull / 2
+  const isoHub = iso(-covOut, hCenterD, hCenterZ)
+  const radius = Math.min(145, dFull * 0.19)
+  const hubRadius = radius * 0.16
+  const gripRadius = radius * 0.09
+  dxf.circle(...isoHub, hubRadius, 'TRACKS', 7)
+  // Trim each spoke to the hub and grip instead of crossing their centres.
+  for (const degrees of [30, 150, 270]) {
+    const angle = degrees * Math.PI / 180
+    const point = (distance: number): [number, number] =>
+      [isoHub[0] + distance * Math.cos(angle), isoHub[1] + distance * Math.sin(angle)]
+    dxf.line(...point(hubRadius), ...point(radius - gripRadius), 'TRACKS', 7)
+    dxf.circle(...point(radius), gripRadius, 'TRACKS', 7)
   }
 
   // Slim index holders with a folded top edge and a plain front face.
@@ -4753,9 +4750,14 @@ export function buildCompactorDxfString(
     const base = iso(-10, left, idxZ1)
     const top = iso(-10, left, idxZ2)
     const corner = iso(-10, right, idxZ2)
-    dxf.polyline([base, iso(-10, right, idxZ1), corner, top], 'TEXT', true, 7)
-    dxf.polyline([base, iso(0, left, idxZ1), iso(0, left, idxZ2), top], 'TEXT', true, 7)
-    dxf.polyline([top, iso(0, left, idxZ2), iso(0, right, idxZ2), corner], 'TEXT', true, 7)
+    const notch = Math.min(13, half / 4)
+    const rim = Array.from({ length: 9 }, (_, i) => {
+      const a = Math.PI * i / 8
+      return iso(-10, mid + notch * Math.cos(a), idxZ2 - notch * Math.sin(a))
+    })
+    dxf.polyline([base, iso(-10, right, idxZ1), corner, ...rim, top], 'TEXT', true, 7)
+    dxf.polyline([base, iso(0, left, idxZ1), iso(0, left, idxZ2), top], 'TEXT', false, 7)
+    dxf.polyline([iso(0, left, idxZ2), iso(0, right, idxZ2), corner], 'TEXT', false, 7)
     return iso(-10, mid, (idxZ1 + idxZ2) / 2)
   }
   drawIndexPocket(0, covD1)
@@ -4787,7 +4789,7 @@ export function buildCompactorDxfString(
   }
 
   const rightMostIsoX = Math.max(iso(0, dFull, zB)[0], isoHub[0])
-  const handleY = Math.max(isoY0 + 440, isoHub[1] - 570)
+  const handleY = Math.max(isoY0 + 440, isoHub[1] - 610)
   drawIsoLeader(pocket, [rightMostIsoX + 350, Math.max(handleY + 290, pocket[1] - 580)], 'Index')
   drawIsoLeader(isoHub, [rightMostIsoX + 400, handleY], 'Handle')
   drawIsoLeader(iso(-covOut, hCenterD, zB + cfg.bodyHeightMm * 0.21),
@@ -4846,14 +4848,18 @@ export function buildCompactorDxfString(
   // 4) Right Cladding Body Height (2040) — oblique extension ticks along (cos30, sin30), text positioned cleanly in upper zone
   const rbPtB = iso(0, dFull, zB)
   const rbPtT = iso(0, dFull, zT)
-  const rbOffX = cos30 * 145
-  const rbOffY = sin30 * 145
+  const rbOffX = cos30 * 170
+  const rbOffY = sin30 * 170
   dxf.line(rbPtB[0], rbPtB[1], rbPtB[0] + rbOffX + cos30 * 50, rbPtB[1] + rbOffY + sin30 * 50, 'DIMENSIONS', 1)
   dxf.line(rbPtT[0], rbPtT[1], rbPtT[0] + rbOffX + cos30 * 50, rbPtT[1] + rbOffY + sin30 * 50, 'DIMENSIONS', 1)
-  dxf.line(rbPtB[0] + rbOffX, rbPtB[1] + rbOffY, rbPtT[0] + rbOffX, rbPtT[1] + rbOffY, 'DIMENSIONS', 1)
+  const heightX = rbPtB[0] + rbOffX
+  const heightY = rbPtB[1] + rbOffY + cfg.bodyHeightMm * 0.58
+  const heightGap = Math.min(215, cfg.bodyHeightMm * 0.2)
+  dxf.line(heightX, rbPtB[1] + rbOffY, heightX, heightY - heightGap, 'DIMENSIONS', 1)
+  dxf.line(heightX, heightY + heightGap, heightX, rbPtT[1] + rbOffY, 'DIMENSIONS', 1)
   dxf.line(rbPtB[0] + rbOffX - 36, rbPtB[1] + rbOffY - 36, rbPtB[0] + rbOffX + 36, rbPtB[1] + rbOffY + 36, 'DIMENSIONS', 1)
   dxf.line(rbPtT[0] + rbOffX - 36, rbPtT[1] + rbOffY - 36, rbPtT[0] + rbOffX + 36, rbPtT[1] + rbOffY + 36, 'DIMENSIONS', 1)
-  dxf.text(rbPtB[0] + rbOffX + 92, rbPtB[1] + rbOffY + (rbPtT[1] - rbPtB[1]) * 0.55, String(cfg.bodyHeightMm), 158, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+  dxf.text(heightX, heightY, String(cfg.bodyHeightMm), 158, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
 
   // 5) Bottom-Right Trolley Height (100 = zTr..zB) & Front-Corner Track Clearance (60 = 0..zTr)
   const rbPtTr = iso(0, dFull, zTr)
@@ -5304,6 +5310,7 @@ export function parseDxfEntities(txt: string): ParsedDxf {
   const raw = txt.replace(/\r\n/g, '\n').split('\n')
   const entities: DxfEntity[] = []
   const layerSet = new Set<string>()
+  let inIsometric = false
   let i = 0
   while (i + 1 < raw.length && !(raw[i].trim() === '2' && raw[i + 1].trim() === 'ENTITIES')) i += 2
   if (i + 1 < raw.length) i += 2
@@ -5370,6 +5377,10 @@ export function parseDxfEntities(txt: string): ParsedDxf {
         }
       }
       layerSet.add(ent.layer)
+      // The isometric block spans several independently toggleable DXF layers.
+      if (ent.layer === 'ISOMETRIC') inIsometric = true
+      if (ent.str === 'FRONT ISOMETRIC VIEW') inIsometric = false
+      if (inIsometric) ent.isometric = true
       entities.push(ent)
     }
   }

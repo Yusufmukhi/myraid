@@ -13318,10 +13318,19 @@ async function runAllTests() {
         }
       }
       // 4) Dual folded Index pockets (front, side and top each) and 5 filled leader arrowheads (SOLID on TEXT layer)
-      const idxFrames = parsedOut.entities.filter((e) => e.type === 'POLYLINE' && e.layer === 'TEXT' && e.color === 7 && e.closed && e.pts.length === 4)
-      const leaderArrows = parsedOut.entities.filter((e) => e.type === 'SOLID' && e.layer === 'TEXT' && e.color === 7)
-      if (idxFrames.length < 6 || leaderArrows.length < 5) {
-        failures181.push(`Expected >=6 Index pocket faces & 5 leader arrowheads, got frames=${idxFrames.length}, arrows=${leaderArrows.length}`)
+      const detail = parsedOut.entities.filter((e) => e.isometric)
+      const pockets = detail.filter((e) => e.type === 'POLYLINE' && e.layer === 'TEXT')
+      const arrows = detail.filter((e) => e.type === 'SOLID' && e.layer === 'TEXT')
+      if (pockets.length !== 6 || pockets.filter((e) => e.closed && e.pts.length === 13).length !== 2 || arrows.length !== 5) {
+        failures181.push('Expected two notched index holders with open side returns and five leaders')
+      }
+      const edges = detail.filter((e) => e.layer === 'TRACKS' && e.type === 'POLYLINE')
+        .flatMap((e) => (e.closed ? [...e.pts.slice(1), e.pts[0]] : e.pts.slice(1)).map((pt, j) => [e.pts[j], pt]))
+        .filter(([[x,y],[u,v]]) => Math.abs(x-u) < 0.01 && Math.abs(y-v) > 1500)
+      const roofZ = (x: number, y: number) => y - coords.isoY0 - (x - isoRightBaseX) * sin30 / cos30
+      const top = Math.max(...edges.flatMap((edge) => edge.map(([x,y]) => roofZ(x,y))))
+      if (edges.length !== 3 || Math.abs(top - res181.heightMm) > 0.01) {
+        failures181.push('Expected three cover uprights meeting the roof without a gap')
       }
     }
 
@@ -14260,14 +14269,12 @@ async function runAllTests() {
         failures189.push(`Expected Plan unit depth 610 dims on right wall (x > ${rx2}) opposite left handle`)
       }
 
-      // 3) Isometric Tracks scale to trackCount = 4 (4 distinct floor track rails, each 6 lines = 24+ iso track lines) & follow trackLengthExtraMm
-      const isoFloorTracks = parsedL.entities.filter((e) => {
-        if (e.type !== 'LINE' || e.layer !== 'TRACKS' || e.color !== 7) return false
-        const yMax = Math.max(e.y1 || 0, e.y2 || 0)
-        return yMax < coordsL.eyFloor - 300 && Math.abs((e.x2 || 0) - (e.x1 || 0)) > 150
-      })
-      if (isoFloorTracks.length < 20) {
-        failures189.push(`Expected 4 Isometric tracks (>=20 rail segments), got ${isoFloorTracks.length}`)
+      // Four rails with two edges and a centreline, each projected 750 + 0.35 * 300 mm.
+      const isoFloorTracks = parsedL.entities.filter((e) =>
+        e.isometric && e.type === 'LINE' && e.layer === 'TRACKS' &&
+        Math.abs(Math.hypot(e.x2! - e.x1!, e.y2! - e.y1!) - 855) < 0.01)
+      if (isoFloorTracks.length !== 12) {
+        failures189.push(`Expected three lengthwise lines on each of four rails, got ${isoFloorTracks.length}`)
       }
 
       // 4) Flip handle to RIGHT ('end'): depth chain flips to LEFT wall (x < rx1)
