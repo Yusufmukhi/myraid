@@ -6232,11 +6232,12 @@ export function CadLayoutPage({
                         +50
                       </button>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        Len +/- (mm):
+                        End +/- (mm):
                         <input
                           type="number"
                           className="cad-input font-mono"
                           style={{ width: 62, height: 22, padding: '1px 4px', fontSize: 11 }}
+                          title="Adjust the free end of the tracks in mm. Negative values shorten the rails while the system start stays fixed."
                           value={activeSys.trackLengthExtraMm ?? '0'}
                           onChange={(e) => updateActiveSys({ trackLengthExtraMm: e.target.value })}
                         />

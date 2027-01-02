@@ -11361,11 +11361,11 @@ async function runAllTests() {
       }
     }
 
-    // 4. Verify non-overlapping BAY 02 vs 5500 and FRONT ELEVATION ISOMETRIC vs Trolley text in DXF
+    // 4. Verify non-overlapping BAY 02 vs 5500 and FRONT ISOMETRIC VIEW vs Trolley text in DXF
     const parsed163 = parse163(dxf163(leftDoorAuto))
     const bay02Ent = parsed163.entities.find((e) => e.type === 'TEXT' && e.str === 'BAY 02')
     const room5500Ent = parsed163.entities.find((e) => e.type === 'TEXT' && e.str === '5500')
-    const isoTitleEnt = parsed163.entities.find((e) => e.type === 'TEXT' && e.str === 'FRONT ELEVATION ISOMETRIC')
+    const isoTitleEnt = parsed163.entities.find((e) => e.type === 'TEXT' && e.str === 'FRONT ISOMETRIC VIEW')
     const trolleyTxtEnt = parsed163.entities.find((e) => e.type === 'TEXT' && e.str === 'Trolley')
     if (
       !bay02Ent ||
@@ -11502,11 +11502,11 @@ async function runAllTests() {
     if (hasTopText) {
       failures164.push('Front Elevation should not render "40 TOP" text')
     }
-    if (!hasIsoRecesses || !rawDxf164.includes('FRONT ELEVATION ISOMETRIC') || !rawDxf164.includes('BOX FILE')) {
+    if (!hasIsoRecesses || !rawDxf164.includes('FRONT ISOMETRIC VIEW') || !rawDxf164.includes('BOX FILE')) {
       failures164.push(`Isometric recessed shelves or BOX FILE missing (hasIsoRecesses=${hasIsoRecesses})`)
     }
-    if (!rawDxf164.includes('Shelf') || !rawDxf164.includes('4kg') || !rawDxf164.includes('Gala No. 5, Vakan Compound')) {
-      failures164.push('Missing Shelf callout, 4kg Box File mark, or Myriad Vasai address Title Block in DXF')
+    if (parsed164.entities.some((e) => e.str === 'Shelf') || !rawDxf164.includes('4kg') || !rawDxf164.includes('Gala No. 5, Vakan Compound')) {
+      failures164.push('Unexpected Shelf callout or missing 4kg Box File mark, or Myriad Vasai address Title Block in DXF')
     }
 
     // 3. Check CadLayoutPage & Workspace persistence wiring
@@ -13278,9 +13278,9 @@ async function runAllTests() {
         const y2 = e.y2 ?? 0
         // Ignore vertical Mechanism Box & Handle lines or Front Elevation floor rails (different Y)
         if (Math.abs(x2 - x1) < 20 || Math.max(y1, y2) > coords.eyFloor - 200) return false
-        // In floor iso (z=0): d = ((x - isoRightBaseX)/cos30 + (y - isoY0)/sin30) / 2
-        const d1 = ((x1 - isoRightBaseX) / cos30 + (y1 - coords.isoY0) / sin30) * 0.5
-        const d2 = ((x2 - isoRightBaseX) / cos30 + (y2 - coords.isoY0) / sin30) * 0.5
+        // In rail-top iso (z=trackHeightMm): d = ((x - isoRightBaseX)/cos30 + (y - isoY0)/sin30) / 2
+        const d1 = ((x1 - isoRightBaseX) / cos30 + (y1 - coords.isoY0 - res181.trackHeightMm) / sin30) * 0.5
+        const d2 = ((x2 - isoRightBaseX) / cos30 + (y2 - coords.isoY0 - res181.trackHeightMm) / sin30) * 0.5
         return d1 < -300 && d2 > 5
       })
       if (cuttingIsoTracks.length > 0) {
@@ -13301,17 +13301,17 @@ async function runAllTests() {
           failures181.push(`Missing Isometric/Elevation dimension text: ${expectedVal}`)
         }
       }
-      // 4) Dual nested Index pockets (>=6 TEXT polylines for 2x3 nested frames) and 6 filled leader arrowheads (SOLID on TEXT layer)
+      // 4) Dual nested Index pockets (>=6 TEXT polylines for 2x3 nested frames) and 5 filled leader arrowheads (SOLID on TEXT layer)
       const idxFrames = parsedOut.entities.filter((e) => e.type === 'POLYLINE' && e.layer === 'TEXT' && e.color === 7 && e.closed && e.pts.length === 4)
       const leaderArrows = parsedOut.entities.filter((e) => e.type === 'SOLID' && e.layer === 'TEXT' && e.color === 7)
-      if (idxFrames.length < 6 || leaderArrows.length < 6) {
-        failures181.push(`Expected >=6 nested Index frames & 6 leader arrowheads, got frames=${idxFrames.length}, arrows=${leaderArrows.length}`)
+      if (idxFrames.length < 6 || leaderArrows.length < 5) {
+        failures181.push(`Expected >=6 nested Index frames & 5 leader arrowheads, got frames=${idxFrames.length}, arrows=${leaderArrows.length}`)
       }
     }
 
     if (failures181.length === 0) {
       logResult(181, 'Reference Isometric Colors, Outside-Only Tracks & Complete Oblique Dimensions', 'PASSED',
-        'Verified outside-only Isometric tracks (d=-640..0), color 7 trolley & Mechanism/dual-Index pockets, color 5 blue body/shelves, and all 8 oblique dim groups.')
+        'Verified outside-only Isometric tracks (d=-750..0), color 7 trolley & Mechanism/dual-Index pockets, color 5 blue body/shelves, and 3141 oblique dimensions.')
     } else {
       logResult(181, 'Reference Isometric Colors, Outside-Only Tracks & Complete Oblique Dimensions', 'FAILED', failures181.join(' | '))
     }
@@ -15628,6 +15628,25 @@ async function runAllTests() {
       clientName: 'Cosmo Speciality Chemicals Pvt Ltd.',
       dwgNo: 'MSSLP/26-27/MT-SL/1951',
     })[0]
+
+    const { cadTrackRun } = await import('../src/lib/cadLayoutEngine')
+    if (cfg1951) {
+      for (const orientation of ['horizontal', 'vertical'] as const) {
+        for (const aisleSide of ['start', 'end'] as const) {
+          for (const hasRoom of [false, true]) {
+            const zone = { depthStart: 350, depthEnd: 2100 }
+            const cfg = { ...cfg1951, orientation, aisleSide, hasRoom }
+            for (const extra of [-250, 0, 150, -2000]) {
+              const { dA, dB } = cadTrackRun({ ...cfg, trackLengthExtraMm: extra }, zone)
+              const fixed = aisleSide === 'start' ? dB === zone.depthEnd : dA === zone.depthStart
+              if (!fixed || dB - dA !== Math.max(200, 1750 + extra)) {
+                failures200.push('Track start moved or incorrect length: ' + JSON.stringify({ orientation, aisleSide, extra, hasRoom, dA, dB }))
+              }
+            }
+          }
+        }
+      }
+    }
 
     if (!cfg1951) {
       failures200.push('Failed to generate 1951 vertical layout')

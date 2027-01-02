@@ -3300,6 +3300,18 @@ export function resolveDxfTextFontStyle(
   return { family: 'sans', bold: false }
 }
 
+// Depth increases towards SFFU 01 unless the pack was mirrored.
+// Keep that end stationary, including in a translated or split room.
+export function cadTrackRun(cfg: CompactorCadResult, zone: { depthStart: number; depthEnd: number }) {
+  const { depthStart: lo, depthEnd: hi } = zone
+  const extra = Math.max(-2000, Math.min(5000, Math.round(cfg.trackLengthExtraMm || 0)))
+  const delta = Math.max(extra, Math.min(200, hi - lo) - (hi - lo))
+  const limit = cfg.orientation === 'horizontal' ? cfg.roomLengthY : cfg.roomWidthX
+  return cfg.aisleSide === 'end'
+    ? { dA: lo, dB: cfg.hasRoom ? Math.min(limit, hi + delta) : hi + delta }
+    : { dA: cfg.hasRoom ? Math.max(0, lo - delta) : lo - delta, dB: hi }
+}
+
 export function computeCadSheetLayoutMetrics(
   cfg: CompactorCadResult,
   sharedCtx?: {
@@ -3360,8 +3372,8 @@ export function computeCadSheetLayoutMetrics(
 
   if (hasUnits) {
     cMinX = Math.min(cMinX, ex0 - 700, isoX0 - 420, bfBaseX - 300)
-    cMaxX = Math.max(cMaxX, ex0 + systemSpan + 1150, isoX0 + Math.round((systemSpan + dFull) * 0.87) + 1000, bfBaseX + 1200)
-    cMinY = Math.min(cMinY, eyFloor - 700, isoY0 - 720, bfBaseY - 750)
+    cMaxX = Math.max(cMaxX, ex0 + systemSpan + 1150, isoX0 + Math.round((systemSpan + dFull) * 0.87) + 1740, bfBaseX + 1200)
+    cMinY = Math.min(cMinY, eyFloor - 700, isoY0 - 1400, bfBaseY - 750)
     cMaxY = Math.max(cMaxY, eyFloor + cfg.heightMm + 800, isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 400, bfBaseY + 1200)
   }
 
@@ -4034,7 +4046,6 @@ export function buildCompactorDxfString(
     const sysLetter = String.fromCharCode(65 + sIdx)
 
     const sTrackBarW = Math.max(10, Math.min(120, Math.round(Number(sCfg.trackBarWidthMm ?? 28))))
-    const sTrackExtra = Math.max(-2000, Math.min(5000, Math.round(Number(sCfg.trackLengthExtraMm ?? 0))))
 
     const drawDfmuBayDoors = (
       uX1: number,
@@ -4127,12 +4138,12 @@ export function buildCompactorDxfString(
       for (const toff of sCfg.trackOffsets) {
         if (sCfg.blockZones && sCfg.blockZones.length > 0) {
           for (const bz of sCfg.blockZones) {
-            const dA = sCfg.hasRoom ? Math.max(0, bz.depthStart - Math.max(0, Math.round(sTrackExtra * 0.25))) : bz.depthStart
-            const dB = sCfg.hasRoom ? Math.min(sCfg.roomLengthY, Math.max(dA + 200, bz.depthEnd + sTrackExtra)) : Math.max(dA + 200, bz.depthEnd + sTrackExtra)
+            const { dA, dB } = cadTrackRun(sCfg, bz)
             drawPlanTrackRun(bx0 + toff, ry1 + dA, ry1 + dB, sTrackBarW, true, unitDepthSpansH)
           }
         } else {
-          drawPlanTrackRun(bx0 + toff, ry1, ry2, sTrackBarW, true, unitDepthSpansH)
+          const { dA, dB } = cadTrackRun(sCfg, { depthStart: 0, depthEnd: sCfg.roomLengthY })
+          drawPlanTrackRun(bx0 + toff, ry1 + dA, ry1 + dB, sTrackBarW, true, unitDepthSpansH)
         }
       }
 
@@ -4283,12 +4294,12 @@ export function buildCompactorDxfString(
       for (const toff of sCfg.trackOffsets) {
         if (sCfg.blockZones && sCfg.blockZones.length > 0) {
           for (const bz of sCfg.blockZones) {
-            const dA = sCfg.hasRoom ? Math.max(0, bz.depthStart - Math.max(0, Math.round(sTrackExtra * 0.25))) : bz.depthStart
-            const dB = sCfg.hasRoom ? Math.min(sCfg.roomWidthX, Math.max(dA + 200, bz.depthEnd + sTrackExtra)) : Math.max(dA + 200, bz.depthEnd + sTrackExtra)
+            const { dA, dB } = cadTrackRun(sCfg, bz)
             drawPlanTrackRun(by0 + toff, rx1 + dA, rx1 + dB, sTrackBarW, false, unitDepthSpansV)
           }
         } else {
-          drawPlanTrackRun(by0 + toff, rx1, rx2, sTrackBarW, false, unitDepthSpansV)
+          const { dA, dB } = cadTrackRun(sCfg, { depthStart: 0, depthEnd: sCfg.roomWidthX })
+          drawPlanTrackRun(by0 + toff, rx1 + dA, rx1 + dB, sTrackBarW, false, unitDepthSpansV)
         }
       }
 
@@ -4617,7 +4628,7 @@ export function buildCompactorDxfString(
   dxf.text(midBayX, eyFloor - 475, 'FRONT ELEVATION', 200, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
   dxf.line(midBayX - 1100, eyFloor - 610, midBayX + 1100, eyFloor - 610, 'DIMENSIONS', 1)
 
-  // Front Elevation Isometric (replicated from PLAN_LAYOUT_1726.dwg ref_760k)
+  // Front isometric view, matching PLAN LAYOUT 3141
   // b = bay span going UP-LEFT (-cos30, +sin30); d = unit depth going UP-RIGHT (+cos30, +sin30); z = vertical height
   const cos30 = Math.cos(Math.PI / 6)
   const sin30 = Math.sin(Math.PI / 6)
@@ -4631,23 +4642,15 @@ export function buildCompactorDxfString(
   const zT = cfg.heightMm
   const postT = 32
   const shelfT = 28
-  const shelfVisDepth = Math.min(270, Math.round(dFull * 0.45))
-  const lipH = Math.min(72, Math.round(cfg.compartmentPitchMm * 0.18))
+  const shelfVisDepth = Math.min(dFull / 2, cfg.compartmentPitchMm - shelfT)
 
   // Floor Guide Track Rails protruding cleanly in front of the trolley matching cfg.trackOffsets, trackBarWidthMm & trackLengthExtraMm
   const isoTrackW = Math.max(22, Math.min(120, Math.round(Number(cfg.trackBarWidthMm ?? 28))))
-  const isoTrackProj = Math.max(300, Math.min(1400, 640 + Math.round((cfg.trackLengthExtraMm ?? 0) * 0.35)))
+  const isoTrackProj = Math.max(300, Math.min(1400, 750 + Math.round((cfg.trackLengthExtraMm ?? 0) * 0.35)))
   const railPositions = cfg.trackOffsets.length > 0
     ? cfg.trackOffsets.map((t) => Math.max(20, Math.min(systemSpan - isoTrackW - 20, Math.round(systemSpan - t - isoTrackW))))
     : [Math.min(260, systemSpan * 0.14), Math.max(280, systemSpan - Math.min(260, systemSpan * 0.14))]
-  for (const bRail of railPositions) {
-    dxf.line(...iso(bRail, -isoTrackProj, 0), ...iso(bRail, 0, 0), 'TRACKS', 7)
-    dxf.line(...iso(bRail + isoTrackW, -isoTrackProj, 0), ...iso(bRail + isoTrackW, 0, 0), 'TRACKS', 7)
-    dxf.line(...iso(bRail + Math.round(isoTrackW * 0.5), -isoTrackProj, 0), ...iso(bRail + Math.round(isoTrackW * 0.5), 0, 0), 'TRACKS', 7)
-    dxf.line(...iso(bRail, -isoTrackProj, 0), ...iso(bRail + isoTrackW, -isoTrackProj, 0), 'TRACKS', 7)
-    dxf.line(...iso(bRail - 10, -isoTrackProj, -6), ...iso(bRail - 10, 0, -6), 'TRACKS', 7)
-    dxf.line(...iso(bRail + isoTrackW + 10, -isoTrackProj, -6), ...iso(bRail + isoTrackW + 10, 0, -6), 'TRACKS', 7)
-  }
+
 
   // Raised Base Trolley plinth sitting on track clearance z = zTr..zB (crisp Black/White color 7 matching reference Isometric)
   dxf.polyline([iso(0, 0, zTr), iso(systemSpan, 0, zTr), iso(systemSpan, 0, zB), iso(0, 0, zB)], 'ISOMETRIC', true, 7)
@@ -4661,6 +4664,15 @@ export function buildCompactorDxfString(
   dxf.polyline([iso(0, 0, zT), iso(systemSpan, 0, zT), iso(systemSpan, dFull, zT), iso(0, dFull, zT)], 'ISOMETRIC', true, 5)
   dxf.line(...iso(0, dFull / 2, zT), ...iso(systemSpan, dFull / 2, zT), 'ISOMETRIC', 7, 'DASHED')
 
+  for (const bRail of railPositions) {
+    dxf.line(...iso(bRail, -isoTrackProj, zTr), ...iso(bRail, 0, zTr), 'TRACKS', 7)
+    dxf.line(...iso(bRail + isoTrackW, -isoTrackProj, zTr), ...iso(bRail + isoTrackW, 0, zTr), 'TRACKS', 7)
+    dxf.line(...iso(bRail + Math.round(isoTrackW * 0.5), -isoTrackProj, zTr), ...iso(bRail + Math.round(isoTrackW * 0.5), 0, zTr), 'TRACKS', 7)
+    dxf.line(...iso(bRail, -isoTrackProj, zTr), ...iso(bRail + isoTrackW, -isoTrackProj, zTr), 'TRACKS', 7)
+    dxf.line(...iso(bRail - 10, -isoTrackProj, zTr - 6), ...iso(bRail - 10, 0, zTr - 6), 'TRACKS', 7)
+    dxf.line(...iso(bRail + isoTrackW + 10, -isoTrackProj, zTr - 6), ...iso(bRail + isoTrackW + 10, 0, zTr - 6), 'TRACKS', 7)
+  }
+
   // Outer left gable post & Bay divider upright strips (Blue color 5) + dashed bay splits across roof
   for (let bi = 0; bi <= numBays; bi++) {
     const bPos = bayCum[bi]
@@ -4672,37 +4684,32 @@ export function buildCompactorDxfString(
     }
   }
 
-  // Open Front Compartments: Blue (5) double-line shelf fronts & crisp Black/White (7) recessed inner shelf corners + dashed back lines
-  for (let c = 0; c <= cfg.compartments; c++) {
-    const cz = zB + c * cfg.compartmentPitchMm
-    if (c < cfg.compartments) {
-      dxf.line(...iso(0, 0, cz), ...iso(systemSpan, 0, cz), 'ISOMETRIC', 5)
+  // Shelf edges stop inside the posts. Only the receding edge is hidden.
+  for (let bi = 0; bi < numBays; bi++) {
+    const right = bayCum[bi] + postT
+    const left = bayCum[bi + 1] - (bi === numBays - 1 ? postT : 0)
+    const recess = Math.max(0, Math.min(shelfVisDepth, left - right))
+    for (let c = 0; c < cfg.compartments; c++) {
+      const z = zB + c * cfg.compartmentPitchMm
       if (c > 0) {
-        dxf.line(...iso(0, 0, cz - shelfT), ...iso(systemSpan, 0, cz - shelfT), 'ISOMETRIC', 5)
+        dxf.line(...iso(right, 0, z), ...iso(left, 0, z), 'ISOMETRIC', 5)
+        dxf.line(...iso(right, 0, z - shelfT), ...iso(left, 0, z - shelfT), 'ISOMETRIC', 5)
       }
-      for (let bi = 0; bi < numBays; bi++) {
-        const bA = bayCum[bi] + postT
-        const bB = bayCum[bi + 1] - (bi === numBays - 1 ? postT : 0)
-        const bDashEnd = bA + shelfVisDepth
-        if (bB - bA > 120) {
-          dxf.line(...iso(bB, 0, cz), ...iso(bB, shelfVisDepth, cz), 'ISOMETRIC', 7)
-          if (bB > bDashEnd + 15) {
-            dxf.line(...iso(bB, shelfVisDepth, cz), ...iso(bDashEnd, shelfVisDepth, cz), 'ISOMETRIC', 7, 'DASHED')
-          }
-          dxf.line(...iso(bB, shelfVisDepth, cz), ...iso(bB, shelfVisDepth, cz + lipH), 'ISOMETRIC', 7)
-        }
+      if (recess > 0) dxf.line(...iso(left, 0, z), ...iso(left, recess, z), 'ISOMETRIC', 7, 'DASHED')
+      if (bi === numBays - 1) {
+        const pos = iso(right + (left - right) / 3, 0, z + (cfg.compartmentPitchMm - shelfT) / 2)
+        const size = Math.min(280, cfg.compartmentPitchMm * 0.84, (left - right) * 0.48)
+        dxf.text(...pos, String(c + 1), size, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
       }
-      // Compartment index numbers centered in rightmost front bay (1..N, Red color 1)
-      const ptTxt = iso(bayCum[Math.min(1, numBays)] * 0.52, 0, cz + cfg.compartmentPitchMm * 0.5)
-      dxf.text(ptTxt[0], ptTxt[1], String(c + 1), 130, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
     }
+    dxf.line(...iso(right, 0, zT - shelfT), ...iso(left, 0, zT - shelfT), 'ISOMETRIC', 5)
   }
 
   // Full-Height 3D Drive Mechanism Cover Box on Right Side Cladding (trolley base zTr -> top zT+20, Black/White color 7)
-  const covD1 = Math.max(85, Math.round(dFull * 0.5 - 60))
-  const covD2 = Math.min(dFull - 85, covD1 + 120)
+  const covD1 = Math.max(85, Math.round(dFull * 0.5 - 80))
+  const covD2 = Math.min(dFull - 85, covD1 + 160)
   const covZ1 = zTr
-  const covZ2 = zT + 18
+  const covZ2 = zT - 24
   const covOut = 48
   dxf.polyline([iso(-covOut, covD1, covZ1), iso(-covOut, covD2, covZ1), iso(-covOut, covD2, covZ2), iso(-covOut, covD1, covZ2)], 'TRACKS', true, 7)
   dxf.polyline([iso(0, covD1, covZ1), iso(-covOut, covD1, covZ1), iso(-covOut, covD1, covZ2), iso(0, covD1, covZ2)], 'TRACKS', false, 7)
@@ -4711,7 +4718,7 @@ export function buildCompactorDxfString(
   dxf.line(...iso(-covOut, covD2 - 14, covZ1), ...iso(-covOut, covD2 - 14, covZ2), 'TRACKS', 7)
 
   // True 3D Isometric 3-Spoke Rotating Handle on Drive Mechanism Cover (aligned in d-z plane)
-  const hCenterZ = zB + Math.round(cfg.bodyHeightMm * 0.27)
+  const hCenterZ = zB + Math.round(cfg.bodyHeightMm * 0.42)
   const hCenterD = Math.round((covD1 + covD2) * 0.5)
   const hShaftTipB = -covOut - 82
   const isoHub = iso(hShaftTipB, hCenterD, hCenterZ)
@@ -4721,9 +4728,9 @@ export function buildCompactorDxfString(
   dxf.circle(isoHub[0], isoHub[1], 24, 'TRACKS', 7)
   dxf.circle(isoHub[0], isoHub[1], 14, 'TRACKS', 7)
   const spokeAngles = [
-    { dd: 0, dz: 118, pdd: 8, pdz: 0 },
-    { dd: -95, dz: -72, pdd: -5, pdz: 7 },
-    { dd: 92, dz: -68, pdd: 5, pdz: 7 },
+    { dd: 0, dz: -145, pdd: 8, pdz: 0 },
+    { dd: -140, dz: 140, pdd: -5, pdz: 7 },
+    { dd: 140, dz: 0, pdd: 5, pdz: 7 },
   ]
   for (const sp of spokeAngles) {
     const tip = iso(hShaftTipB, hCenterD + sp.dd, hCenterZ + sp.dz)
@@ -4738,8 +4745,8 @@ export function buildCompactorDxfString(
     dxf.polyline([iso(-6, dA + 4, zA + 4), iso(-6, dB - 4, zA + 4), iso(-6, dB - 4, zBtm - 4), iso(-6, dA + 4, zBtm - 4)], 'TEXT', true, 7)
     dxf.polyline([iso(-6, dA + 20, zA + 22), iso(-6, dB - 20, zA + 22), iso(-6, dB - 20, zBtm - 22), iso(-6, dA + 20, zBtm - 22)], 'TEXT', true, 7)
   }
-  const idxZ1 = zB + Math.round(cfg.bodyHeightMm * 0.46)
-  const idxZ2 = idxZ1 + 228
+  const idxZ1 = zB + Math.round(cfg.bodyHeightMm * 0.55)
+  const idxZ2 = idxZ1 + 250
   const idxFrontW = Math.max(72, Math.min(136, Math.round(covD1 * 0.56)))
   const idxFront1 = Math.max(22, Math.round((covD1 - idxFrontW) * 0.5))
   const idxFront2 = idxFront1 + idxFrontW
@@ -4753,7 +4760,7 @@ export function buildCompactorDxfString(
     drawIndexPocket(idxBack1, idxBack2, idxZ1, idxZ2)
   }
 
-  // Clean Stair-Stepped 45° Diagonal Callouts with Solid Arrowheads Matching User Reference (Index, Mechanism Box, Handle, Shelf, Trolley, Track)
+  // Five callouts in the same order as the 3141 customer sheet.
   const drawIsoLeader = (tipPt: [number, number], endPt: [number, number], labelTxt: string) => {
     const dx = endPt[0] - tipPt[0]
     const dy = endPt[1] - tipPt[1]
@@ -4762,7 +4769,7 @@ export function buildCompactorDxfString(
     const uy = dy / len
     const px = -uy
     const py = ux
-    const aLen = 68
+    const aLen = 90
     const aHalf = 19
     dxf.line(tipPt[0], tipPt[1], endPt[0], endPt[1], 'TEXT', 7)
     dxf.solidTriangle(
@@ -4775,38 +4782,21 @@ export function buildCompactorDxfString(
       'TEXT',
       7,
     )
-    dxf.text(endPt[0] + 24, endPt[1], labelTxt, 90, 'TEXT', { color: 7, vAlign: 2 })
+    dxf.text(endPt[0] + 24, endPt[1], labelTxt, 184, 'TEXT', { color: 7, vAlign: 2 })
   }
 
   const rightMostIsoX = Math.max(iso(0, dFull, zB)[0], isoHub[0])
-  const idxBackX = rightMostIsoX + 680
-  const isoIdxPt = iso(-6, idxBack2 > idxBack1 + 50 ? idxBack2 - 14 : idxFront2 - 14, (idxZ1 + idxZ2) * 0.5)
-  const cY1 = isoIdxPt[1] - 620
-  drawIsoLeader(isoIdxPt, [idxBackX, cY1], 'Index')
-
-  const isoMechPt = iso(-covOut, covD2, zB + cfg.bodyHeightMm * 0.40)
-  const cX2 = Math.max(rightMostIsoX + 560, isoMechPt[0] + 620)
-  const cY2 = Math.min(cY1 - 260, isoMechPt[1] - 600)
-  drawIsoLeader(isoMechPt, [cX2, cY2], 'Mechanism Box')
-
-  const cX3 = Math.max(cX2 - 70, isoHub[0] + 640)
-  const cY3 = Math.min(cY2 - 260, isoHub[1] - 600)
-  drawIsoLeader(isoHub, [cX3, cY3], 'Handle')
-
-  const isoShelfPt = iso(Math.min(Math.round(bayWidths[0] * 0.55), 420), 0, zB + cfg.compartmentPitchMm * 1.45)
-  const cX4 = Math.min(cX3 - 120, Math.max(isoShelfPt[0] + 720, rightMostIsoX + 220))
-  const cY4 = Math.min(cY3 - 260, isoShelfPt[1] - 680)
-  drawIsoLeader(isoShelfPt, [cX4, cY4], 'Shelf')
-
-  const isoBasePt = iso(0, Math.round(dFull * 0.16), Math.round(zTr + cfg.baseHeightMm * 0.5))
-  const cX5 = Math.max(isoBasePt[0] + 460, cX4 - 110)
-  const cY5 = Math.min(cY4 - 260, isoBasePt[1] - 340)
-  drawIsoLeader(isoBasePt, [cX5, cY5], 'Trolley')
-
-  const isoTrackPt = iso(railPositions[0], -Math.round(isoTrackProj * 0.44), 0)
-  const cX6 = Math.max(isoTrackPt[0] + 380, Math.min(cX5 - 440, isoBasePt[0] - 80))
-  const cY6 = Math.min(cY5, isoTrackPt[1] - 240)
-  drawIsoLeader(isoTrackPt, [cX6, cY6], 'Track')
+  const pocket = iso(-6, (idxBack1 + idxBack2) / 2, (idxZ1 + idxZ2) / 2)
+  const handleY = Math.max(isoY0 + 440, isoHub[1] - 620)
+  drawIsoLeader(pocket, [rightMostIsoX + 350, Math.max(handleY + 290, pocket[1] - 580)], 'Index')
+  drawIsoLeader(isoHub, [rightMostIsoX + 310, handleY], 'Handle')
+  drawIsoLeader(iso(-covOut, hCenterD, zB + cfg.bodyHeightMm * 0.21),
+    [rightMostIsoX + 315, handleY - 260], 'Mechanism Box')
+  drawIsoLeader(iso(0, 34, zTr + cfg.baseHeightMm / 2), [isoRightBaseX + 445, isoY0 - 165], 'Trolley')
+  const rail = Math.min(...railPositions)
+  const railTip = iso(rail, -isoTrackProj * 0.58, zTr)
+  const trackLabelY = Math.min(isoY0 - 510, railTip[1] - 210)
+  drawIsoLeader(railTip, [isoRightBaseX + 420, trackLabelY], 'Track')
 
   // Oblique 30° Isometric Architectural Dimension Helper (Red extension/dim lines + ticks, Black/White label)
   const isoDim = (pA: [number, number], pB: [number, number], offX: number, offY: number, label: string, txtH = 85) => {
@@ -4817,13 +4807,17 @@ export function buildCompactorDxfString(
     dxf.line(pA[0], pA[1], qA[0] + (offX / exDirLen) * exExtra, qA[1] + (offY / exDirLen) * exExtra, 'DIMENSIONS', 1)
     dxf.line(pB[0], pB[1], qB[0] + (offX / exDirLen) * exExtra, qB[1] + (offY / exDirLen) * exExtra, 'DIMENSIONS', 1)
     dxf.line(qA[0], qA[1], qB[0], qB[1], 'DIMENSIONS', 1)
-    const tickS = 42
+    const tickS = offY > 0 ? 24 : 42
     dxf.line(qA[0] - tickS, qA[1] - tickS, qA[0] + tickS, qA[1] + tickS, 'DIMENSIONS', 1)
     dxf.line(qB[0] - tickS, qB[1] - tickS, qB[0] + tickS, qB[1] + tickS, 'DIMENSIONS', 1)
-    dxf.text((qA[0] + qB[0]) * 0.5, (qA[1] + qB[1]) * 0.5 + 36, label, txtH, 'DIMENSIONS', { color: 7, hAlign: 1, vAlign: 2 })
+    const angle = offY > 0 && pA[1] !== pB[1] ? (offX < 0 ? 30 : -30) : 0
+    const normal = angle * Math.PI / 180
+    const gap = angle ? txtH * 0.62 : 36
+    dxf.text((qA[0] + qB[0]) / 2 - gap * Math.sin(normal), (qA[1] + qB[1]) / 2 + gap * Math.cos(normal), label, txtH, 'DIMENSIONS',
+      { color: 7, rotation: angle, hAlign: 1, vAlign: 2 })
   }
 
-  // All 8 Exact Dimension Groups Matching User AutoCAD Isometric:
+  // 3141 roof and side dimensions:
   // 1) Left Total Height (2200) — oblique UP-LEFT (-cos30, +sin30) extension ticks parallel to front bay edge
   const hBotIso = iso(systemSpan, 0, 0)
   const hTopIso = iso(systemSpan, 0, zT)
@@ -4834,34 +4828,22 @@ export function buildCompactorDxfString(
   dxf.line(hBotIso[0] + hOffX, hBotIso[1] + hOffY, hTopIso[0] + hOffX, hTopIso[1] + hOffY, 'DIMENSIONS', 1)
   dxf.line(hBotIso[0] + hOffX - 36, hBotIso[1] + hOffY - 36, hBotIso[0] + hOffX + 36, hBotIso[1] + hOffY + 36, 'DIMENSIONS', 1)
   dxf.line(hTopIso[0] + hOffX - 36, hTopIso[1] + hOffY - 36, hTopIso[0] + hOffX + 36, hTopIso[1] + hOffY + 36, 'DIMENSIONS', 1)
-  dxf.text(hBotIso[0] + hOffX - 58, (hBotIso[1] + hTopIso[1]) * 0.5 + hOffY, String(cfg.heightMm), 92, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+  dxf.text(hBotIso[0] + hOffX - 92, (hBotIso[1] + hTopIso[1]) * 0.5 + hOffY, String(cfg.heightMm), 158, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
 
   // 2) Top-Left Half Depths (305 | 305) & Total Depth (610)
   const halfDIso = cfg.units.find((u) => u.type.startsWith('DFMU'))?.faceDepths?.[0] ?? Math.round(dFull / 2)
-  isoDim(iso(systemSpan, 0, zT), iso(systemSpan, halfDIso, zT), -cos30 * 115, sin30 * 115, String(Math.round(halfDIso)), 76)
-  isoDim(iso(systemSpan, halfDIso, zT), iso(systemSpan, dFull, zT), -cos30 * 115, sin30 * 115, String(Math.round(dFull - halfDIso)), 76)
-  isoDim(iso(systemSpan, 0, zT), iso(systemSpan, dFull, zT), -cos30 * 320, sin30 * 320, String(dFull), 88)
+  const halfText = Math.min(152, Math.min(halfDIso, dFull - halfDIso) * 0.37)
+  isoDim(iso(systemSpan, 0, zT), iso(systemSpan, halfDIso, zT), -cos30 * 105, sin30 * 105, String(Math.round(halfDIso)), halfText)
+  isoDim(iso(systemSpan, halfDIso, zT), iso(systemSpan, dFull, zT), -cos30 * 105, sin30 * 105, String(Math.round(dFull - halfDIso)), halfText)
+  isoDim(iso(systemSpan, 0, zT), iso(systemSpan, dFull, zT), -cos30 * 345, sin30 * 345, String(dFull), 152)
 
   // 3) Top-Right Per-Bay Widths (915 | 915 | 915) & System Span (2745)
-  for (let bi = 0; bi < numBays; bi++) {
-    isoDim(iso(bayCum[bi], dFull, zT), iso(bayCum[bi + 1], dFull, zT), cos30 * 165, sin30 * 165, String(bayWidths[bi]), 80)
+  for (let bi = 0; numBays > 1 && bi < numBays; bi++) {
+    isoDim(iso(bayCum[bi], dFull, zT), iso(bayCum[bi + 1], dFull, zT), cos30 * 150, sin30 * 150, String(bayWidths[bi]), 152)
   }
-  isoDim(iso(0, dFull, zT), iso(systemSpan, dFull, zT), cos30 * 410, sin30 * 410, String(systemSpan), 92)
+  isoDim(iso(0, dFull, zT), iso(systemSpan, dFull, zT), cos30 * 380, sin30 * 380, String(systemSpan), 152)
 
-  // 4) Inside Rightmost Front Bay Compartment Pitch (408 / 400) — crisp black/white label on red tick line
-  const pitchBayIdx = 0
-  const pitchCompIdx = 1
-  const pBayX = Math.max(postT + 70, Math.round(bayWidths[pitchBayIdx] * 0.84))
-  const cPtBot = iso(pBayX, 0, zB + pitchCompIdx * cfg.compartmentPitchMm)
-  const cPtTop = iso(pBayX, 0, zB + (pitchCompIdx + 1) * cfg.compartmentPitchMm)
-  dxf.line(cPtBot[0] - 40, cPtBot[1], cPtBot[0] + 40, cPtBot[1], 'DIMENSIONS', 1)
-  dxf.line(cPtTop[0] - 40, cPtTop[1], cPtTop[0] + 40, cPtTop[1], 'DIMENSIONS', 1)
-  dxf.line(cPtBot[0], cPtBot[1], cPtTop[0], cPtTop[1], 'DIMENSIONS', 1)
-  dxf.line(cPtBot[0] - 26, cPtBot[1] - 26, cPtBot[0] + 26, cPtBot[1] + 26, 'DIMENSIONS', 1)
-  dxf.line(cPtTop[0] - 26, cPtTop[1] - 26, cPtTop[0] + 26, cPtTop[1] + 26, 'DIMENSIONS', 1)
-  dxf.text(cPtBot[0] - 48, (cPtBot[1] + cPtTop[1]) * 0.5, String(Math.round(cfg.compartmentPitchMm)), 76, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
-
-  // 5) Right Cladding Body Height (2040) — oblique extension ticks along (cos30, sin30), text positioned cleanly in upper zone
+  // 4) Right Cladding Body Height (2040) — oblique extension ticks along (cos30, sin30), text positioned cleanly in upper zone
   const rbPtB = iso(0, dFull, zB)
   const rbPtT = iso(0, dFull, zT)
   const rbOffX = cos30 * 145
@@ -4871,15 +4853,15 @@ export function buildCompactorDxfString(
   dxf.line(rbPtB[0] + rbOffX, rbPtB[1] + rbOffY, rbPtT[0] + rbOffX, rbPtT[1] + rbOffY, 'DIMENSIONS', 1)
   dxf.line(rbPtB[0] + rbOffX - 36, rbPtB[1] + rbOffY - 36, rbPtB[0] + rbOffX + 36, rbPtB[1] + rbOffY + 36, 'DIMENSIONS', 1)
   dxf.line(rbPtT[0] + rbOffX - 36, rbPtT[1] + rbOffY - 36, rbPtT[0] + rbOffX + 36, rbPtT[1] + rbOffY + 36, 'DIMENSIONS', 1)
-  dxf.text(rbPtB[0] + rbOffX + 68, rbPtB[1] + rbOffY + (rbPtT[1] - rbPtB[1]) * 0.55, String(cfg.bodyHeightMm), 82, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+  dxf.text(rbPtB[0] + rbOffX + 92, rbPtB[1] + rbOffY + (rbPtT[1] - rbPtB[1]) * 0.55, String(cfg.bodyHeightMm), 158, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
 
-  // 6) Bottom-Right Trolley Height (100 = zTr..zB) & Front-Corner Track Clearance (60 = 0..zTr)
+  // 5) Bottom-Right Trolley Height (100 = zTr..zB) & Front-Corner Track Clearance (60 = 0..zTr)
   const rbPtTr = iso(0, dFull, zTr)
   dxf.line(rbPtTr[0], rbPtTr[1], rbPtTr[0] + rbOffX + cos30 * 50, rbPtTr[1] + rbOffY + sin30 * 50, 'DIMENSIONS', 1)
   dxf.line(rbPtTr[0] + rbOffX, rbPtTr[1] + rbOffY, rbPtB[0] + rbOffX, rbPtB[1] + rbOffY, 'DIMENSIONS', 1)
   dxf.line(rbPtTr[0] + rbOffX - 36, rbPtTr[1] + rbOffY - 36, rbPtTr[0] + rbOffX + 36, rbPtTr[1] + rbOffY + 36, 'DIMENSIONS', 1)
   dxf.line(rbPtTr[0] + rbOffX, rbPtTr[1] + rbOffY, rbPtTr[0] + rbOffX, rbPtTr[1] + rbOffY - 115, 'DIMENSIONS', 1)
-  dxf.text(rbPtTr[0] + rbOffX, rbPtTr[1] + rbOffY - 155, String(cfg.baseHeightMm), 76, 'DIMENSIONS', { color: 7, hAlign: 1, vAlign: 2 })
+  dxf.text(rbPtTr[0] + rbOffX - 145, rbPtTr[1] + rbOffY - 210, String(cfg.baseHeightMm), 158, 'DIMENSIONS', { color: 7, hAlign: 1, vAlign: 2 })
 
   const fCornerB = iso(0, 0, 0)
   const fCornerTr = iso(0, 0, zTr)
@@ -4890,13 +4872,12 @@ export function buildCompactorDxfString(
   dxf.line(fDimX - 22, fCornerB[1] - 22, fDimX + 22, fCornerB[1] + 22, 'DIMENSIONS', 1)
   dxf.line(fDimX - 22, fCornerTr[1] - 22, fDimX + 22, fCornerTr[1] + 22, 'DIMENSIONS', 1)
   dxf.line(fDimX, fCornerB[1] - 45, fDimX - 55, fCornerB[1] - 45, 'DIMENSIONS', 1)
-  dxf.text(fDimX - 75, fCornerB[1] - 45, String(cfg.trackHeightMm), 76, 'DIMENSIONS', { color: 7, hAlign: 2, vAlign: 2 })
+  dxf.text(fDimX - 75, fCornerB[1] - 90, String(cfg.trackHeightMm), 158, 'DIMENSIONS', { color: 7, hAlign: 2, vAlign: 2 })
 
-  const isoLowestCorner = iso(0, 0, 0)
-  const isoBotCenter = iso(systemSpan * 0.45, 0, 0)
-  const isoTitleY = Math.max(600, Math.min(isoLowestCorner[1], isoBotCenter[1]) - 540)
-  dxf.text(isoBotCenter[0], isoTitleY, 'FRONT ELEVATION ISOMETRIC', 195, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
-  dxf.line(isoBotCenter[0] - 1500, isoTitleY - 135, isoBotCenter[0] + 1500, isoTitleY - 135, 'DIMENSIONS', 1)
+  const isoTitleY = Math.min(isoY0 - 860, trackLabelY - 360)
+  const isoTitleX = (isoX0 + rightMostIsoX + 780) / 2
+  const titleSize = Math.min(330, (rightMostIsoX - isoX0 + 1420) / 12)
+  dxf.text(isoTitleX, isoTitleY, 'FRONT ISOMETRIC VIEW', titleSize, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
 
   // BOX FILE Isometric Inset Diagram (350 H x 290 D x 85 W mm — exact replica of PLAN_LAYOUT_1726.dwg with beveled inner top rim, spine ruled label + oval finger hole)
   const bfX = bfBaseX

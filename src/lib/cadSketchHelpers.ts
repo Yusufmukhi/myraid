@@ -1,4 +1,4 @@
-import { computeCadSheetLayoutMetrics, getDoorSwingZone, type CadSheetBorderRect, type CadSketchEntity, type CompactorCadResult } from './cadLayoutEngine'
+import { cadTrackRun, computeCadSheetLayoutMetrics, getDoorSwingZone, type CadSheetBorderRect, type CadSketchEntity, type CompactorCadResult } from './cadLayoutEngine'
 
 export type CadViewKey = 'plan' | 'elev' | 'iso' | 'boxFile' | 'table'
 export type SheetBorderDragMode = 'move' | 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se'
@@ -215,8 +215,8 @@ export function getCadSheetLayoutCoords(cfg: CompactorCadResult) {
     elev: { x1: ex0 - 650, y1: eyFloor - 700, x2: ex0 + systemSpan + 950, y2: eyFloor + cfg.heightMm + 750, label: 'FRONT VIEW (ELEVATION)' },
     iso: {
       x1: isoX0 - 380,
-      y1: isoY0 - 680,
-      x2: isoX0 + Math.round((systemSpan + dFull) * 0.87) + 950,
+      y1: isoY0 - 1360,
+      x2: isoX0 + Math.round((systemSpan + dFull) * 0.87) + 1700,
       y2: isoY0 + Math.round((systemSpan + dFull) * 0.5) + cfg.heightMm + 300,
       label: 'FRONT ISOMETRIC VIEW',
     },
@@ -304,6 +304,12 @@ export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y
     return { kind: 'table_specs', label: 'Table & Technical Specifications', box: tableSpecsBox }
   }
 
+  // A resized border can pass through the open space around a view.
+  const borderHit = hitTestCadSheetBorderEdge(cfg, x, y, tolMm)
+  if (borderHit) {
+    return { kind: 'sheet_border', edge: borderHit.edge, label: `Sheet Border (${Math.round(borderHit.box.x2 - borderHit.box.x1)} × ${Math.round(borderHit.box.y2 - borderHit.box.y1)} mm)`, box: borderHit.box }
+  }
+
   // 0b. Box File or Front Isometric diagram block
   if (x >= viewBoxes.boxFile.x1 && x <= viewBoxes.boxFile.x2 && y >= viewBoxes.boxFile.y1 && y <= viewBoxes.boxFile.y2) {
     return { kind: 'view_box', viewKey: 'boxFile', label: 'BOX FILE Position', box: viewBoxes.boxFile }
@@ -342,11 +348,8 @@ export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y
 
   // 3. Plan Tracks (check directly on any track rail line)
   const bzs = cfg.blockZones && cfg.blockZones.length > 0 ? cfg.blockZones : [{ depthStart: 0, depthEnd: cfg.orientation === 'horizontal' ? cfg.roomLengthY : cfg.roomWidthX, bayStart: cfg.bayStartOffset, baySpan: cfg.systemSpan }]
-  const trackExtra = Math.round(cfg.trackLengthExtraMm ?? 0)
   for (const bz of bzs) {
-    const dA = cfg.hasRoom ? Math.max(0, bz.depthStart - Math.max(0, Math.round(trackExtra * 0.25))) : bz.depthStart
-    const maxD = cfg.orientation === 'horizontal' ? cfg.roomLengthY : cfg.roomWidthX
-    const dB = cfg.hasRoom ? Math.min(maxD, Math.max(dA + 200, bz.depthEnd + trackExtra)) : Math.max(dA + 200, bz.depthEnd + trackExtra)
+    const { dA, dB } = cadTrackRun(cfg, bz)
     for (let ti = 0; ti < cfg.trackOffsets.length; ti++) {
       const tPos = bz.bayStart + cfg.trackOffsets[ti]
       if (cfg.orientation === 'horizontal') {
@@ -401,11 +404,6 @@ export function hitTestCadPart(cfg: CompactorCadResult | undefined, x: number, y
     if (ab.width > 0 && rx >= ab.x1 && rx <= ab.x2 && ry >= ab.y1 && ry <= ab.y2) {
       return { kind: 'aisle', aisleIndex: i, label: `Aisle Space (${ab.width} mm)`, box: { x1: rx1 + ab.x1, y1: ry1 + ab.y1, x2: rx1 + ab.x2, y2: ry1 + ab.y2 } }
     }
-  }
-
-  const borderHit = hitTestCadSheetBorderEdge(cfg, x, y, tolMm)
-  if (borderHit) {
-    return { kind: 'sheet_border', edge: borderHit.edge, label: `Sheet Border (${Math.round(borderHit.box.x2 - borderHit.box.x1)} × ${Math.round(borderHit.box.y2 - borderHit.box.y1)} mm)`, box: borderHit.box }
   }
 
   return null

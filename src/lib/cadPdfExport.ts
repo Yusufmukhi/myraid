@@ -185,14 +185,19 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
 
     pdf.setFont('helvetica', 'normal')
 
+    // The isometric block opens with the trolley and ends with its caption.
+    // Keep the original DXF layers so tracks and dimensions remain independently toggleable.
+    let inIsometric = false
     for (const e of parsed.entities) {
+      if (e.layer === 'ISOMETRIC') inIsometric = true
+      if (e.str === 'FRONT ISOMETRIC VIEW') inIsometric = false
       if (sheet.hiddenLayers?.has(e.layer) || e.layer === 'MYRIAD_LOGO_VEC') continue
-      const lw =
+      const lw = inIsometric ? 0.065 :
         e.layer === 'WALLS' && e.type === 'LINE' && Math.abs((e.x2 ?? 0) - (e.x1 ?? 0)) < 250 && Math.abs((e.y2 ?? 0) - (e.y1 ?? 0)) < 250
           ? 0.13
           : e.layer === 'TABLE' || e.layer === 'TITLE_BLOCK' || e.layer === 'BORDER'
             ? 0.40
-            : e.layer === 'COMPACTOR_UNITS' || e.layer === 'ELEVATION' || e.layer === 'ISOMETRIC'
+            : e.layer === 'COMPACTOR_UNITS' || e.layer === 'ELEVATION'
               ? 0.28
               : 0.20
       pdf.setLineWidth(lw)
@@ -202,7 +207,7 @@ export function buildCadPdfDocument(sheets: CadPdfSheetInput[], options?: CadPdf
       pdf.setTextColor(r, g, b)
 
       if (e.type === 'LINE' && e.x1 !== undefined && e.y1 !== undefined && e.x2 !== undefined && e.y2 !== undefined) {
-        if (e.ltype === 'DASHED') pdf.setLineDashPattern([1.2, 0.9], 0)
+        if (e.ltype === 'DASHED') pdf.setLineDashPattern(e.layer === 'ISOMETRIC' ? [0.5, 0.45] : [1.2, 0.9], 0)
         pdf.line(tx(e.x1), ty(e.y1), tx(e.x2), ty(e.y2))
         if (e.ltype === 'DASHED') pdf.setLineDashPattern([], 0)
       } else if (e.type === 'POLYLINE' && e.pts.length >= 2) {
