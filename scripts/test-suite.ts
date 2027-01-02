@@ -13294,6 +13294,22 @@ async function runAllTests() {
         failures181.push(`Expected color 7 trolley & color 5 blue shelves in Isometric (trolley=${hasBlackTrolley}, shelves=${hasBlueShelves})`)
       }
 
+      // No side-panel or trolley edge may run through the drive cover at mid-depth.
+      const midDepth = (res181.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610) / 2
+      const coverX = isoRightBaseX + midDepth * cos30
+      const crossing = parsedOut.entities.some((e) => {
+        if (e.layer !== 'ISOMETRIC') return false
+        const pts = e.type === 'LINE' ? [[e.x1!, e.y1!], [e.x2!, e.y2!]] : [...e.pts]
+        if (e.closed && pts.length) pts.push(pts[0])
+        return pts.slice(1).some(([x, y], j) => {
+          const [x0, y0] = pts[j]
+          if ((x - coverX) * (x0 - coverX) >= 0) return false
+          const z = y0 + (y - y0) * (coverX - x0) / (x - x0) - coords.isoY0 - midDepth * sin30
+          return z >= res181.trackHeightMm - 1 && z <= res181.trackHeightMm + res181.baseHeightMm + 1
+        })
+      })
+      if (crossing) failures181.push('Trolley or side-panel line crosses the mechanism cover')
+
       // 3) Isometric 305 half-depth, 915 bay widths, 2745 span, 408/compartment pitch, 2040 body H, 100 trolley & 60 track clearance
       const dimTexts = parsedOut.entities.filter((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS').map((e) => e.str)
       for (const expectedVal of ['305', '610', '915', '2745', '2200', '2040', '100', '60']) {
@@ -13301,11 +13317,11 @@ async function runAllTests() {
           failures181.push(`Missing Isometric/Elevation dimension text: ${expectedVal}`)
         }
       }
-      // 4) Dual nested Index pockets (>=6 TEXT polylines for 2x3 nested frames) and 5 filled leader arrowheads (SOLID on TEXT layer)
+      // 4) Dual folded Index pockets (front, side and top each) and 5 filled leader arrowheads (SOLID on TEXT layer)
       const idxFrames = parsedOut.entities.filter((e) => e.type === 'POLYLINE' && e.layer === 'TEXT' && e.color === 7 && e.closed && e.pts.length === 4)
       const leaderArrows = parsedOut.entities.filter((e) => e.type === 'SOLID' && e.layer === 'TEXT' && e.color === 7)
       if (idxFrames.length < 6 || leaderArrows.length < 5) {
-        failures181.push(`Expected >=6 nested Index frames & 5 leader arrowheads, got frames=${idxFrames.length}, arrows=${leaderArrows.length}`)
+        failures181.push(`Expected >=6 Index pocket faces & 5 leader arrowheads, got frames=${idxFrames.length}, arrows=${leaderArrows.length}`)
       }
     }
 
