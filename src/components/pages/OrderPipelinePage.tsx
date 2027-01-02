@@ -29,6 +29,7 @@ import {
   canStaffSeeOrder,
   computeHeightSummary,
   computeOrderBodyTotal,
+  computeOrderPowderTotal,
   computeOrderFinancials,
   formatOrderColorSummary,
   getFiscalYearSortKey,
@@ -536,7 +537,7 @@ export function OrderPipelinePage({
     if (!isFloorOperator && fyFilter !== 'all') n++
     if (!isFloorOperator && paymentFilter !== 'all') n++
     if (!isFloorOperator && assignedFilter !== 'all') n++
-    if (!isFloorOperator && fitterFilter !== 'all') n++
+    if (!isFloorOperator && !isOffice && fitterFilter !== 'all') n++
     if (!isFloorOperator && transporterFilter !== 'all') n++
     if (!isFloorOperator && !isOffice && billTypeFilter !== 'all') n++
     if (!isFloorOperator && !isOffice && referralFilter !== 'all') n++
@@ -578,7 +579,7 @@ export function OrderPipelinePage({
           return false
         }
       }
-      if (fitterFilter !== 'all') {
+      if (!isOffice && fitterFilter !== 'all') {
         if (fitterFilter === '__none__' ? Boolean(row.details.fitter_id) : row.details.fitter_id !== fitterFilter) {
           return false
         }
@@ -712,7 +713,7 @@ export function OrderPipelinePage({
         const od = p.summary?.order_details || {}
         const remNote = p.summary?.reminder?.note || ''
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
+        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${isOffice ? '' : od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt} ${od.hold_reason || ''} ${od.cancel_reason || ''}`
           .toLowerCase()
           .includes(q)
       })
@@ -754,7 +755,7 @@ export function OrderPipelinePage({
         if (!q) return true
         const od = p.summary?.order_details || {}
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${isOffice ? '' : od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
@@ -773,7 +774,7 @@ export function OrderPipelinePage({
         if (!q) return true
         const od = p.summary?.order_details || {}
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.completion_note || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+        return `${od.order_no || ''} ${od.bill_no || ''} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${isOffice ? '' : od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.completion_note || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
@@ -802,7 +803,7 @@ export function OrderPipelinePage({
         const od = p.summary?.order_details || {}
         const remNote = p.summary?.reminder?.note || ''
         const sharedTxt = resolveSharedStaffNames(getEffectiveProjectSharedWith(p, savedClients), members).label
-        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.completion_note || ''} ${od.hold_reason || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
+        return `${od.order_no || ''} ${od.color || ''} ${od.body_color || ''} ${od.trolley_color || ''} ${od.drive_color || ''} ${od.special_notes || ''} ${remNote} ${od.height_display || computeHeightSummary(p, wb)} ${p.name} ${resolveClientName(p)} ${resolveProjectReferralSource(p, savedClients)} ${resolveQtnNo(p)} ${od.pi_no || ''} ${od.po_no || ''} ${od.bill_no || ''} ${isOffice ? '' : od.fitter_name || ''} ${od.transporter_name || ''} ${od.assigned_to || ''} ${od.completion_note || ''} ${od.hold_reason || ''} ${od.last_updated_by || p.updated_by || ''} ${sharedTxt}`
           .toLowerCase()
           .includes(q)
       })
@@ -1036,7 +1037,7 @@ export function OrderPipelinePage({
           'Body Color': colorParts.bodyColor || '—',
           'Trolley Color': colorParts.trolleyColor || '—',
           'Drive Color': colorParts.driveColor || '—',
-          Fitter: details.fitter_name || '—',
+          ...(!isOffice && { Fitter: details.fitter_name || '—' }),
           Transportation: details.transporter_name || '—',
           'Assigned Staff': details.assigned_to || '—',
           'Shared With': sharedLabel || '—',
@@ -1069,7 +1070,7 @@ export function OrderPipelinePage({
         'Body Color': colorParts.bodyColor || '—',
         'Trolley Color': colorParts.trolleyColor || '—',
         'Drive Color': colorParts.driveColor || '—',
-        Fitter: details.fitter_name || '—',
+        ...(!isOffice && { Fitter: details.fitter_name || '—' }),
         Transportation: details.transporter_name || '—',
         'Assigned Staff': details.assigned_to || '—',
         'Shared With': sharedLabel || '—',
@@ -1826,8 +1827,6 @@ export function OrderPipelinePage({
           color: colorSummary,
           assigned_to: editDraft.assigned_to || '',
           bill_no: (editDraft.bill_no || '').trim(),
-          fitter_id: editDraft.fitter_id || '',
-          fitter_name: editDraft.fitter_id ? (matchedFitter?.name || editDraft.fitter_name || '') : '',
           transporter_id: editDraft.transporter_id || '',
           transporter_name: editDraft.transporter_id ? (matchedTrans?.name || editDraft.transporter_name || '') : '',
         }
@@ -1920,8 +1919,10 @@ export function OrderPipelinePage({
     const updated: OrderDetails = {
       ...od,
       bill_no: dispatchBillNo.trim(),
-      fitter_id: dispatchFitterId || '',
-      fitter_name: matchedFitter?.name || od.fitter_name || '',
+      ...(!isOffice && {
+        fitter_id: dispatchFitterId || '',
+        fitter_name: matchedFitter?.name || od.fitter_name || '',
+      }),
       transporter_id: dispatchTransporterId || '',
       transporter_name: matchedTrans?.name || od.transporter_name || '',
       special_notes: isOffice ? (od.special_notes || '') : dispatchNotes.trim(),
@@ -2043,6 +2044,7 @@ export function OrderPipelinePage({
     kind: OrderVendorKind,
     vendorId: string,
   ) => {
+    if (isOffice && kind === 'fitter') return
     const od = normalizeOrderDetails(proj, wb)
     const matched = vendors.find((v) => v.id === vendorId)
     const prevVendorName = kind === 'fitter' ? (od.fitter_name || '') : (od.transporter_name || '')
@@ -2448,6 +2450,16 @@ export function OrderPipelinePage({
     )
   }
 
+  const renderPowderCost = (p: Project) => {
+    if (!isAdminOrOwner) return null
+    const amount = computeOrderPowderTotal(p)
+    return (
+      <div className="font-mono" style={{ fontSize: 11, color: '#475569' }}>
+        Powder coating: {amount == null ? '\u2014' : inr(amount)}
+      </div>
+    )
+  }
+
   const renderAmountCell = (row: ReturnType<typeof getEnrichedOrder>, showActual: boolean = !isOffice) => {
     const { project: p, financials } = row
     const isSettled = financials.balanceAmount <= 0 && financials.totalAmount > 0
@@ -2477,6 +2489,7 @@ export function OrderPipelinePage({
             Bal: {inr(financials.balanceAmount)}
           </button>
         </div>
+        {renderPowderCost(p)}
         {showActual && (
           <div className="font-mono" style={{ fontSize: 10.5, color: '#64748b', marginTop: 2 }}>
             Actual: {inr(financials.totalAmount)}
@@ -2640,21 +2653,23 @@ export function OrderPipelinePage({
                 </select>
               </label>
 
-              <label className="field-stack" style={{ margin: 0 }}>
-                <span className="field-stack-label">Fitter</span>
-                <select
-                  className="select-input compact"
-                  value={fitterFilter}
-                  onChange={(e) => setFitterFilter(e.target.value)}
-                  style={{ width: '100%', fontSize: 12 }}
-                >
-                  <option value="all">All Fitters</option>
-                  <option value="__none__">No Fitter</option>
-                  {fitters.map((f) => (
-                    <option key={f.id} value={f.id}>{f.name}</option>
-                  ))}
-                </select>
-              </label>
+              {!isOffice && (
+                <label className="field-stack" style={{ margin: 0 }}>
+                  <span className="field-stack-label">Fitter</span>
+                  <select
+                    className="select-input compact"
+                    value={fitterFilter}
+                    onChange={(e) => setFitterFilter(e.target.value)}
+                    style={{ width: '100%', fontSize: 12 }}
+                  >
+                    <option value="all">All Fitters</option>
+                    <option value="__none__">No Fitter</option>
+                    {fitters.map((f) => (
+                      <option key={f.id} value={f.id}>{f.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
               <label className="field-stack" style={{ margin: 0 }}>
                 <span className="field-stack-label">Transport</span>
@@ -3293,7 +3308,7 @@ export function OrderPipelinePage({
                     <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Specs</th>
                   )}
                   <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>PI / PO / Bill</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Fitter &amp; Transport</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>{isOffice ? 'Transport' : 'Fitter & Transport'}</th>
                   <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>{isOffice ? 'Amount Balance / Staff' : 'Amount / Staff'}</th>
                   <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Actions</th>
                 </tr>
@@ -3318,7 +3333,7 @@ export function OrderPipelinePage({
                           ? 'Manufacturing orders appear here once scheduled by Admin.'
                           : mfgFilter === 'all'
                             ? isOffice
-                              ? 'Orders moved into Manufacturing by Admin appear here for PI/PO, Bill No, Fitter/Transporter, Balance & Dispatch updates.'
+                              ? 'Orders moved into Manufacturing by Admin appear here for PI/PO, Bill No, Transporter, Balance & Dispatch updates.'
                               : 'Open the Pending Orders tab and click "Start Mfg →" to assign an Order No and track TROLLEY FAB, TROLLEY FITTING, LASER, BENDING, SPOT, and PC.'
                             : 'Switch filter back to "All Active".'
                       }
@@ -3624,31 +3639,33 @@ export function OrderPipelinePage({
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top' }}>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 165 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-                            <select
-                              className="select-input compact"
-                              aria-label="Installation Fitter"
-                              value={details.fitter_id || ''}
-                              onChange={(e) => handleInlineVendorChange(p, 'fitter', e.target.value)}
-                              style={{ flex: 1, fontSize: 11, padding: '2px 5px', height: 24 }}
-                            >
-                              <option value="">Fitter...</option>
-                              {fitters.map((f) => (
-                                <option key={f.id} value={f.id}>{f.name}</option>
-                              ))}
-                            </select>
-                            {(isAdminOrOwner || isOffice) && (
-                              <button
-                                type="button"
-                                className="btn ghost sm"
-                                title="Add Fitter"
-                                onClick={() => setQuickVendorModal({ kind: 'fitter', targetProjectId: p.id })}
-                                style={{ padding: '0 6px', height: 24, fontSize: 11 }}
+                          {!isOffice && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                              <select
+                                className="select-input compact"
+                                aria-label="Installation Fitter"
+                                value={details.fitter_id || ''}
+                                onChange={(e) => handleInlineVendorChange(p, 'fitter', e.target.value)}
+                                style={{ flex: 1, fontSize: 11, padding: '2px 5px', height: 24 }}
                               >
-                                +
-                              </button>
-                            )}
-                          </div>
+                                <option value="">Fitter...</option>
+                                {fitters.map((f) => (
+                                  <option key={f.id} value={f.id}>{f.name}</option>
+                                ))}
+                              </select>
+                              {(isAdminOrOwner || isOffice) && (
+                                <button
+                                  type="button"
+                                  className="btn ghost sm"
+                                  title="Add Fitter"
+                                  onClick={() => setQuickVendorModal({ kind: 'fitter', targetProjectId: p.id })}
+                                  style={{ padding: '0 6px', height: 24, fontSize: 11 }}
+                                >
+                                  +
+                                </button>
+                              )}
+                            </div>
+                          )}
                           <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                             <select
                               className="select-input compact"
@@ -3730,7 +3747,7 @@ export function OrderPipelinePage({
                                 className="btn primary sm"
                                 style={{ padding: '4px 9px', fontSize: 11.5 }}
                                 disabled={savingId === p.id}
-                                title={savingId === p.id ? 'Saving changes…' : 'Enter Bill No / Fitter / Transport and dispatch'}
+                                title={savingId === p.id ? 'Saving changes…' : 'Enter Bill No / Transport and dispatch'}
                                 onClick={() => openDispatchModal(p)}
                               >
                                 Dispatch →
@@ -4001,18 +4018,20 @@ export function OrderPipelinePage({
                               </div>
                             </div>
                           )}
-                          <div>
-                            <div className="op-mc-label">Fitter</div>
-                            <select
-                              className="select-input compact"
-                              value={details.fitter_id || ''}
-                              onChange={(e) => handleInlineVendorChange(p, 'fitter', e.target.value)}
-                              style={{ width: '100%', marginTop: 2, fontSize: 12 }}
-                            >
-                              <option value="">Fitter...</option>
-                              {fitters.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                            </select>
-                          </div>
+                          {!isOffice && (
+                            <div>
+                              <div className="op-mc-label">Fitter</div>
+                              <select
+                                className="select-input compact"
+                                value={details.fitter_id || ''}
+                                onChange={(e) => handleInlineVendorChange(p, 'fitter', e.target.value)}
+                                style={{ width: '100%', marginTop: 2, fontSize: 12 }}
+                              >
+                                <option value="">Fitter...</option>
+                                {fitters.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                              </select>
+                            </div>
+                          )}
                           <div>
                             <div className="op-mc-label">Transport</div>
                             <select
@@ -4084,7 +4103,7 @@ export function OrderPipelinePage({
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Order &amp; Bill No</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>QTN &amp; PI/PO</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Client &amp; Specs</th>
-                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Fitter &amp; Transport</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>{isOffice ? 'Transport' : 'Fitter & Transport'}</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#64748b' }}>Assigned &amp; Date</th>
                 <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Amount</th>
                 <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#64748b' }}>Action</th>
@@ -4096,7 +4115,7 @@ export function OrderPipelinePage({
                   <td colSpan={7}>
                     <EmptyGuide
                       title="No dispatched orders yet"
-                      nextStep="Once manufacturing tasks are complete, open Manufacturing & Ready and click Dispatch → to assign a Fitter, Transporter, and Bill No."
+                      nextStep="Once manufacturing tasks are complete, open Manufacturing & Ready and click Dispatch → to assign a Transporter, and Bill No."
                       actionLabel="Go to Manufacturing & Ready"
                       onAction={() => setSubTab('manufacturing')}
                     />
@@ -4144,7 +4163,9 @@ export function OrderPipelinePage({
                         </div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
-                        <div><span style={{ color: '#64748b' }}>Fitter:</span> {details.fitter_name || '—'}</div>
+                        {!isOffice && (
+                          <div><span style={{ color: '#64748b' }}>Fitter:</span> {details.fitter_name || '—'}</div>
+                        )}
                         <div><span style={{ color: '#64748b' }}>Transport:</span> {details.transporter_name || '—'}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
@@ -4237,8 +4258,8 @@ export function OrderPipelinePage({
                       <div className="op-mc-val">{details.pi_no || '—'} / {details.po_no || '—'}</div>
                     </div>
                     <div>
-                      <div className="op-mc-label">Fitter / Transport</div>
-                      <div className="op-mc-val">{details.fitter_name || '—'} / {details.transporter_name || '—'}</div>
+                      <div className="op-mc-label">{isOffice ? 'Transport' : 'Fitter / Transport'}</div>
+                      <div className="op-mc-val">{!isOffice && `${details.fitter_name || '—'} / `}{details.transporter_name || '—'}</div>
                     </div>
                     <div>
                       <div className="op-mc-label">{isOffice ? 'Staff' : 'Assigned'}</div>
@@ -4307,7 +4328,7 @@ export function OrderPipelinePage({
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>Order &amp; Bill No</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>QTN &amp; PI/PO</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>Client &amp; Specs</th>
-                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>Fitter &amp; Transport</th>
+                <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>{isOffice ? 'Transport' : 'Fitter & Transport'}</th>
                 <th style={{ padding: '8px 10px', textAlign: 'left', fontSize: 11, color: '#065f46' }}>Completed &amp; Note</th>
                 <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#065f46' }}>Amount</th>
                 <th style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11, color: '#065f46' }}>Actions</th>
@@ -4387,7 +4408,9 @@ export function OrderPipelinePage({
                         </div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
-                        <div><span style={{ color: '#64748b' }}>Fitter:</span> {details.fitter_name || '—'}</div>
+                        {!isOffice && (
+                          <div><span style={{ color: '#64748b' }}>Fitter:</span> {details.fitter_name || '—'}</div>
+                        )}
                         <div><span style={{ color: '#64748b' }}>Transport:</span> {details.transporter_name || '—'}</div>
                       </td>
                       <td style={{ padding: '8px 10px', verticalAlign: 'top', fontSize: 11.5 }}>
@@ -4503,8 +4526,8 @@ export function OrderPipelinePage({
                       <div className="op-mc-val">{details.pi_no || '—'} / {details.po_no || '—'}</div>
                     </div>
                     <div>
-                      <div className="op-mc-label">Fitter / Transport</div>
-                      <div className="op-mc-val">{details.fitter_name || '—'} / {details.transporter_name || '—'}</div>
+                      <div className="op-mc-label">{isOffice ? 'Transport' : 'Fitter / Transport'}</div>
+                      <div className="op-mc-val">{!isOffice && `${details.fitter_name || '—'} / `}{details.transporter_name || '—'}</div>
                     </div>
                     <div>
                       <div className="op-mc-label">{isOffice ? 'Staff' : 'Assigned'}</div>
@@ -4761,6 +4784,7 @@ export function OrderPipelinePage({
                           <div className="font-mono" style={{ fontWeight: 700, color: isSettled ? '#15803d' : '#0f172a' }}>
                             Bal: {inr(financials.balanceAmount)}
                           </div>
+                          {renderPowderCost(p)}
                           {(!isOffice || stageStatus === 'dispatched') && (
                             <div className="font-mono" style={{ fontSize: 10.5, color: '#64748b' }}>
                               Total: {inr(financials.totalAmount)}
@@ -4846,6 +4870,7 @@ export function OrderPipelinePage({
                       <div>
                         <div className="op-mc-label">Balance Left</div>
                         <div className="op-mc-val font-mono">{inr(financials.balanceAmount)}</div>
+                        {renderPowderCost(p)}
                       </div>
                       {entry.note && (
                         <div style={{ gridColumn: '1 / -1' }}>
@@ -5230,20 +5255,22 @@ export function OrderPipelinePage({
               </label>
               {!isEditTargetPending && (
                 <>
-                  <label className="tiny font-bold">
-                    Installation Fitter
-                    <select
-                      className="select-input compact"
-                      value={editDraft.fitter_id || ''}
-                      onChange={(e) => setEditDraft((d) => ({ ...d, fitter_id: e.target.value }))}
-                      style={{ width: '100%', marginTop: 3 }}
-                    >
-                      <option value="">Select Fitter...</option>
-                      {fitters.map((f) => (
-                        <option key={f.id} value={f.id}>{f.name}</option>
-                      ))}
-                    </select>
-                  </label>
+                  {!isOffice && (
+                    <label className="tiny font-bold">
+                      Installation Fitter
+                      <select
+                        className="select-input compact"
+                        value={editDraft.fitter_id || ''}
+                        onChange={(e) => setEditDraft((d) => ({ ...d, fitter_id: e.target.value }))}
+                        style={{ width: '100%', marginTop: 3 }}
+                      >
+                        <option value="">Select Fitter...</option>
+                        {fitters.map((f) => (
+                          <option key={f.id} value={f.id}>{f.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   <label className="tiny font-bold">
                     Transportation
                     <select
@@ -5394,23 +5421,25 @@ export function OrderPipelinePage({
                   style={{ width: '100%', marginTop: 3 }}
                 />
               </label>
-              <div>
-                <div className="row between" style={{ marginBottom: 3 }}>
-                  <span className="tiny font-bold">Installation Fitter</span>
-                  <button type="button" className="btn ghost xs" onClick={() => setQuickVendorModal({ kind: 'fitter' })}>
-                    + Add Fitter
-                  </button>
+              {!isOffice && (
+                <div>
+                  <div className="row between" style={{ marginBottom: 3 }}>
+                    <span className="tiny font-bold">Installation Fitter</span>
+                    <button type="button" className="btn ghost xs" onClick={() => setQuickVendorModal({ kind: 'fitter' })}>
+                      + Add Fitter
+                    </button>
+                  </div>
+                  <select
+                    className="select-input compact"
+                    value={dispatchFitterId}
+                    onChange={(e) => setDispatchFitterId(e.target.value)}
+                    style={{ width: '100%' }}
+                  >
+                    <option value="">Select Installation Fitter...</option>
+                    {fitters.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                  </select>
                 </div>
-                <select
-                  className="select-input compact"
-                  value={dispatchFitterId}
-                  onChange={(e) => setDispatchFitterId(e.target.value)}
-                  style={{ width: '100%' }}
-                >
-                  <option value="">Select Installation Fitter...</option>
-                  {fitters.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                </select>
-              </div>
+              )}
               <div>
                 <div className="row between" style={{ marginBottom: 3 }}>
                   <span className="tiny font-bold">Transportation</span>
@@ -5450,7 +5479,7 @@ export function OrderPipelinePage({
       )}
 
       {/* MODAL: QUICK ADD FITTER / TRANSPORTER */}
-      {quickVendorModal && (
+      {quickVendorModal && (!isOffice || quickVendorModal.kind !== 'fitter') && (
         <div className="overlay" onMouseDown={() => setQuickVendorModal(null)}>
           <div className="dialog" role="dialog" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 360, width: '92vw' }}>
             <div className="dialog-header">
@@ -5582,6 +5611,7 @@ export function OrderPipelinePage({
                   <strong className="font-mono" style={{ color: '#0f172a' }}>
                     {inr(paymentTargetEnriched.financials.balanceAmount)}
                   </strong>
+                  {renderPowderCost(paymentTargetEnriched.project)}
                 </div>
               </div>
 

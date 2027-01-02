@@ -261,6 +261,22 @@ export function computeHeightSummary(
   return h !== null ? `${h}mm` : '—'
 }
 
+// The calculator stores E39 per set. Never display a partial cost for an incomplete quote.
+export function computeOrderPowderTotal(proj: Partial<Project>): number | null {
+  const sum = proj.summary || {}
+  const systems = Array.isArray(sum.systems) && sum.systems.length ? sum.systems : [{ summary: sum }]
+  const sets = Array.isArray(sum.quotation_sets) ? sum.quotation_sets : []
+  let total = 0
+  for (const [index, sys] of systems.entries()) {
+    const cost = sys?.summary?.powderTotal ?? (systems.length === 1 ? sum.powderTotal : undefined)
+    if (cost == null || cost === '' || !Number.isFinite(Number(cost))) return null
+    const set = sets.find((q: any) => q?.id != null && String(q.id) === String(sys?.id)) ?? sets[index]
+    const quantity = Math.max(1, Math.round(Number(sys?.quantity ?? set?.quantity) || 1))
+    total += Number(cost) * quantity
+  }
+  return Math.round(total)
+}
+
 /**
  * Resolves total compactor bodies across single-system and multi-system quotes.
  */

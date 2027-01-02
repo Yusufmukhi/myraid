@@ -4479,6 +4479,9 @@ async function runAllTests() {
     }
 
     const orgSrc71 = fs.readFileSync('src/components/pages/OrganisationSettings.tsx', 'utf8')
+    if (!orgSrc71.includes('Revise template') || /updateTemplate|deleteTemplate|handlePublishDraftRow/.test(orgSrc71)) {
+      tplFailures.push('Saved templates must only open as new revisions')
+    }
     const wsSrc71 = fs.readFileSync('src/components/Workspace.tsx', 'utf8')
     const calcSrc71 = fs.readFileSync('src/components/pages/CalculatorPage.tsx', 'utf8')
     const edgeSrc71 = fs.readFileSync('supabase/functions/calculate/index.ts', 'utf8')
@@ -9774,6 +9777,13 @@ async function runAllTests() {
   // ============================================================================
   try {
     const failures146: string[] = []
+    const { computeOrderPowderTotal } = await import('../src/lib/orderWorkflow')
+    const systems146 = [{ quantity: 2, summary: { powderTotal: 1250 } }, { quantity: 3, summary: { powderTotal: 200 } }]
+    if (computeOrderPowderTotal({ summary: { systems: systems146 } }) !== 3100 ||
+        computeOrderPowderTotal({ summary: { systems: [...systems146, {}] } }) !== null ||
+        computeOrderPowderTotal({ summary: { powderTotal: 0 } }) !== 0) {
+      failures146.push('Powder costs must include every set and distinguish missing amounts from zero')
+    }
     const opSrc146 = fs.readFileSync('src/components/pages/OrderPipelinePage.tsx', 'utf8')
 
     if (
@@ -11529,8 +11539,8 @@ async function runAllTests() {
     if (!hasIsoRecesses || !rawDxf164.includes('FRONT ISOMETRIC VIEW') || !rawDxf164.includes('BOX FILE')) {
       failures164.push(`Isometric recessed shelves or BOX FILE missing (hasIsoRecesses=${hasIsoRecesses})`)
     }
-    if (parsed164.entities.some((e) => e.str === 'Shelf') || !rawDxf164.includes('4kg') || !rawDxf164.includes('Gala No. 5, Vakan Compound')) {
-      failures164.push('Unexpected Shelf callout or missing 4kg Box File mark, or Myriad Vasai address Title Block in DXF')
+    if (!parsed164.entities.some((e) => e.str === 'Shelf') || !rawDxf164.includes('4kg') || !rawDxf164.includes('Gala No. 5, Vakan Compound')) {
+      failures164.push('Missing Shelf callout or 4kg Box File mark, or Myriad Vasai address Title Block in DXF')
     }
 
     // 3. Check CadLayoutPage & Workspace persistence wiring
@@ -13334,19 +13344,26 @@ async function runAllTests() {
       })
       if (crossing) failures181.push('Trolley or side-panel line crosses the mechanism cover')
 
-      // 3) Isometric 305 half-depth, 915 bay widths, 2745 span, 408/compartment pitch, 2040 body H, 100 trolley & 60 track clearance
+      // 3) Isometric 305 half-depth, 915 bay widths, 2745 span, 400/compartment pitch, 2040 body H, 100 trolley & 60 track clearance
       const dimTexts = parsedOut.entities.filter((e) => e.type === 'TEXT' && e.layer === 'DIMENSIONS').map((e) => e.str)
       for (const expectedVal of ['305', '610', '915', '2745', '2200', '2040', '100', '60']) {
         if (!dimTexts.includes(expectedVal)) {
           failures181.push(`Missing Isometric/Elevation dimension text: ${expectedVal}`)
         }
       }
-      // 4) Dual folded Index pockets (front, side and top each) and 5 filled leader arrowheads (SOLID on TEXT layer)
+      // 4) Dual folded Index pockets (front, side and top each) and 6 filled leader arrowheads (SOLID on TEXT layer)
       const detail = parsedOut.entities.filter((e) => e.isometric)
+      const pitchLabels = detail.filter(e => e.str === '400' && e.layer === 'DIMENSIONS')
+      const numbers = detail.filter(e => e.color === 1 && /^[1-5]$/.test(e.str || ''))
+      if (pitchLabels.length !== 5 || numbers.length !== 5 ||
+          pitchLabels.some(e => (e.x1 ?? Infinity) > coords.isoX0 + 200) ||
+          numbers.some(e => (e.x1 ?? 0) < isoRightBaseX - 915 * cos30)) {
+        failures181.push('Expected five left-side pitch labels and rightmost bay numbers')
+      }
       const pockets = detail.filter((e) => e.type === 'POLYLINE' && e.layer === 'TEXT')
       const arrows = detail.filter((e) => e.type === 'SOLID' && e.layer === 'TEXT')
-      if (pockets.length !== 6 || pockets.filter((e) => e.closed && e.pts.length === 13).length !== 2 || arrows.length !== 5) {
-        failures181.push('Expected two notched index holders with open side returns and five leaders')
+      if (pockets.length !== 6 || pockets.filter((e) => e.closed && e.pts.length === 13).length !== 2 || arrows.length !== 6) {
+        failures181.push('Expected two notched index holders with open side returns and six leaders')
       }
       const edges = detail.filter((e) => e.layer === 'TRACKS' && e.type === 'POLYLINE')
         .flatMap((e) => (e.closed ? [...e.pts.slice(1), e.pts[0]] : e.pts.slice(1)).map((pt, j) => [e.pts[j], pt]))
@@ -15390,6 +15407,16 @@ async function runAllTests() {
 
     // 3. DFMU-D + 'before_last' vs 'end'
     const dfmudBeforeLast = solveCompactorCadLayouts({ ...common198, endUnitPref: 'dfmu_door', aisleGapMode: 'before_last' })[0]
+    for (const orientationPref of ['horizontal', 'vertical']) {
+      for (const aisleGapMode of ['end', 'before_last']) {
+        const cfg = solveCompactorCadLayouts({ ...common198, roomX: 6000, orientationPref,
+          aisleGapMode, dfmuDepth: 750, endUnitPref: 'dfmu_door' })[0]
+        const door = cfg?.units.find(u => u.type === 'DFMU-D')
+        if (door?.depth !== 780 || door.faceDepths?.join(',') !== '375,375') {
+          failures198.push(`Expected two usable 375 mm faces plus one door for ${orientationPref} ${aisleGapMode}`)
+        }
+      }
+    }
     const dfmudOuterEnd = solveCompactorCadLayouts({ ...common198, endUnitPref: 'dfmu_door', aisleGapMode: 'end' })[0]
     if (!dfmudBeforeLast || !dfmudOuterEnd) {
       failures198.push('Failed dfmu_door aisle mode comparison')

@@ -1253,11 +1253,13 @@ function applyFaceOverrides(
     const f1 = ov?.f1 && Number.isFinite(ov.f1) && ov.f1 >= 150 && ov.f1 <= 1500 ? Math.round(ov.f1) : u.depth
     return { ...u, depth: f1, faceDepths: [f1] }
   }
-  const half1 = Math.round(u.depth / 2)
-  const half2 = u.depth - half1
+  // A standard door unit includes one 30 mm door outside the two usable faces.
+  const door = u.type === 'DFMU-D' && u.depth >= 530 ? 30 : 0
+  const half1 = Math.round((u.depth - door) / 2)
+  const half2 = u.depth - door - half1
   const f1 = ov?.f1 && Number.isFinite(ov.f1) && ov.f1 >= 150 && ov.f1 <= 1500 ? Math.round(ov.f1) : half1
   const f2 = ov?.f2 && Number.isFinite(ov.f2) && ov.f2 >= 150 && ov.f2 <= 1500 ? Math.round(ov.f2) : half2
-  return { ...u, depth: f1 + f2, faceDepths: [f1, f2] }
+  return { ...u, depth: f1 + f2 + door, faceDepths: [f1, f2] }
 }
 
 /**
@@ -3412,7 +3414,8 @@ export function computeCadSheetLayoutMetrics(
     viewOffsets?: CadViewOffsets
   },
 ) {
-  const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
+  const dfmu = cfg.units.find((u) => u.type.startsWith('DFMU'))
+  const dFull = dfmu?.faceDepths?.reduce((sum, depth) => sum + depth, 0) || dfmu?.depth || 610
   const systemSpan = cfg.bayWidths.reduce((a, b) => a + b, 0)
   const widePlan = cfg.roomWidthX > 5200 && cfg.roomLengthY < 3200
   const vo = sharedCtx?.viewOffsets ?? cfg.viewOffsets
@@ -3607,7 +3610,8 @@ export function buildCompactorDxfString(
     ? (cfgHandleCap <= 0 ? (cfg.hasRoom ? Math.min(cfgBackCap, Math.max(0, cfgRoomBaySpan - (cfg.bayStartOffset + systemSpan))) : cfgBackCap) : (cfg.hasRoom ? Math.min(cfgHandleCap, Math.max(0, cfgRoomBaySpan - (cfg.bayStartOffset + systemSpan))) : cfgHandleCap))
     : (cfg.hasRoom ? Math.min(cfgBackCap, Math.max(0, cfgRoomBaySpan - (cfg.bayStartOffset + systemSpan))) : cfgBackCap)
   const trackTotal = systemSpan + elevOverLeft + elevOverRight
-  const dFull = cfg.units.find((u) => u.type.startsWith('DFMU'))?.depth || 610
+  const dfmu = cfg.units.find((u) => u.type.startsWith('DFMU'))
+  const dFull = dfmu?.faceDepths?.reduce((sum, depth) => sum + depth, 0) || dfmu?.depth || 610
 
   // Dynamic zone layout + user-draggable Plan / Front Elevation / Isometric / Box File / Table / Sheet Border
   const vo = sharedCtx?.viewOffsets ?? cfg.viewOffsets
@@ -4166,6 +4170,7 @@ export function buildCompactorDxfString(
           dxf.polyline([[bA + 12, faceY], [bA + bw * 0.23, faceY + swing], [bMid - 10, faceY + swing * 0.12]], 'DOORS', false, 4)
           dxf.polyline([[bB - 12, faceY], [bB - bw * 0.23, faceY + swing], [bMid + 10, faceY + swing * 0.12]], 'DOORS', false, 4)
         }
+        return dir
       } else {
         const adjEnd = aisles.some((ab) => ab.width > 0 && Math.abs(ab.x1 - puX2) <= 25)
         const adjStart = aisles.some((ab) => ab.width > 0 && Math.abs(ab.x2 - puX1) <= 25)
@@ -4181,6 +4186,7 @@ export function buildCompactorDxfString(
           dxf.polyline([[faceX, bA + 12], [faceX + swing, bA + bw * 0.23], [faceX + swing * 0.12, bMid - 10]], 'DOORS', false, 4)
           dxf.polyline([[faceX, bB - 12], [faceX + swing, bB - bw * 0.23], [faceX + swing * 0.12, bMid + 10]], 'DOORS', false, 4)
         }
+        return dir
       }
     }
 
@@ -4253,20 +4259,23 @@ export function buildCompactorDxfString(
             dxf.line(bx0 + sBayCum[b], uY2, bx0 + sBayCum[b + 1], uY1, 'COMPACTOR_UNITS', 5, 'DASHED')
           }
         }
-        if (pu.type === 'DFMU-D') {
-          drawDfmuBayDoors(bx0, uY1, bx1, uY2, true, pu.y1, pu.y2, pu.x1, pu.x2)
-        }
+        const doorDir = pu.type === 'DFMU-D'
+          ? drawDfmuBayDoors(bx0, uY1, bx1, uY2, true, pu.y1, pu.y2, pu.x1, pu.x2)
+          : 0
         if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
           if (pu.unit.faces > 1) {
-            const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uH / 2)
-            dxf.line(bx0, uY1 + halfD, bx1, uY1 + halfD, 'COMPACTOR_UNITS', 5, 'DASHED')
+            const halfD = pu.unit.faceDepths?.[0] ?? Math.round(pu.unit.depth / 2)
+            const door = doorDir && pu.unit.faceDepths?.length === 2 ? uH - pu.unit.faceDepths[0] - pu.unit.faceDepths[1] : 0
+            const faceStart = uY1 + (doorDir < 0 ? door : 0)
+            const faceEnd = uY2 - (doorDir > 0 ? door : 0)
+            dxf.line(bx0, faceStart + halfD, bx1, faceStart + halfD, 'COMPACTOR_UNITS', 5, 'DASHED')
             if (pu.type !== 'DFFU' && sCfg.handleDepthMm > 0) {
-              drawHandle3Arm(hEdgeX, uY1 + halfD, hNormX, 0, sCfg.handleDepthMm)
+              drawHandle3Arm(hEdgeX, faceStart + halfD, hNormX, 0, sCfg.handleDepthMm)
             }
             const nonHdlEdgeX = sCfg.handleSide === 'start' ? bx1 : bx0
             const halfDimInX = sCfg.handleSide === 'start' ? bx1 - 75 : bx0 + 75
-            dxf.dimV(nonHdlEdgeX, halfDimInX, uY1, uY1 + halfD, String(halfD), 'DIMENSIONS', 58, 7)
-            dxf.dimV(nonHdlEdgeX, halfDimInX, uY1 + halfD, uY2, String(Math.round(uH - halfD)), 'DIMENSIONS', 58, 7)
+            dxf.dimV(nonHdlEdgeX, halfDimInX, faceStart, faceStart + halfD, String(halfD), 'DIMENSIONS', 58, 7)
+            dxf.dimV(nonHdlEdgeX, halfDimInX, faceStart + halfD, faceEnd, String(Math.round(faceEnd - faceStart - halfD)), 'DIMENSIONS', 58, 7)
           }
           if (pu.type === 'DFFU') {
             for (let b = 0; b < sNumBays; b++) {
@@ -4408,25 +4417,41 @@ export function buildCompactorDxfString(
             dxf.line(uX1, by0 + sBayCum[b + 1], uX2, by0 + sBayCum[b], 'COMPACTOR_UNITS', 5, 'DASHED')
           }
         }
-        if (pu.type === 'DFMU-D') {
-          drawDfmuBayDoors(uX1, by0, uX2, by1, false, pu.y1, pu.y2, pu.x1, pu.x2)
-        }
+        const doorDir = pu.type === 'DFMU-D'
+          ? drawDfmuBayDoors(uX1, by0, uX2, by1, false, pu.y1, pu.y2, pu.x1, pu.x2)
+          : 0
         if (pu.type === 'DFMU' || pu.type === 'DFMU-D' || pu.type === 'DFFU') {
           if (pu.unit.faces > 1) {
-            const halfD = pu.unit.faceDepths && pu.unit.faceDepths.length >= 2 ? Math.round(pu.unit.faceDepths[0]) : Math.round(uW / 2)
-            dxf.line(uX1 + halfD, by0, uX1 + halfD, by1, 'COMPACTOR_UNITS', 5, 'DASHED')
+            const halfD = pu.unit.faceDepths?.[0] ?? Math.round(pu.unit.depth / 2)
+            const door = doorDir && pu.unit.faceDepths?.length === 2 ? uW - pu.unit.faceDepths[0] - pu.unit.faceDepths[1] : 0
+            const faceStart = uX1 + (doorDir < 0 ? door : 0)
+            const faceEnd = uX2 - (doorDir > 0 ? door : 0)
+            dxf.line(faceStart + halfD, by0, faceStart + halfD, by1, 'COMPACTOR_UNITS', 5, 'DASHED')
             if (pu.type !== 'DFFU' && sCfg.handleDepthMm > 0) {
-              drawHandle3Arm(uX1 + halfD, hEdgeY, 0, hNormY, sCfg.handleDepthMm)
+              drawHandle3Arm(faceStart + halfD, hEdgeY, 0, hNormY, sCfg.handleDepthMm)
             }
-            // Clean rotated 305 | 305 face-depth labels inside the NON-handle edge for vertical orientation (never overlap!)
-            const nonHdlEdgeY = sCfg.handleSide === 'start' ? by1 : by0
-            const faceLblY = sCfg.handleSide === 'start' ? by1 - 155 : by0 + 155
-            const f1Txt = String(halfD)
-            const f2Txt = String(Math.round(uW - halfD))
-            dxf.line(uX1, nonHdlEdgeY, uX1 + halfD, nonHdlEdgeY, 'DIMENSIONS', 1)
-            dxf.line(uX1 + halfD, nonHdlEdgeY, uX2, nonHdlEdgeY, 'DIMENSIONS', 1)
-            dxf.text(uX1 + halfD * 0.5, faceLblY, f1Txt, 68, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
-            dxf.text(uX1 + halfD + (uW - halfD) * 0.5, faceLblY, f2Txt, 68, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+            const edge = sCfg.handleSide === 'start' ? by1 : by0
+            if (door > 0) {
+              const y = edge + (sCfg.handleSide === 'start' ? -92 : 92)
+              const split = faceStart + halfD
+              for (const x of [faceStart, split, faceEnd]) {
+                dxf.line(x, y - 28, x, y + 28, 'DIMENSIONS', 1)
+              }
+              for (const [a, b] of [[faceStart, split], [split, faceEnd]]) {
+                const mid = (a + b) / 2
+                const font = Math.min(66, (b - a) / 4)
+                const gap = font * 1.22
+                dxf.line(a, y, mid - gap, y, 'DIMENSIONS', 1)
+                dxf.line(mid + gap, y, b, y, 'DIMENSIONS', 1)
+                dxf.text(mid, y, String(Math.round(b - a)), font, 'DIMENSIONS', { color: 7, hAlign: 1, vAlign: 2 })
+              }
+            } else {
+              const y = edge + (sCfg.handleSide === 'start' ? -155 : 155)
+              for (const [a, b] of [[faceStart, faceStart + halfD], [faceStart + halfD, faceEnd]]) {
+                dxf.line(a, edge, b, edge, 'DIMENSIONS', 1)
+                dxf.text((a + b) / 2, y, String(Math.round(b - a)), 68, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+              }
+            }
           }
           if (pu.type === 'DFFU') {
             for (let b = 0; b < sNumBays; b++) {
@@ -4811,6 +4836,19 @@ export function buildCompactorDxfString(
         dxf.line(...back, ...iso(left, recess, z + Math.min(32, cfg.compartmentPitchMm - recess)), 'ISOMETRIC', 7, 'DASHED')
       }
       if (bi === numBays - 1) {
+        const pitch = cfg.compartmentPitchMm
+        const b = left - Math.min(95, (left - right) * 0.16)
+        const mid = z + pitch / 2
+        const font = Math.min(115, pitch * 0.29, (left - right) * 0.17)
+        const gap = font * 1.18
+        dxf.line(...iso(b, 0, z), ...iso(b, 0, mid - gap), 'DIMENSIONS', 1)
+        dxf.line(...iso(b, 0, mid + gap), ...iso(b, 0, z + pitch), 'DIMENSIONS', 1)
+        for (const level of c === 0 ? [z, z + pitch] : [z + pitch]) {
+          dxf.line(...iso(b - 30, 0, level), ...iso(b + 30, 0, level), 'DIMENSIONS', 1)
+        }
+        dxf.text(...iso(b, 0, mid), String(Math.round(pitch)), font, 'DIMENSIONS', { color: 7, rotation: 90, hAlign: 1, vAlign: 2 })
+      }
+      if (bi === 0) {
         const pos = iso(right + (left - right) / 3, 0, z + (cfg.compartmentPitchMm - shelfT) / 2)
         const size = Math.min(280, cfg.compartmentPitchMm * 0.84, (left - right) * 0.48)
         dxf.text(...pos, String(c + 1), size, 'TEXT', { color: 1, hAlign: 1, vAlign: 2 })
@@ -4868,7 +4906,7 @@ export function buildCompactorDxfString(
   drawIndexPocket(0, covD1)
   const pocket = drawIndexPocket(coverEnd, dFull)
 
-  // Five callouts in the same order as the 3141 customer sheet.
+  // Keep leaders clear of the end panel dimensions.
   const drawIsoLeader = (tipPt: [number, number], endPt: [number, number], labelTxt: string) => {
     const dx = endPt[0] - tipPt[0]
     const dy = endPt[1] - tipPt[1]
@@ -4899,6 +4937,10 @@ export function buildCompactorDxfString(
   drawIsoLeader(isoHub, [rightMostIsoX + 400, handleY], 'Handle')
   drawIsoLeader(iso(-covOut, hCenterD, zB + cfg.bodyHeightMm * 0.21),
     [rightMostIsoX + 350, handleY - 260], 'Mechanism Box')
+  if (cfg.compartments > 1) {
+    drawIsoLeader(iso(bayCum[1] * 0.19, 0, zB + cfg.compartmentPitchMm),
+      [rightMostIsoX + 310, isoY0 - 60], 'Shelf')
+  }
   drawIsoLeader(iso(0, 34, zTr + cfg.baseHeightMm / 2), [isoRightBaseX + 445, isoY0 - 205], 'Trolley')
   const rail = Math.min(...railPositions)
   const railTip = iso(rail, -isoTrackProj * 0.58, zTr)

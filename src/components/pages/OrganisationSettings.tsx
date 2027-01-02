@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import data from '../../lib/clientWorkbook.json'
 import c2cData from '../../lib/clientWorkbook_c2c.json'
 import { api, Org, Session, Template } from '../../lib/api'
-import { deleteTemplate, publishTemplate, rollbackTemplateToVersion, updateTemplate } from '../../lib/permissions'
+import { publishTemplate, rollbackTemplateToVersion } from '../../lib/permissions'
 import { Overrides, SheetData, Workbook } from '../../lib/engine'
 import { inr, timeAgo } from '../../lib/format'
 import { INPUT_GROUPS } from '../../lib/inputs'
@@ -186,7 +186,7 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
   const [draftFormulaOverrides, setDraftFormulaOverrides] = useState<Record<string, string>>({})
   const [draftC2COverrides, setDraftC2COverrides] = useState<Overrides>({})
   const [draftC2CFormulaOverrides, setDraftC2CFormulaOverrides] = useState<Record<string, string>>({})
-  const [editingTemplate, setEditingTemplate] = useState<Template | null>(null)
+  const [revisionSource, setRevisionSource] = useState<Template | null>(null)
 
   // Diff modal state
   const [diffModalTemplate, setDiffModalTemplate] = useState<Template | null>(null)
@@ -262,7 +262,7 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     return maxV + 1
   }, [org.current_template_version, templates])
 
-  const handleOpenStudio = (baseTemplate?: Template, createNewMode = false) => {
+  const handleOpenStudio = (baseTemplate?: Template) => {
     const tpl = baseTemplate || currentDefaultTemplate
     const initialInputs = cleanTemplateDefaultInputs(tpl?.definition?.default_inputs)
     const initialFormulas = { ...(tpl?.definition?.formula_overrides || {}) }
@@ -281,16 +281,10 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
       if (initialC2CInputs['Total cal!M3'] === undefined) initialC2CInputs['Total cal!M3'] = 69
     }
 
-    setEditingTemplate(createNewMode ? null : (tpl || null))
-
-    if (createNewMode) {
-      const cleanBase = stripVersionSuffix(tpl?.name || 'Production Standards') || 'Production Standards'
-      setDraftName(`${cleanBase} v${nextVersion}`)
-      setDraftDesc(tpl?.description || '')
-    } else {
-      setDraftName(tpl?.name || `Production Standards v${nextVersion}`)
-      setDraftDesc(tpl?.description || '')
-    }
+    setRevisionSource(tpl || null)
+    const cleanBase = stripVersionSuffix(tpl?.name || 'Production Standards') || 'Production Standards'
+    setDraftName(`${cleanBase} v${nextVersion}`)
+    setDraftDesc(tpl?.description || '')
 
     setDraftOverrides(initialInputs)
     setDraftFormulaOverrides(initialFormulas)
@@ -415,13 +409,6 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     }
   }
 
-  const canDeleteTemplate = (t: Template): boolean => {
-    if (t.status === 'draft') return true
-    if (!t.is_default) return true
-    // Active default can be deleted as long as at least one other published version remains
-    return publishedTemplates.some((other) => other.id !== t.id)
-  }
-
   const handleSetActiveDefault = async (t: Template) => {
     if (t.is_default) return
     const ok = await confirm({
@@ -440,91 +427,24 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     }
   }
 
-  const handlePublishDraftRow = async (t: Template) => {
-    const ok = await confirm({
-      title: `Publish Draft "${t.name}"?`,
-      body: `Publishes this draft as Template v${nextVersion} and makes it the active default.`,
-      confirmLabel: `Publish v${nextVersion}`,
-    })
-    if (!ok) return
-    try {
-      const def = {
-        ...(t.definition || {}),
-        version: nextVersion,
-        name: t.name,
-        description: t.description || '',
-      }
-      const res = await publishTemplate(session, org, t.name, t.description || '', def, t.id)
-      toast(`Published Template v${res.version_num} as active default.`)
-      await loadTemplates()
-      await onOrgUpdated()
-    } catch (e) {
-      toast((e as Error).message, 'err')
-    }
-  }
-
-  const handleDeleteTemplate = async (t: Template): Promise<boolean> => {
-    if (!canDeleteTemplate(t)) {
-      toast('Cannot delete the only published template version. Publish a new version first.', 'err')
-      return false
-    }
-    const nextFallback = publishedTemplates.find((other) => other.id !== t.id)
-    const extraMsg = t.is_default && nextFallback
-      ? ` Active default will automatically switch to v${nextFallback.version_num} (${nextFallback.name}).`
-      : ''
-    const ok = await confirm({
-      title: `Delete Template v${t.version_num}?`,
-      body: `Delete "${t.name}" (v${t.version_num}) from template history? Past quotations using v${t.version_num} keep their saved snapshot.${extraMsg}`,
-      confirmLabel: 'Delete Version',
-      danger: true,
-    })
-    if (!ok) return false
-    try {
-      await deleteTemplate(session, org, t.id)
-      toast(`Deleted template v${t.version_num}.`)
-      setEditorMode(false)
-      setEditingTemplate(null)
-      await loadTemplates()
-      await onOrgUpdated()
-      return true
-    } catch (e) {
-      toast((e as Error).message, 'err')
-      return false
-    }
-  }
-
-  const handleSaveTemplate = async (mode: 'update' | 'publish') => {
+  const handleSaveTemplate = async () => {
     const nm = draftName.trim() || `Production Standards v${nextVersion}`
-    const targetVer = mode === 'update' && editingTemplate ? editingTemplate.version_num : nextVersion
+    const targetVer = nextVersion
     const { definition, rates } = buildStudioDefinition(targetVer, nm)
 
-    if (mode === 'publish') {
-      const ok = await confirm({
-        title: `Publish Template v${targetVer}?`,
-        body: `Sets "${nm}" (Steel ₹${rates.steelRate}/kg · Trolley ₹${rates.trolleyRate}/kg) as active default for new quotations.`,
-        confirmLabel: `Publish v${targetVer}`,
-      })
-      if (!ok) return
-    }
+    const ok = await confirm({
+      title: `Publish Template v${targetVer}?`,
+      body: `Sets "${nm}" (Steel ₹${rates.steelRate}/kg · Trolley ₹${rates.trolleyRate}/kg) as active default for new quotations.`,
+      confirmLabel: `Publish v${targetVer}`,
+    })
+    if (!ok) return
 
     try {
       setPublishing(true)
-      if (mode === 'update' && editingTemplate) {
-        await updateTemplate(session, org, editingTemplate.id, nm, draftDesc.trim(), definition)
-        toast(`Saved changes to v${editingTemplate.version_num}.`)
-      } else {
-        const res = await publishTemplate(
-          session,
-          org,
-          nm,
-          draftDesc.trim(),
-          definition,
-          editingTemplate?.status === 'draft' ? editingTemplate.id : undefined,
-        )
-        toast(`Published v${res.version_num} as active default.`)
-      }
+      const res = await publishTemplate(session, org, nm, draftDesc.trim(), definition)
+      toast(`Published v${res.version_num} as active default.`)
       setEditorMode(false)
-      setEditingTemplate(null)
+      setRevisionSource(null)
       await loadTemplates()
       await onOrgUpdated()
     } catch (e) {
@@ -535,17 +455,17 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
   }
 
   const previewDiffEntries = useMemo(() => {
-    const baselineTpl = editingTemplate || currentDefaultTemplate
+    const baselineTpl = revisionSource || currentDefaultTemplate
     const pseudoTpl: Template = {
       id: 'draft',
       org_id: org.id,
-      version_num: editingTemplate ? editingTemplate.version_num : nextVersion,
+      version_num: nextVersion,
       name: draftName,
       description: draftDesc,
       status: 'draft',
       is_default: false,
       definition: {
-        version: editingTemplate ? editingTemplate.version_num : nextVersion,
+        version: nextVersion,
         baseline: 'actual',
         default_inputs: cleanTemplateDefaultInputs(draftOverrides) as any,
         formula_overrides: draftFormulaOverrides,
@@ -560,7 +480,7 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
     } as Template
     return computeTemplateDiff(baselineTpl, pseudoTpl)
   }, [
-    editingTemplate,
+    revisionSource,
     currentDefaultTemplate,
     org.id,
     nextVersion,
@@ -611,7 +531,6 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
   // ULTRA-CLEAN MINIMAL TEMPLATE STUDIO VIEW
   // =========================================================================
   if (editorMode) {
-    const isEditingExisting = Boolean(editingTemplate && editingTemplate.status === 'published')
     return (
       <div className="template-studio">
         <div className="card tpl-studio-card">
@@ -622,13 +541,13 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
                 className="btn ghost sm"
                 onClick={() => {
                   setEditorMode(false)
-                  setEditingTemplate(null)
+                  setRevisionSource(null)
                 }}
               >
                 ← Back
               </button>
               <span className="version-pill">
-                {isEditingExisting ? `v${editingTemplate!.version_num}` : `New v${nextVersion}`}
+                New v{nextVersion}
               </span>
               <div className="tpl-studio-meta" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 <label className="field-stack" style={{ margin: 0 }}>
@@ -653,37 +572,14 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
             </div>
 
             <div className="tpl-studio-actions">
-              {isEditingExisting && (
-                <button
-                  className="btn ghost sm"
-                  disabled={publishing}
-                  title={publishing ? 'Saving template…' : `Save updates to v${editingTemplate!.version_num}`}
-                  onClick={() => handleSaveTemplate('update')}
-                >
-                  Save to v{editingTemplate!.version_num}
-                </button>
-              )}
               <button
                 className="btn primary sm"
                 disabled={publishing}
                 title={publishing ? 'Publishing template…' : `Publish as Template v${nextVersion}`}
-                onClick={() => handleSaveTemplate('publish')}
+                onClick={handleSaveTemplate}
               >
                 {publishing ? 'Publishing…' : `Publish v${nextVersion}`}
               </button>
-              {editingTemplate && canDeleteTemplate(editingTemplate) && (
-                <>
-                  <span className="action-sep" aria-hidden />
-                  <button
-                    className="btn ghost sm tpl-del-btn"
-                    disabled={publishing}
-                    onClick={() => handleDeleteTemplate(editingTemplate)}
-                    title={`Delete v${editingTemplate.version_num}`}
-                  >
-                    {Icon.trash} Delete
-                  </button>
-                </>
-              )}
             </div>
           </div>
 
@@ -835,7 +731,7 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
               <div className="card-head">
                 <h3>Pending Changes</h3>
                 <span className="muted tiny">
-                  Compared against {editingTemplate ? `v${editingTemplate.version_num}` : 'active default'}
+                  Compared against {revisionSource ? `v${revisionSource.version_num}` : 'active default'}
                 </span>
               </div>
               <div className="card-body">
@@ -894,21 +790,13 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
         <div>
           <h2>Template Versions</h2>
           <p className="muted">
-            Standard rates and calculation rules used automatically for new quotations.
+            Saved versions are locked. Revise a version to publish a new template.
           </p>
         </div>
         <div className="row gap-2">
-          {currentDefaultTemplate && (
-            <button
-              className="btn ghost"
-              onClick={() => handleOpenStudio(currentDefaultTemplate, false)}
-            >
-              {Icon.edit} Edit v{currentDefaultTemplate.version_num}
-            </button>
-          )}
           <button
             className="btn primary"
-            onClick={() => handleOpenStudio(currentDefaultTemplate, true)}
+            onClick={() => handleOpenStudio(currentDefaultTemplate)}
           >
             {Icon.plus} New Version
           </button>
@@ -1002,7 +890,6 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
                   ).length
                   const extraRules = extraInputs + Object.keys(formulasMap).length
                   const hasPrev = Boolean(getPreviousTemplate(t))
-                  const deletable = canDeleteTemplate(t)
 
                   return (
                     <tr key={t.id} className={t.is_default ? 'tpl-row-active' : ''}>
@@ -1044,14 +931,6 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
 
                       <td style={{ textAlign: 'right' }}>
                         <div className="tpl-row-actions">
-                          {t.status === 'draft' && (
-                            <button
-                              className="btn primary sm"
-                              onClick={() => handlePublishDraftRow(t)}
-                            >
-                              Publish
-                            </button>
-                          )}
                           {!t.is_default && t.status === 'published' && (
                             <button
                               className="btn ghost sm"
@@ -1062,10 +941,10 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
                           )}
                           <button
                             className="btn ghost sm"
-                            onClick={() => handleOpenStudio(t, false)}
-                            title={`Edit template v${t.version_num}`}
+                            onClick={() => handleOpenStudio(t)}
+                            title={`Revise template v${t.version_num}`}
                           >
-                            Edit
+                            Revise
                           </button>
                           {hasPrev && (
                             <button
@@ -1077,15 +956,6 @@ export function OrganisationSettings({ session, org, onOrgUpdated }: Props) {
                               title="Compare changes"
                             >
                               Diff
-                            </button>
-                          )}
-                          {deletable && (
-                            <button
-                              className="btn ghost sm tpl-del-btn"
-                              onClick={() => handleDeleteTemplate(t)}
-                              title={`Delete v${t.version_num}`}
-                            >
-                              {Icon.trash} Delete
                             </button>
                           )}
                         </div>
